@@ -1,0 +1,54 @@
+name: ognivar-monitor
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ognivar_monitor}
+      POSTGRES_USER: ${POSTGRES_USER:-ognivar}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ognivar_dev_password}
+    volumes:
+      - ognivar_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  migrate:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ognivar}:${POSTGRES_PASSWORD:-ognivar_dev_password}@db:5432/${POSTGRES_DB:-ognivar_monitor}
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ognivar}:${POSTGRES_PASSWORD:-ognivar_dev_password}@db:5432/${POSTGRES_DB:-ognivar_monitor}
+    command: ["uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "8000:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  worker:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ognivar}:${POSTGRES_PASSWORD:-ognivar_dev_password}@db:5432/${POSTGRES_DB:-ognivar_monitor}
+    command: ["python", "-m", "app.worker"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  ognivar_postgres_data:
