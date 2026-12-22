@@ -64,9 +64,7 @@ class ServiceCheck(Base):
 
 class CheckJob(Base):
     __tablename__ = "check_jobs"
-    __table_args__ = (
-        Index("ix_check_jobs_claim", "status", "run_after", "created_at"),
-    )
+    __table_args__ = (Index("ix_check_jobs_claim", "status", "run_after", "created_at"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     service_id: Mapped[str] = mapped_column(

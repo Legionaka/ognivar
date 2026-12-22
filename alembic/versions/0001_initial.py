@@ -1,4 +1,5 @@
 """Initial OGNIVAR Monitor service monitoring schema."""
+
 import sqlalchemy as sa
 
 from alembic import op

@@ -10,7 +10,6 @@ from app.database import get_session
 from app.models import CheckJob, Service, ServiceCheck
 from app.schemas import CheckOut, JobOut, ServiceCreate, ServiceOut, ServiceUpdate
 
-
 PROTECTED = [Depends(require_api_key)]
 
 
