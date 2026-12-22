@@ -8,7 +8,7 @@ class Settings:
     app_name: str = "OGNIVAR Monitor API"
     app_env: str = "development"
     database_url: str = "sqlite:///./ognivar_monitor.db"
-    ognivar_api_key: str = ""
+    ognivar_bootstrap_key: str = ""
     check_timeout_seconds: float = 8.0
     worker_poll_seconds: float = 2.0
     worker_lease_seconds: int = 90
@@ -22,7 +22,7 @@ def get_settings() -> Settings:
         app_name=os.getenv("APP_NAME", "OGNIVAR Monitor API"),
         app_env=os.getenv("APP_ENV", "development"),
         database_url=os.getenv("DATABASE_URL", "sqlite:///./ognivar_monitor.db"),
-        ognivar_api_key=os.getenv("OGNIVAR_API_KEY", ""),
+        ognivar_bootstrap_key=os.getenv("OGNIVAR_BOOTSTRAP_KEY", ""),
         check_timeout_seconds=float(os.getenv("CHECK_TIMEOUT_SECONDS", "8")),
         worker_poll_seconds=float(os.getenv("WORKER_POLL_SECONDS", "2")),
         worker_lease_seconds=int(os.getenv("WORKER_LEASE_SECONDS", "90")),

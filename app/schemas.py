@@ -1,9 +1,83 @@
-import ipaddress
 from datetime import datetime
 from typing import Literal
-from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.ssrf import parse_monitor_url
+
+APIKeyScope = Literal["monitor:read", "monitor:write", "keys:manage"]
+
+
+class OrganizationCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    slug: str = Field(
+        min_length=2,
+        max_length=63,
+        pattern=r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+    )
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Organization name cannot be blank")
+        return cleaned
+
+
+class OrganizationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    slug: str
+    created_at: datetime
+
+
+class APIKeyCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    scopes: list[APIKeyScope] | None = None
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("API key name cannot be blank")
+        return cleaned
+
+    @field_validator("scopes")
+    @classmethod
+    def unique_scopes(cls, value: list[APIKeyScope] | None) -> list[APIKeyScope] | None:
+        if value is not None and (not value or len(value) != len(set(value))):
+            raise ValueError("Scopes must be non-empty and unique")
+        return value
+
+
+class APIKeyOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    key_prefix: str
+    scopes: list[APIKeyScope]
+    created_at: datetime
+    last_used_at: datetime | None
+    revoked_at: datetime | None
+
+
+class APIKeyIssuedOut(BaseModel):
+    id: str
+    name: str
+    key_prefix: str
+    scopes: list[APIKeyScope]
+    key: str
+    created_at: datetime
+
+
+class OrganizationProvisionedOut(BaseModel):
+    organization: OrganizationOut
+    api_key: APIKeyIssuedOut
 
 
 class ServiceCreate(BaseModel):
@@ -24,25 +98,7 @@ class ServiceCreate(BaseModel):
     @field_validator("url")
     @classmethod
     def validate_target_url(cls, value: str) -> str:
-        parsed = urlsplit(value.strip())
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-            raise ValueError("URL must be an absolute HTTP or HTTPS address")
-        if parsed.username or parsed.password:
-            raise ValueError("URLs containing credentials are not allowed")
-        host = parsed.hostname.lower().rstrip(".")
-        is_local_hostname = host in {"localhost", "localhost.localdomain"}
-        if is_local_hostname or host.endswith((".localhost", ".local")):
-            raise ValueError("Local network targets are not allowed")
-        try:
-            address = ipaddress.ip_address(host)
-        except ValueError:
-            address = None
-        if address is not None and not address.is_global:
-            raise ValueError("Private or non-routable IP targets are not allowed")
-        try:
-            _ = parsed.port
-        except ValueError as exc:
-            raise ValueError("URL contains an invalid port") from exc
+        parse_monitor_url(value)
         return value.strip()
 
 
