@@ -160,6 +160,7 @@ def test_organizations_cannot_access_each_others_services_and_jobs(client):
         json={"name": "Default service", "url": "https://example.com"},
     ).json()
     default_job = client.post(f"/api/v1/services/{default_service['id']}/checks").json()
+    default_key_id = client.get("/api/v1/api-keys").json()[0]["id"]
 
     provisioned = client.post(
         "/api/v1/organizations",
@@ -173,6 +174,7 @@ def test_organizations_cannot_access_each_others_services_and_jobs(client):
     assert client.get(f"/api/v1/services/{default_service['id']}").status_code == 404
     assert client.get(f"/api/v1/services/{default_service['id']}/checks").status_code == 404
     assert client.get(f"/api/v1/jobs/{default_job['id']}").status_code == 404
+    assert client.delete(f"/api/v1/api-keys/{default_key_id}").status_code == 404
 
     tenant_service = client.post(
         "/api/v1/services",
