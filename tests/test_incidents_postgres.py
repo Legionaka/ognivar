@@ -110,18 +110,27 @@ def test_concurrent_failed_checks_create_one_active_incident(postgres_session_fa
         )
         assert len(active) == 1
         assert active[0].failure_count == 2
-        assert session.scalar(
-            select(func.count(ServiceCheck.id)).where(ServiceCheck.service_id == service_id)
-        ) == 2
-        assert session.scalar(
-            select(func.count(IncidentEvent.id)).where(
-                IncidentEvent.incident_id == active[0].id,
-                IncidentEvent.event_type == "opened",
+        assert (
+            session.scalar(
+                select(func.count(ServiceCheck.id)).where(ServiceCheck.service_id == service_id)
             )
-        ) == 1
-        assert session.scalar(
-            select(func.count(AuditEvent.id)).where(
-                AuditEvent.organization_id == "postgres-incident-test-org",
-                AuditEvent.action == "incident.opened",
+            == 2
+        )
+        assert (
+            session.scalar(
+                select(func.count(IncidentEvent.id)).where(
+                    IncidentEvent.incident_id == active[0].id,
+                    IncidentEvent.event_type == "opened",
+                )
             )
-        ) == 1
+            == 1
+        )
+        assert (
+            session.scalar(
+                select(func.count(AuditEvent.id)).where(
+                    AuditEvent.organization_id == "postgres-incident-test-org",
+                    AuditEvent.action == "incident.opened",
+                )
+            )
+            == 1
+        )
