@@ -1,11 +1,11 @@
 import pytest
-
-from app.api import create_app
-from app.database import Base, get_session
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+
+from app.api import create_app
+from app.database import Base, get_session
 
 
 @pytest.fixture
