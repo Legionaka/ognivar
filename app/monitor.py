@@ -3,7 +3,7 @@ import ssl
 import time
 from dataclasses import dataclass
 
-from app.ssrf import MonitorTarget, resolve_public_target, request_status
+from app.ssrf import MonitorTarget, request_status, resolve_public_target
 
 
 @dataclass(frozen=True)

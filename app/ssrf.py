@@ -35,7 +35,8 @@ def parse_monitor_url(value: str) -> MonitorTarget:
 
     expected_port = 80 if scheme == "http" else 443
     try:
-        port = parsed.port or expected_port
+        parsed_port = parsed.port
+        port = parsed_port if parsed_port is not None else expected_port
     except ValueError as exc:
         raise ValueError("URL contains an invalid port") from exc
     if port != expected_port:
@@ -53,11 +54,22 @@ def parse_monitor_url(value: str) -> MonitorTarget:
         except UnicodeError as exc:
             raise ValueError("Invalid internationalized hostname") from exc
         if "." not in host or len(host) > 253:
-            raise ValueError("Monitor hostname must be a fully qualified public DNS name")
-        if host in {"localhost", "localhost.localdomain"} or host.endswith(
-            (".localhost", ".local", ".internal", ".test", ".example", ".invalid", ".onion", ".home", ".lan")
-        ):
-            raise ValueError("Local or reserved hostnames are not allowed")
+            raise ValueError(
+                "Monitor hostname must be a fully qualified public DNS name"
+            ) from None
+        reserved_suffixes = (
+            ".localhost",
+            ".local",
+            ".internal",
+            ".test",
+            ".example",
+            ".invalid",
+            ".onion",
+            ".home",
+            ".lan",
+        )
+        if host in {"localhost", "localhost.localdomain"} or host.endswith(reserved_suffixes):
+            raise ValueError("Local or reserved hostnames are not allowed") from None
         labels = host.split(".")
         if any(
             not label
@@ -65,7 +77,7 @@ def parse_monitor_url(value: str) -> MonitorTarget:
             or re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label) is None
             for label in labels
         ):
-            raise ValueError("Invalid DNS hostname")
+            raise ValueError("Invalid DNS hostname") from None
     else:
         if not address.is_global:
             raise ValueError("Private or non-routable IP targets are not allowed")
@@ -128,7 +140,9 @@ def resolve_public_target(value: str) -> MonitorTarget:
     )
 
 
-def _connect_to_pinned_address(addresses: tuple[AddressInfo, ...], timeout: float) -> socket.socket:
+def _connect_to_pinned_address(
+    addresses: tuple[AddressInfo, ...], timeout: float
+) -> socket.socket:
     last_error: OSError | None = None
     for family, socktype, protocol, _canonical_name, sockaddr in addresses:
         connection = socket.socket(family, socktype, protocol)

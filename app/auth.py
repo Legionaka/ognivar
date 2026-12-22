@@ -79,4 +79,7 @@ def require_bootstrap_key(
             detail="Bootstrap provisioning is not configured",
         )
     if x_bootstrap_key is None or not hmac.compare_digest(x_bootstrap_key, expected):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid bootstrap key")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid bootstrap key",
+        )
