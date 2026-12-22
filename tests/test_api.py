@@ -219,7 +219,8 @@ def test_scopes_are_enforced_and_revocation_is_immediate(client):
     )
     revoked = client.delete(f"/api/v1/api-keys/{read_only['id']}")
     assert revoked.status_code == 204
-    assert client.get("/api/v1/services", headers={"X-API-Key": read_only["key"]}).status_code == 401
+    revoked_check = client.get("/api/v1/services", headers={"X-API-Key": read_only["key"]})
+    assert revoked_check.status_code == 401
 
 
 def test_api_key_cannot_grant_scopes_it_does_not_have(client):
