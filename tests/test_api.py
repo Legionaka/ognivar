@@ -1,3 +1,8 @@
+import hashlib
+
+from app.models import APIKey
+
+
 def test_health_is_public(client):
     client.headers.pop("X-API-Key")
     response = client.get("/health")
@@ -11,13 +16,15 @@ def test_service_routes_require_api_key(client):
     assert response.status_code == 401
 
 
-def test_protected_routes_fail_closed_when_key_is_not_configured(client, monkeypatch):
+def test_bootstrap_routes_fail_closed_when_key_is_not_configured(client, monkeypatch):
     from app.config import get_settings
 
-    monkeypatch.delenv("OGNIVAR_API_KEY")
+    monkeypatch.delenv("OGNIVAR_BOOTSTRAP_KEY")
     get_settings.cache_clear()
-    client.headers.pop("X-API-Key")
-    response = client.get("/api/v1/services")
+    response = client.post(
+        "/api/v1/bootstrap/default-key",
+        headers={"X-OGNIVAR-Bootstrap-Key": "test-bootstrap-secret"},
+    )
     assert response.status_code == 503
     get_settings.cache_clear()
 
@@ -49,7 +56,15 @@ def test_create_and_list_service(client):
 
 
 def test_create_service_rejects_local_network_targets(client):
-    for url in ["http://localhost:3000", "http://127.0.0.1/health", "file:///etc/passwd"]:
+    urls = [
+        "http://localhost:3000",
+        "http://127.0.0.1/health",
+        "http://192.168.1.10/",
+        "http://metadata.google.internal/",
+        "https://example.com:8443/health",
+        "file:///etc/passwd",
+    ]
+    for url in urls:
         response = client.post("/api/v1/services", json={"name": "Invalid target", "url": url})
         assert response.status_code == 422
 
@@ -70,7 +85,7 @@ def test_create_service_rejects_credentials_and_bad_intervals(client):
     assert response.status_code == 422
 
 
-def test_manual_check_creates_queued_job(client, session_factory):
+def test_manual_check_creates_queued_job(client):
     response = client.post("/api/v1/services", json={"name": "API", "url": "https://example.com"})
     service_id = response.json()["id"]
     queued = client.post(f"/api/v1/services/{service_id}/checks")
@@ -102,3 +117,127 @@ def test_openapi_uses_ognivar_product_name(client):
     response = client.get("/openapi.json")
     assert response.status_code == 200
     assert response.json()["info"]["title"] == "OGNIVAR Monitor API"
+
+
+def test_bootstrap_default_key_is_issued_once(client):
+    response = client.post(
+        "/api/v1/bootstrap/default-key",
+        headers={"X-OGNIVAR-Bootstrap-Key": "test-bootstrap-secret"},
+    )
+    assert response.status_code == 409
+
+
+def test_organization_creation_returns_one_time_owner_key(client):
+    response = client.post(
+        "/api/v1/organizations",
+        headers={"X-OGNIVAR-Bootstrap-Key": "test-bootstrap-secret"},
+        json={"name": "Example Engineering", "slug": "example-engineering"},
+    )
+    assert response.status_code == 201
+    payload = response.json()
+    assert payload["organization"]["slug"] == "example-engineering"
+    token = payload["api_key"]["key"]
+    assert token.startswith("ogn_")
+    assert set(payload["api_key"]["scopes"]) == {
+        "monitor:read",
+        "monitor:write",
+        "keys:manage",
+    }
+
+
+def test_organization_slug_must_be_unique(client):
+    response = client.post(
+        "/api/v1/organizations",
+        headers={"X-OGNIVAR-Bootstrap-Key": "test-bootstrap-secret"},
+        json={"name": "A Second Default", "slug": "default"},
+    )
+    assert response.status_code == 409
+
+
+def test_organizations_cannot_access_each_others_services_and_jobs(client):
+    default_service = client.post(
+        "/api/v1/services",
+        json={"name": "Default service", "url": "https://example.com"},
+    ).json()
+    default_job = client.post(f"/api/v1/services/{default_service['id']}/checks").json()
+    default_key_id = client.get("/api/v1/api-keys").json()[0]["id"]
+
+    provisioned = client.post(
+        "/api/v1/organizations",
+        headers={"X-OGNIVAR-Bootstrap-Key": "test-bootstrap-secret"},
+        json={"name": "Tenant Two", "slug": "tenant-two"},
+    ).json()
+    tenant_token = provisioned["api_key"]["key"]
+    client.headers["X-API-Key"] = tenant_token
+
+    assert client.get("/api/v1/services").json() == []
+    assert client.get(f"/api/v1/services/{default_service['id']}").status_code == 404
+    assert client.get(f"/api/v1/services/{default_service['id']}/checks").status_code == 404
+    assert client.get(f"/api/v1/jobs/{default_job['id']}").status_code == 404
+    assert client.delete(f"/api/v1/api-keys/{default_key_id}").status_code == 404
+
+    tenant_service = client.post(
+        "/api/v1/services",
+        json={"name": "Tenant service", "url": "https://example.org"},
+    ).json()
+    client.headers["X-API-Key"] = "test-secret-key"
+    assert client.get(f"/api/v1/services/{tenant_service['id']}").status_code == 404
+    assert client.post(f"/api/v1/services/{tenant_service['id']}/checks").status_code == 404
+
+
+def test_api_key_hash_is_stored_not_plaintext(client, session_factory):
+    response = client.post(
+        "/api/v1/api-keys",
+        json={"name": "Read only", "scopes": ["monitor:read"]},
+    )
+    assert response.status_code == 201
+    token = response.json()["key"]
+    assert token.startswith("ogn_")
+    with session_factory() as session:
+        stored = session.get(APIKey, response.json()["id"])
+        assert stored.key_hash == hashlib.sha256(token.encode("utf-8")).hexdigest()
+        assert token not in stored.key_hash
+
+
+def test_scopes_are_enforced_and_revocation_is_immediate(client):
+    response = client.post(
+        "/api/v1/api-keys",
+        json={"name": "Read-only integration", "scopes": ["monitor:read"]},
+    )
+    assert response.status_code == 201
+    read_only = response.json()
+    assert (
+        client.get("/api/v1/services", headers={"X-API-Key": read_only["key"]}).status_code == 200
+    )
+    assert (
+        client.post(
+            "/api/v1/services",
+            headers={"X-API-Key": read_only["key"]},
+            json={"name": "No write", "url": "https://example.com"},
+        ).status_code
+        == 403
+    )
+    revoked = client.delete(f"/api/v1/api-keys/{read_only['id']}")
+    assert revoked.status_code == 204
+    revoked_check = client.get("/api/v1/services", headers={"X-API-Key": read_only["key"]})
+    assert revoked_check.status_code == 401
+
+
+def test_api_key_cannot_grant_scopes_it_does_not_have(client):
+    limited = client.post(
+        "/api/v1/api-keys",
+        json={"name": "Key manager", "scopes": ["monitor:read", "keys:manage"]},
+    ).json()
+    response = client.post(
+        "/api/v1/api-keys",
+        headers={"X-API-Key": limited["key"]},
+        json={"name": "Privilege escalation", "scopes": ["monitor:write"]},
+    )
+    assert response.status_code == 403
+
+
+def test_api_key_cannot_revoke_itself(client):
+    keys = client.get("/api/v1/api-keys").json()
+    own_key = next(item for item in keys if item["name"] == "Test owner key")
+    response = client.delete(f"/api/v1/api-keys/{own_key['id']}")
+    assert response.status_code == 409

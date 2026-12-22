@@ -1,0 +1,58 @@
+from pathlib import Path
+
+from alembic.config import Config
+from sqlalchemy import create_engine, text
+
+from alembic import command
+
+
+def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
+    database_path = tmp_path / "legacy.sqlite"
+    database_url = f"sqlite:///{database_path}"
+    monkeypatch.setenv("DATABASE_URL", database_url)
+
+    from app.config import get_settings
+
+    get_settings.cache_clear()
+    repository_root = Path(__file__).resolve().parents[1]
+    config = Config(str(repository_root / "alembic.ini"))
+    config.set_main_option("script_location", str(repository_root / "alembic"))
+    engine = None
+
+    try:
+        command.upgrade(config, "0001_initial")
+        engine = create_engine(database_url)
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO services (
+                        id, name, url, monitor_interval_seconds, timeout_seconds,
+                        monitor_enabled, current_status, next_check_at, created_at, updated_at
+                    ) VALUES (
+                        'legacy-service', 'Legacy monitor', 'https://example.com',
+                        60, 8.0, 1, 'unknown',
+                        '2026-12-23 00:00:00', '2026-12-23 00:00:00',
+                        '2026-12-23 00:00:00'
+                    )
+                    """
+                )
+            )
+
+        command.upgrade(config, "head")
+        with engine.connect() as connection:
+            organization = connection.execute(
+                text("SELECT id, name, slug FROM organizations WHERE slug = 'default'")
+            ).one()
+            service = connection.execute(
+                text("SELECT id, organization_id FROM services WHERE id = 'legacy-service'")
+            ).one()
+            api_key_count = connection.execute(text("SELECT COUNT(*) FROM api_keys")).scalar_one()
+
+        assert organization.name == "Default Organization"
+        assert service.organization_id == organization.id
+        assert api_key_count == 0
+    finally:
+        if engine is not None:
+            engine.dispose()
+        get_settings.cache_clear()

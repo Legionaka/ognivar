@@ -1,23 +1,66 @@
 from datetime import UTC, datetime
 
-from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Response, status
 from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.auth import require_api_key
-from app.config import get_settings
+from app.auth import API_KEY_SCOPES, issue_api_key, require_bootstrap_key, require_scope
 from app.database import get_session
-from app.models import CheckJob, Service, ServiceCheck
-from app.schemas import CheckOut, JobOut, ServiceCreate, ServiceOut, ServiceUpdate
+from app.models import APIKey, CheckJob, Organization, Service, ServiceCheck
+from app.schemas import (
+    APIKeyCreate,
+    APIKeyIssuedOut,
+    APIKeyOut,
+    CheckOut,
+    JobOut,
+    OrganizationCreate,
+    OrganizationOut,
+    OrganizationProvisionedOut,
+    ServiceCreate,
+    ServiceOut,
+    ServiceUpdate,
+)
 
-PROTECTED = [Depends(require_api_key)]
+FULL_SCOPES = sorted(API_KEY_SCOPES)
+
+
+def _tenant_service(db: Session, service_id: str, organization_id: str) -> Service:
+    service = db.scalar(
+        select(Service).where(
+            Service.id == service_id,
+            Service.organization_id == organization_id,
+        )
+    )
+    if service is None:
+        raise HTTPException(status_code=404, detail="Service not found")
+    return service
+
+
+def _issue_key_response(
+    db: Session,
+    organization_id: str,
+    name: str,
+    scopes: list[str],
+) -> APIKeyIssuedOut:
+    plaintext, key = issue_api_key(organization_id, name, scopes)
+    db.add(key)
+    db.flush()
+    return APIKeyIssuedOut(
+        id=key.id,
+        name=key.name,
+        key_prefix=key.key_prefix,
+        scopes=key.scopes,
+        key=plaintext,
+        created_at=key.created_at,
+    )
 
 
 def create_app() -> FastAPI:
     application = FastAPI(
-        title=get_settings().app_name,
-        version="0.1.0",
-        description="Application health monitoring and reliability API.",
+        title="OGNIVAR Monitor API",
+        version="0.2.0",
+        description="Multi-tenant application health monitoring and reliability API.",
     )
 
     @application.get("/health", tags=["system"])
@@ -35,15 +78,182 @@ def create_app() -> FastAPI:
         return {"status": "ready", "database": "ok"}
 
     @application.post(
+        "/api/v1/bootstrap/default-key",
+        response_model=APIKeyIssuedOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["bootstrap"],
+    )
+    def bootstrap_default_key(
+        db: Session = Depends(get_session),
+        _bootstrap: None = Depends(require_bootstrap_key),
+    ) -> APIKeyIssuedOut:
+        organization = db.scalar(select(Organization).where(Organization.slug == "default"))
+        if organization is None:
+            raise HTTPException(status_code=404, detail="Default organization was not found")
+        active_key = db.scalar(
+            select(APIKey.id).where(
+                APIKey.organization_id == organization.id,
+                APIKey.revoked_at.is_(None),
+            )
+        )
+        if active_key is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The default organization already has an active API key",
+            )
+        issued = _issue_key_response(
+            db,
+            organization.id,
+            "Default organization owner",
+            FULL_SCOPES,
+        )
+        db.commit()
+        return issued
+
+    @application.post(
+        "/api/v1/organizations",
+        response_model=OrganizationProvisionedOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["organizations"],
+    )
+    def create_organization(
+        payload: OrganizationCreate,
+        db: Session = Depends(get_session),
+        _bootstrap: None = Depends(require_bootstrap_key),
+    ) -> OrganizationProvisionedOut:
+        organization = Organization(name=payload.name, slug=payload.slug)
+        db.add(organization)
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An organization with that slug already exists",
+            ) from exc
+        issued = _issue_key_response(
+            db,
+            organization.id,
+            f"{organization.name} owner",
+            FULL_SCOPES,
+        )
+        db.commit()
+        db.refresh(organization)
+        return OrganizationProvisionedOut(
+            organization=OrganizationOut.model_validate(organization),
+            api_key=issued,
+        )
+
+    @application.get(
+        "/api/v1/organization",
+        response_model=OrganizationOut,
+        tags=["organizations"],
+    )
+    def get_organization(
+        db: Session = Depends(get_session),
+        api_key: APIKey = Depends(require_scope("monitor:read")),
+    ) -> Organization:
+        organization = db.get(Organization, api_key.organization_id)
+        if organization is None:
+            raise HTTPException(status_code=404, detail="Organization not found")
+        return organization
+
+    @application.post(
+        "/api/v1/api-keys",
+        response_model=APIKeyIssuedOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["api-keys"],
+    )
+    def create_api_key(
+        payload: APIKeyCreate,
+        db: Session = Depends(get_session),
+        api_key: APIKey = Depends(require_scope("keys:manage")),
+    ) -> APIKeyIssuedOut:
+        scopes = payload.scopes or list(api_key.scopes)
+        if not set(scopes).issubset(set(api_key.scopes)):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="An API key cannot grant scopes it does not possess",
+            )
+        issued = _issue_key_response(db, api_key.organization_id, payload.name, scopes)
+        db.commit()
+        return issued
+
+    @application.get(
+        "/api/v1/api-keys",
+        response_model=list[APIKeyOut],
+        tags=["api-keys"],
+    )
+    def list_api_keys(
+        db: Session = Depends(get_session),
+        api_key: APIKey = Depends(require_scope("keys:manage")),
+    ) -> list[APIKey]:
+        return list(
+            db.scalars(
+                select(APIKey)
+                .where(APIKey.organization_id == api_key.organization_id)
+                .order_by(APIKey.created_at.desc())
+            )
+        )
+
+    @application.delete(
+        "/api/v1/api-keys/{api_key_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        tags=["api-keys"],
+    )
+    def revoke_api_key(
+        api_key_id: str,
+        db: Session = Depends(get_session),
+        api_key: APIKey = Depends(require_scope("keys:manage")),
+    ) -> Response:
+        target = db.scalar(
+            select(APIKey).where(
+                APIKey.id == api_key_id,
+                APIKey.organization_id == api_key.organization_id,
+            )
+        )
+        if target is None:
+            raise HTTPException(status_code=404, detail="API key not found")
+        if target.id == api_key.id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An API key cannot revoke itself",
+            )
+        if target.revoked_at is not None:
+            return Response(status_code=status.HTTP_204_NO_CONTENT)
+        if "keys:manage" in target.scopes:
+            active_admin_keys = list(
+                db.scalars(
+                    select(APIKey).where(
+                        APIKey.organization_id == api_key.organization_id,
+                        APIKey.revoked_at.is_(None),
+                    )
+                )
+            )
+            admin_count = sum("keys:manage" in item.scopes for item in active_admin_keys)
+            if admin_count <= 1:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="The last API key with keys:manage cannot be revoked",
+                )
+        target.revoked_at = datetime.now(UTC)
+        db.commit()
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @application.post(
         "/api/v1/services",
         response_model=ServiceOut,
         status_code=status.HTTP_201_CREATED,
-        dependencies=PROTECTED,
         tags=["services"],
     )
-    def create_service(payload: ServiceCreate, db: Session = Depends(get_session)) -> Service:
+    def create_service(
+        payload: ServiceCreate,
+        db: Session = Depends(get_session),
+        api_key: APIKey = Depends(require_scope("monitor:write")),
+    ) -> Service:
         now = datetime.now(UTC)
         service = Service(
+            organization_id=api_key.organization_id,
             **payload.model_dump(),
             current_status="unknown",
             next_check_at=now,
@@ -58,38 +268,45 @@ def create_app() -> FastAPI:
     @application.get(
         "/api/v1/services",
         response_model=list[ServiceOut],
-        dependencies=PROTECTED,
         tags=["services"],
     )
     def list_services(
-        limit: int = Query(default=50, ge=1, le=200), db: Session = Depends(get_session)
+        limit: int = Query(default=50, ge=1, le=200),
+        db: Session = Depends(get_session),
+        api_key: APIKey = Depends(require_scope("monitor:read")),
     ) -> list[Service]:
-        return list(db.scalars(select(Service).order_by(Service.created_at.desc()).limit(limit)))
+        statement = (
+            select(Service)
+            .where(Service.organization_id == api_key.organization_id)
+            .order_by(Service.created_at.desc())
+            .limit(limit)
+        )
+        return list(db.scalars(statement))
 
     @application.get(
         "/api/v1/services/{service_id}",
         response_model=ServiceOut,
-        dependencies=PROTECTED,
         tags=["services"],
     )
-    def get_service(service_id: str, db: Session = Depends(get_session)) -> Service:
-        service = db.get(Service, service_id)
-        if service is None:
-            raise HTTPException(status_code=404, detail="Service not found")
-        return service
+    def get_service(
+        service_id: str,
+        db: Session = Depends(get_session),
+        api_key: APIKey = Depends(require_scope("monitor:read")),
+    ) -> Service:
+        return _tenant_service(db, service_id, api_key.organization_id)
 
     @application.patch(
         "/api/v1/services/{service_id}",
         response_model=ServiceOut,
-        dependencies=PROTECTED,
         tags=["services"],
     )
     def update_service(
-        service_id: str, payload: ServiceUpdate, db: Session = Depends(get_session)
+        service_id: str,
+        payload: ServiceUpdate,
+        db: Session = Depends(get_session),
+        api_key: APIKey = Depends(require_scope("monitor:write")),
     ) -> Service:
-        service = db.get(Service, service_id)
-        if service is None:
-            raise HTTPException(status_code=404, detail="Service not found")
+        service = _tenant_service(db, service_id, api_key.organization_id)
         service.monitor_enabled = payload.monitor_enabled
         service.updated_at = datetime.now(UTC)
         if service.monitor_enabled:
@@ -102,14 +319,15 @@ def create_app() -> FastAPI:
         "/api/v1/services/{service_id}/checks",
         response_model=JobOut,
         status_code=status.HTTP_202_ACCEPTED,
-        dependencies=PROTECTED,
         tags=["checks"],
     )
-    def request_check(service_id: str, db: Session = Depends(get_session)) -> CheckJob:
-        service = db.get(Service, service_id)
-        if service is None:
-            raise HTTPException(status_code=404, detail="Service not found")
-        job = CheckJob(service_id=service_id, status="queued", run_after=datetime.now(UTC))
+    def request_check(
+        service_id: str,
+        db: Session = Depends(get_session),
+        api_key: APIKey = Depends(require_scope("monitor:write")),
+    ) -> CheckJob:
+        service = _tenant_service(db, service_id, api_key.organization_id)
+        job = CheckJob(service_id=service.id, status="queued", run_after=datetime.now(UTC))
         db.add(job)
         db.commit()
         db.refresh(job)
@@ -118,20 +336,19 @@ def create_app() -> FastAPI:
     @application.get(
         "/api/v1/services/{service_id}/checks",
         response_model=list[CheckOut],
-        dependencies=PROTECTED,
         tags=["checks"],
     )
     def list_checks(
         service_id: str,
         limit: int = Query(default=50, ge=1, le=200),
         db: Session = Depends(get_session),
+        api_key: APIKey = Depends(require_scope("monitor:read")),
     ) -> list[ServiceCheck]:
-        if db.get(Service, service_id) is None:
-            raise HTTPException(status_code=404, detail="Service not found")
+        service = _tenant_service(db, service_id, api_key.organization_id)
         return list(
             db.scalars(
                 select(ServiceCheck)
-                .where(ServiceCheck.service_id == service_id)
+                .where(ServiceCheck.service_id == service.id)
                 .order_by(ServiceCheck.created_at.desc())
                 .limit(limit)
             )
@@ -140,11 +357,21 @@ def create_app() -> FastAPI:
     @application.get(
         "/api/v1/jobs/{job_id}",
         response_model=JobOut,
-        dependencies=PROTECTED,
         tags=["jobs"],
     )
-    def get_job(job_id: str, db: Session = Depends(get_session)) -> CheckJob:
-        job = db.get(CheckJob, job_id)
+    def get_job(
+        job_id: str,
+        db: Session = Depends(get_session),
+        api_key: APIKey = Depends(require_scope("monitor:read")),
+    ) -> CheckJob:
+        job = db.scalar(
+            select(CheckJob)
+            .join(Service, Service.id == CheckJob.service_id)
+            .where(
+                CheckJob.id == job_id,
+                Service.organization_id == api_key.organization_id,
+            )
+        )
         if job is None:
             raise HTTPException(status_code=404, detail="Job not found")
         return job

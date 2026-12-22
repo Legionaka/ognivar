@@ -4,11 +4,14 @@ from app.models import CheckJob, Service, ServiceCheck
 from app.monitor import CheckResult
 from app.worker import process_one_job, schedule_due_checks
 
+TEST_ORGANIZATION_ID = "test-default-organization"
+
 
 def _service(session_factory, *, due=True):
     with session_factory() as session:
         now = datetime.now(UTC)
         service = Service(
+            organization_id=TEST_ORGANIZATION_ID,
             name="Example API",
             url="https://example.com/health",
             monitor_interval_seconds=60,
