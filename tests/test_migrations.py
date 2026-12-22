@@ -1,8 +1,9 @@
 from pathlib import Path
 
-from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, text
+
+from alembic import command
 
 
 def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
