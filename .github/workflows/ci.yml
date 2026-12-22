@@ -20,3 +20,8 @@ jobs:
       - run: ruff check app tests alembic
       - run: ruff format --check app tests alembic
       - run: pytest --cov=app --cov-report=term-missing
+      - name: Build runtime image
+        run: docker build --tag ognivar-monitor:ci .
+      - name: Smoke-test runtime imports
+        run: |
+          docker run --rm --entrypoint python ognivar-monitor:ci -c "import argon2, email_validator; from app.api import app; assert app is not None"
