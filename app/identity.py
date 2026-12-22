@@ -23,6 +23,7 @@ from app.schemas import (
     AuditEventOut,
     AuthSessionOut,
     BootstrapOwnerCreate,
+    CurrentIdentityOut,
     InvitationAccept,
     InvitationCreate,
     InvitationIssuedOut,
@@ -38,7 +39,6 @@ router = APIRouter(prefix="/api/v1", tags=["identity"])
 password_hasher = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=2, type=Type.ID)
 SESSION_LIFETIME = timedelta(hours=12)
 INVITATION_LIFETIME = timedelta(hours=72)
-VALID_ROLES = {"owner", "admin", "member", "viewer"}
 
 
 def _invalid_credentials() -> HTTPException:
@@ -301,52 +301,35 @@ def logout(
     principal: Principal = Depends(require_roles("owner", "admin", "member", "viewer")),
     db: Session = Depends(get_session),
 ) -> None:
-    token_session = db.scalar(
-        select(UserSession).where(
-            UserSession.user_id == principal.user.id,
-            UserSession.organization_id == principal.organization_id,
-            UserSession.revoked_at.is_(None),
-        ).order_by(UserSession.created_at.desc())
+    if principal.session is None:
+        raise _invalid_credentials()
+    principal.session.revoked_at = datetime.now(UTC)
+    record_audit_event(
+        db,
+        principal.organization_id,
+        "identity.session_revoked",
+        "user_session",
+        principal.session.id,
+        principal=principal,
     )
-    # The dependency has validated the presented session. Revoke only the presented token
-    # by resolving it through the request header in a dedicated dependency in later versions.
-    if token_session is not None:
-        token_session.revoked_at = datetime.now(UTC)
-        record_audit_event(
-            db,
-            principal.organization_id,
-            "identity.session_revoked",
-            "user_session",
-            token_session.id,
-            principal=principal,
-        )
-        db.commit()
+    db.commit()
 
 
-@router.get("/auth/me", response_model=AuthSessionOut, tags=["authentication"])
+@router.get("/auth/me", response_model=CurrentIdentityOut, tags=["authentication"])
 def current_identity(
     principal: Principal = Depends(require_roles("owner", "admin", "member", "viewer")),
     db: Session = Depends(get_session),
-) -> AuthSessionOut:
-    organization = db.get(Organization, principal.organization_id)
-    session_record = db.scalar(
-        select(UserSession)
-        .where(
-            UserSession.user_id == principal.user.id,
-            UserSession.organization_id == principal.organization_id,
-            UserSession.revoked_at.is_(None),
-            UserSession.expires_at > datetime.now(UTC),
-        )
-        .order_by(UserSession.created_at.desc())
-    )
-    if organization is None or session_record is None:
+) -> CurrentIdentityOut:
+    if principal.session is None:
         raise _invalid_credentials()
-    return _auth_response(
-        "",
-        session_record.expires_at,
-        principal.user,
-        organization,
-        principal.membership.role,
+    organization = db.get(Organization, principal.organization_id)
+    if organization is None:
+        raise _invalid_credentials()
+    return CurrentIdentityOut(
+        user=UserOut.model_validate(principal.user),
+        organization=OrganizationOut.model_validate(organization),
+        role=principal.membership.role,
+        session_expires_at=principal.session.expires_at,
     )
 
 
