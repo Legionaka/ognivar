@@ -31,9 +31,7 @@ class Organization(Base):
 
 class APIKey(Base):
     __tablename__ = "api_keys"
-    __table_args__ = (
-        Index("ix_api_keys_organization_created", "organization_id", "created_at"),
-    )
+    __table_args__ = (Index("ix_api_keys_organization_created", "organization_id", "created_at"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     organization_id: Mapped[str] = mapped_column(
