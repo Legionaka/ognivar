@@ -1,14 +1,13 @@
 from datetime import UTC, datetime
 
-from fastapi import Depends, FastAPI, HTTPException, Query, status
-from sqlalchemy import select, text
-from sqlalchemy.orm import Session
-
 from app.auth import require_api_key
 from app.config import get_settings
 from app.database import get_session
 from app.models import CheckJob, Service, ServiceCheck
 from app.schemas import CheckOut, JobOut, ServiceCreate, ServiceOut, ServiceUpdate
+from fastapi import Depends, FastAPI, HTTPException, Query, status
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
 
 
 PROTECTED = [Depends(require_api_key)]
