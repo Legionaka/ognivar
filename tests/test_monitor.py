@@ -17,6 +17,7 @@ import app.ssrf as ssrf
         "http://metadata.google.internal/",
         "http://service.local/",
         "https://example.com:8443/health",
+        "http://example.com:0/health",
     ],
 )
 def test_monitor_blocks_local_or_non_public_targets(url):
@@ -60,6 +61,11 @@ def test_dns_resolution_rejects_empty_answer(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", lambda *_args, **_kwargs: [])
     with pytest.raises(ValueError, match="did not resolve"):
         monitor.ensure_public_target("https://example.net/health")
+
+
+def test_parse_monitor_url_encodes_unicode_path_and_query():
+    target = ssrf.parse_monitor_url("https://example.net/health/über?q=café")
+    assert target.request_target == "/health/%C3%BCber?q=caf%C3%A9"
 
 
 def test_http_connection_uses_the_pinned_address(monkeypatch):
@@ -131,6 +137,48 @@ def test_https_pinning_preserves_hostname_for_tls(monkeypatch):
     connection.connect()
     assert context.server_hostname == "example.net"
     connection.close()
+
+
+def test_http_request_sets_exactly_one_original_host_header(monkeypatch):
+    calls = {"request": None, "headers": [], "ended": False}
+
+    class FakeResponse:
+        status = 204
+
+    class FakeConnection:
+        def __init__(self, *_args):
+            pass
+
+        def putrequest(self, method, path, *, skip_host=False):
+            calls["request"] = (method, path, skip_host)
+
+        def putheader(self, name, value):
+            calls["headers"].append((name, value))
+
+        def endheaders(self):
+            calls["ended"] = True
+
+        def getresponse(self):
+            return FakeResponse()
+
+        def close(self):
+            pass
+
+    target = ssrf.MonitorTarget(
+        scheme="http",
+        host="example.net",
+        port=80,
+        request_target="/health",
+        host_header="example.net",
+        addresses=((socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", 80)),),
+    )
+    monkeypatch.setattr(ssrf, "PinnedHTTPConnection", FakeConnection)
+    assert ssrf.request_status(target, timeout_seconds=2.0) == 204
+    assert calls["request"] == ("GET", "/health", True)
+    assert [value for name, value in calls["headers"] if name.lower() == "host"] == [
+        "example.net"
+    ]
+    assert calls["ended"] is True
 
 
 def test_http_checker_records_success_and_latency(monkeypatch):
