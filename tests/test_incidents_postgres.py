@@ -8,7 +8,15 @@ from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
-from app.models import AuditEvent, Incident, IncidentEvent, Organization, Service, ServiceCheck, CheckJob
+from app.models import (
+    AuditEvent,
+    CheckJob,
+    Incident,
+    IncidentEvent,
+    Organization,
+    Service,
+    ServiceCheck,
+)
 from app.monitor import CheckResult
 from app.worker import process_one_job
 

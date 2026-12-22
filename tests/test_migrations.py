@@ -58,7 +58,7 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
                 )
             ).scalar_one()
             incidents_exists = connection.execute(
-                text("SELECT COUNT(*) FROM sqlite_master WHERE name = 'incidents' AND type = 'table'")
+                text("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='incidents'")
             ).scalar_one()
             incident_events_exists = connection.execute(
                 text(
