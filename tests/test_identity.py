@@ -10,7 +10,7 @@ from app.models import (
 )
 
 
-def _bootstrap_owner(client, email="owner@example.example.com", organization_slug="default"):
+def _bootstrap_owner(client, email="owner@example.com", organization_slug="default"):
     return client.post(
         "/api/v1/auth/bootstrap-owner",
         headers={"X-OGNIVAR-Bootstrap-Key": "test-bootstrap-secret"},
@@ -38,7 +38,7 @@ def test_bootstrap_owner_hashes_password_and_session_token(client, session_facto
     assert payload["organization"]["slug"] == "default"
 
     with session_factory() as session:
-        user = session.scalar(select(User).where(User.email == "owner@example.example.com"))
+        user = session.scalar(select(User).where(User.email == "owner@example.com"))
         session_record = session.scalar(select(UserSession).where(UserSession.user_id == user.id))
         assert user.password_hash != "a-secure-test-passphrase"
         assert user.password_hash.startswith("$argon2id$")
@@ -57,7 +57,7 @@ def test_login_session_can_manage_services_and_logout_revokes_it(client, session
         "/api/v1/auth/login",
         json={
             "organization_slug": "default",
-            "email": "OWNER@example.example.com",
+            "email": "OWNER@example.com",
             "password": "a-secure-test-passphrase",
         },
     )
@@ -88,7 +88,7 @@ def test_viewer_invitation_acceptance_enforces_read_only_permissions(client, ses
 
     issued = client.post(
         "/api/v1/invitations",
-        json={"email": "viewer@example.example.com", "role": "viewer"},
+        json={"email": "viewer@example.com", "role": "viewer"},
     )
     assert issued.status_code == 201
     invitation = issued.json()
@@ -145,7 +145,7 @@ def test_owner_can_change_member_role_and_last_owner_is_protected(client, sessio
     # An invitation creates the second user and their membership.
     invitation = client.post(
         "/api/v1/invitations",
-        json={"email": "member@example.example.com", "role": "member"},
+        json={"email": "member@example.com", "role": "member"},
     ).json()
     accepted = client.post(
         "/api/v1/invitations/accept",
@@ -159,7 +159,7 @@ def test_owner_can_change_member_role_and_last_owner_is_protected(client, sessio
     user_membership = next(
         item
         for item in client.get("/api/v1/members").json()
-        if item["user"]["email"] == "member@example.example.com"
+        if item["user"]["email"] == "member@example.com"
     )
 
     changed = client.patch(
@@ -172,7 +172,7 @@ def test_owner_can_change_member_role_and_last_owner_is_protected(client, sessio
     owner_membership = next(
         item
         for item in client.get("/api/v1/members").json()
-        if item["user"]["email"] == "owner@example.example.com"
+        if item["user"]["email"] == "owner@example.com"
     )
     assert (
         client.patch(
@@ -197,7 +197,7 @@ def test_removed_member_session_is_revoked_and_admin_cannot_manage_owner(client)
 
     invitation = client.post(
         "/api/v1/invitations",
-        json={"email": "admin@example.example.com", "role": "admin"},
+        json={"email": "admin@example.com", "role": "admin"},
     )
     assert invitation.status_code == 201
     accepted = client.post(
@@ -215,7 +215,7 @@ def test_removed_member_session_is_revoked_and_admin_cannot_manage_owner(client)
     members = client.get("/api/v1/members")
     assert members.status_code == 200
     owner_membership = next(
-        item for item in members.json() if item["user"]["email"] == "owner@example.example.com"
+        item for item in members.json() if item["user"]["email"] == "owner@example.com"
     )
     assert (
         client.patch(
@@ -227,13 +227,13 @@ def test_removed_member_session_is_revoked_and_admin_cannot_manage_owner(client)
     assert (
         client.post(
             "/api/v1/invitations",
-            json={"email": "another-admin@example.example.com", "role": "admin"},
+            json={"email": "another-admin@example.com", "role": "admin"},
         ).status_code
         == 403
     )
 
     admin_membership = next(
-        item for item in members.json() if item["user"]["email"] == "admin@example.example.com"
+        item for item in members.json() if item["user"]["email"] == "admin@example.com"
     )
     _use_session(client, owner.json()["token"])
     removed = client.delete(f"/api/v1/members/{admin_membership['id']}")
@@ -259,7 +259,7 @@ def test_user_sessions_are_bound_to_one_organisation(client):
     assert created_org.status_code == 201
     second_owner = _bootstrap_owner(
         client,
-        email="second-owner@example.example.com",
+        email="second-owner@example.com",
         organization_slug="second-tenant",
     )
     assert second_owner.status_code == 201
