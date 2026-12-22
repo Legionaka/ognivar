@@ -8,7 +8,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models import CheckJob, Service, ServiceCheck
+from app.models import AuditEvent, CheckJob, Incident, IncidentEvent, Service, ServiceCheck
 from app.monitor import CheckResult, check_url
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -65,6 +65,7 @@ def process_one_job(
         job.status = "running"
         job.locked_at = now
         job.attempt_count += 1
+        attempt_number = job.attempt_count
         service_id = service.id
         target_url = service.url
         timeout = service.timeout_seconds
@@ -74,32 +75,121 @@ def process_one_job(
         result = checker(target_url, timeout)
         finished_at = datetime.now(UTC)
         with session_factory() as session:
-            job = session.get(CheckJob, job_id)
-            service = session.get(Service, service_id)
-            if job is None:
+            job = session.scalar(select(CheckJob).where(CheckJob.id == job_id).with_for_update())
+            if job is None or job.status != "running" or job.attempt_count != attempt_number:
+                # A newer worker reclaimed this lease; discard this stale result.
                 return True
+
+            service = session.scalar(
+                select(Service).where(Service.id == service_id).with_for_update()
+            )
             if service is None:
                 job.status = "failed"
                 job.last_error = "Service no longer exists"
+                job.completed_at = finished_at
+                job.locked_at = None
             else:
-                session.add(
-                    ServiceCheck(
-                        service_id=service_id,
-                        status=result.status,
-                        status_code=result.status_code,
-                        latency_ms=result.latency_ms,
-                        error_message=result.error_message,
-                        created_at=finished_at,
-                    )
+                check = ServiceCheck(
+                    service_id=service_id,
+                    status=result.status,
+                    status_code=result.status_code,
+                    latency_ms=result.latency_ms,
+                    error_message=result.error_message,
+                    created_at=finished_at,
                 )
+                session.add(check)
+                session.flush()
+
                 service.current_status = result.status
                 service.last_checked_at = finished_at
                 service.last_latency_ms = result.latency_ms
                 service.updated_at = finished_at
+
+                active_incident = session.scalar(
+                    select(Incident)
+                    .where(
+                        Incident.service_id == service_id,
+                        Incident.status.in_(("open", "acknowledged")),
+                    )
+                    .with_for_update()
+                )
+
+                if result.status == "down":
+                    if active_incident is None:
+                        active_incident = Incident(
+                            organization_id=service.organization_id,
+                            service_id=service.id,
+                            status="open",
+                            failure_count=1,
+                            started_at=finished_at,
+                            last_failure_at=finished_at,
+                            last_check_id=check.id,
+                            created_at=finished_at,
+                            updated_at=finished_at,
+                        )
+                        session.add(active_incident)
+                        session.flush()
+                        session.add(
+                            IncidentEvent(
+                                organization_id=service.organization_id,
+                                incident_id=active_incident.id,
+                                service_check_id=check.id,
+                                event_type="opened",
+                                message="Service failed its health check.",
+                                details={"status_code": result.status_code},
+                                created_at=finished_at,
+                            )
+                        )
+                        session.add(
+                            AuditEvent(
+                                organization_id=service.organization_id,
+                                action="incident.opened",
+                                target_type="incident",
+                                target_id=active_incident.id,
+                                details={
+                                    "service_id": service.id,
+                                    "failure_count": 1,
+                                    "status_code": result.status_code,
+                                },
+                                created_at=finished_at,
+                            )
+                        )
+                    else:
+                        active_incident.failure_count += 1
+                        active_incident.last_failure_at = finished_at
+                        active_incident.last_check_id = check.id
+                        active_incident.updated_at = finished_at
+                elif active_incident is not None:
+                    active_incident.status = "resolved"
+                    active_incident.resolved_at = finished_at
+                    active_incident.resolution_check_id = check.id
+                    active_incident.updated_at = finished_at
+                    session.add(
+                        IncidentEvent(
+                            organization_id=service.organization_id,
+                            incident_id=active_incident.id,
+                            service_check_id=check.id,
+                            event_type="resolved",
+                            message="Service passed its health check; incident resolved.",
+                            details={"status_code": result.status_code},
+                            created_at=finished_at,
+                        )
+                    )
+                    session.add(
+                        AuditEvent(
+                            organization_id=service.organization_id,
+                            action="incident.resolved",
+                            target_type="incident",
+                            target_id=active_incident.id,
+                            details={"service_id": service.id},
+                            created_at=finished_at,
+                        )
+                    )
+
                 job.status = "completed"
                 job.last_error = None
-            job.completed_at = finished_at
-            job.locked_at = None
+                job.completed_at = finished_at
+                job.locked_at = None
             session.commit()
         logger.info(
             "Processed monitor job %s for service %s: %s",
@@ -110,8 +200,8 @@ def process_one_job(
     except Exception as exc:  # worker crash recovery; never log target URL or secrets
         logger.exception("Monitor job %s failed unexpectedly", job_id)
         with session_factory() as session:
-            job = session.get(CheckJob, job_id)
-            if job is not None:
+            job = session.scalar(select(CheckJob).where(CheckJob.id == job_id).with_for_update())
+            if job is not None and job.status == "running" and job.attempt_count == attempt_number:
                 if job.attempt_count >= 3:
                     job.status = "failed"
                     job.completed_at = datetime.now(UTC)

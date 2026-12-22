@@ -57,6 +57,18 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
                     "WHERE type = 'table' AND name = 'organization_memberships'"
                 )
             ).scalar_one()
+            incidents_exists = connection.execute(
+                text("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='incidents'")
+            ).scalar_one()
+            incident_events_exists = connection.execute(
+                text(
+                    "SELECT COUNT(*) FROM sqlite_master "
+                    "WHERE type = 'table' AND name = 'incident_events'"
+                )
+            ).scalar_one()
+            incident_indexes = {
+                row[1] for row in connection.execute(text("PRAGMA index_list('incidents')"))
+            }
             api_key_columns = {
                 row[1] for row in connection.execute(text("PRAGMA table_info(api_keys)"))
             }
@@ -66,6 +78,9 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
         assert api_key_count == 0
         assert users_exists == 1
         assert membership_exists == 1
+        assert incidents_exists == 1
+        assert incident_events_exists == 1
+        assert "uq_incidents_active_service" in incident_indexes
         assert "created_by_user_id" in api_key_columns
     finally:
         if engine is not None:

@@ -73,6 +73,29 @@ Service, history, job, membership, invitation and audit queries are scoped to th
 
 This closes the validation-to-connection DNS rebinding gap at the application transport layer. It does **not** replace a deployment-level egress firewall: production network policy should independently deny private, loopback, link-local, metadata and other non-public destinations. The Docker Compose development setup does not install that firewall.
 
+## Incident lifecycle
+
+Monitoring results drive incident state in the same database transaction that persists the service check and updates the service's current status.
+
+- The first failed health check opens an incident immediately. This initial policy is intentionally simple; configurable failure thresholds and flapping controls are future work.
+- Repeated failed checks update the active incident's failure count, last-failure timestamp and latest failing check reference. They do not create duplicate incidents or unbounded per-check timeline rows.
+- A successful check resolves the active incident and records the recovery check. A subsequent failure creates a new incident, preserving the previous incident as resolved history.
+- Acknowledgement is a manual transition from open to acknowledged. It does not stop failure tracking and does not suppress automatic recovery.
+- A resolved incident cannot be acknowledged. Repeated acknowledgement requests are idempotent.
+- Each incident has a compact event timeline for opening, acknowledgement and resolution. Lifecycle transitions are also written to the organisation audit log.
+
+The database enforces one active incident per service with a partial unique index covering open and acknowledged rows. Before inspecting or mutating the active incident, the worker locks the parent service row. This serializes incident transitions from concurrent workers; the unique index is the final database-level guard. A worker also fences stale job attempts so a worker whose lease was reclaimed cannot overwrite the newer attempt's result.
+
+Incident reads and acknowledgement are scoped by the authenticated organisation. Read operations require `monitor:read`; acknowledgement requires `monitor:write`, matching the existing API-key scopes and user roles.
+
+### Incident API
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/api/v1/incidents` | List incidents, optionally filtered by `status` |
+| GET | `/api/v1/incidents/{id}` | Read incident and lifecycle events |
+| POST | `/api/v1/incidents/{id}/acknowledge` | Acknowledge an active incident |
+
 ## Data model
 
 - `organizations`: tenant identity and slug.
@@ -85,6 +108,8 @@ This closes the validation-to-connection DNS rebinding gap at the application tr
 - `services`: monitored endpoints, organisation ownership and latest status projection.
 - `check_jobs`: durable work queue with attempts, lease and retry metadata.
 - `service_checks`: append-only results for monitoring history.
+- `incidents`: organisation-scoped service incidents, lifecycle timestamps, failure counts and recovery references.
+- `incident_events`: compact opening, acknowledgement and resolution timeline.
 
 The latest status on `services` is a fast read projection; `service_checks` remains the historical record.
 
@@ -93,7 +118,7 @@ The latest status on `services` is a fast read projection; `service_checks` rema
 1. Add email delivery/verification, password reset and MFA before broad public rollout.
 2. Add browser cookie sessions with CSRF protection when a web dashboard is introduced.
 3. Enforce external network egress policy in production infrastructure.
-4. Add incident grouping, state transitions, deduplication windows and audit events.
+4. Add configurable failure thresholds and flapping protection before incident creation.
 5. Add notification outbox delivery, retries, telemetry ingestion and SLO analytics.
 
 
