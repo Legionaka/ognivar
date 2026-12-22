@@ -1,6 +1,7 @@
 """Initial OGNIVAR Monitor service monitoring schema."""
-from alembic import op
 import sqlalchemy as sa
+
+from alembic import op
 
 revision = "0001_initial"
 down_revision = None
@@ -29,18 +30,32 @@ def upgrade() -> None:
     op.create_table(
         "service_checks",
         sa.Column("id", sa.String(36), primary_key=True),
-        sa.Column("service_id", sa.String(36), sa.ForeignKey("services.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "service_id",
+            sa.String(36),
+            sa.ForeignKey("services.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
         sa.Column("status", sa.String(16), nullable=False),
         sa.Column("status_code", sa.Integer()),
         sa.Column("latency_ms", sa.Float()),
         sa.Column("error_message", sa.Text()),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
     )
-    op.create_index("ix_service_checks_service_created", "service_checks", ["service_id", "created_at"])
+    op.create_index(
+        "ix_service_checks_service_created",
+        "service_checks",
+        ["service_id", "created_at"],
+    )
     op.create_table(
         "check_jobs",
         sa.Column("id", sa.String(36), primary_key=True),
-        sa.Column("service_id", sa.String(36), sa.ForeignKey("services.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "service_id",
+            sa.String(36),
+            sa.ForeignKey("services.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
         sa.Column("status", sa.String(16), nullable=False),
         sa.Column("attempt_count", sa.Integer(), nullable=False),
         sa.Column("run_after", sa.DateTime(timezone=True), nullable=False),

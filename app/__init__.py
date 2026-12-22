@@ -1,0 +1,1 @@
+"""OGNIVAR Monitor application package."""
