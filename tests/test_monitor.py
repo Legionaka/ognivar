@@ -3,12 +3,15 @@ import pytest
 from app.monitor import ensure_public_target
 
 
-@pytest.mark.parametrize("url", [
-    "http://127.0.0.1:8080/health",
-    "http://10.0.0.5/",
-    "http://192.168.1.10/",
-    "http://[::1]/",
-])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:8080/health",
+        "http://10.0.0.5/",
+        "http://192.168.1.10/",
+        "http://[::1]/",
+    ],
+)
 def test_monitor_blocks_private_ip_literals(url):
     with pytest.raises(ValueError):
         ensure_public_target(url)

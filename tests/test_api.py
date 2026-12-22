@@ -1,6 +1,3 @@
-from app.models import CheckJob, Service
-
-
 def test_health_is_public(client):
     client.headers.pop("X-API-Key")
     response = client.get("/health")
@@ -34,7 +31,11 @@ def test_readiness_checks_database(client):
 def test_create_and_list_service(client):
     response = client.post(
         "/api/v1/services",
-        json={"name": "Public website", "url": "https://example.com/health", "monitor_interval_seconds": 60},
+        json={
+            "name": "Public website",
+            "url": "https://example.com/health",
+            "monitor_interval_seconds": 60,
+        },
     )
     assert response.status_code == 201
     created = response.json()
@@ -59,7 +60,12 @@ def test_create_service_rejects_credentials_and_bad_intervals(client):
     )
     assert response.status_code == 422
     response = client.post(
-        "/api/v1/services", json={"name": "Too frequent", "url": "https://example.com", "monitor_interval_seconds": 5}
+        "/api/v1/services",
+        json={
+            "name": "Too frequent",
+            "url": "https://example.com",
+            "monitor_interval_seconds": 5,
+        },
     )
     assert response.status_code == 422
 
@@ -76,7 +82,9 @@ def test_manual_check_creates_queued_job(client, session_factory):
 
 
 def test_pause_and_resume_monitoring(client):
-    created = client.post("/api/v1/services", json={"name": "API", "url": "https://example.com"}).json()
+    created = client.post(
+        "/api/v1/services", json={"name": "API", "url": "https://example.com"}
+    ).json()
     paused = client.patch(f"/api/v1/services/{created['id']}", json={"monitor_enabled": False})
     assert paused.status_code == 200
     assert paused.json()["monitor_enabled"] is False

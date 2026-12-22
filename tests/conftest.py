@@ -9,7 +9,6 @@ from app.database import Base, get_session
 
 
 @pytest.fixture
-
 def session_factory():
     engine = create_engine(
         "sqlite://",
@@ -24,12 +23,11 @@ def session_factory():
 
 
 @pytest.fixture
-
 def client(session_factory, monkeypatch):
     monkeypatch.setenv("OGNIVAR_API_KEY", "test-secret-key")
     from app.config import get_settings
-    get_settings.cache_clear()
 
+    get_settings.cache_clear()
     application = create_app()
 
     def override_session():

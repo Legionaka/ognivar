@@ -44,6 +44,7 @@ def test_worker_processes_successful_check(session_factory):
         job = CheckJob(service_id=service_id, status="queued", run_after=datetime.now(UTC))
         session.add(job)
         session.commit()
+
     def checker(_url, _timeout):
         return CheckResult("up", 200, 12.5, None)
 
@@ -63,6 +64,7 @@ def test_worker_records_unhealthy_response(session_factory):
     with session_factory() as session:
         session.add(CheckJob(service_id=service_id, status="queued", run_after=datetime.now(UTC)))
         session.commit()
+
     def checker(_url, _timeout):
         return CheckResult("down", 503, 8.0, "HTTP 503")
 
