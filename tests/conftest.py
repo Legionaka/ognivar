@@ -1,3 +1,6 @@
+import hashlib
+from datetime import UTC, datetime
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -6,6 +9,10 @@ from sqlalchemy.pool import StaticPool
 
 from app.api import create_app
 from app.database import Base, get_session
+from app.models import APIKey, Organization
+
+DEFAULT_TEST_KEY = "test-secret-key"
+DEFAULT_TEST_ORGANIZATION_ID = "test-default-organization"
 
 
 @pytest.fixture
@@ -17,6 +24,26 @@ def session_factory():
     )
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    with factory() as session:
+        organization = Organization(
+            id=DEFAULT_TEST_ORGANIZATION_ID,
+            name="Default Organization",
+            slug="default",
+            created_at=datetime.now(UTC),
+        )
+        session.add(organization)
+        session.add(
+            APIKey(
+                id="test-default-api-key",
+                organization_id=DEFAULT_TEST_ORGANIZATION_ID,
+                name="Test owner key",
+                key_prefix=DEFAULT_TEST_KEY[:12],
+                key_hash=hashlib.sha256(DEFAULT_TEST_KEY.encode("utf-8")).hexdigest(),
+                scopes=["monitor:read", "monitor:write", "keys:manage"],
+                created_at=datetime.now(UTC),
+            )
+        )
+        session.commit()
     yield factory
     Base.metadata.drop_all(engine)
     engine.dispose()
@@ -24,7 +51,7 @@ def session_factory():
 
 @pytest.fixture
 def client(session_factory, monkeypatch):
-    monkeypatch.setenv("OGNIVAR_API_KEY", "test-secret-key")
+    monkeypatch.setenv("OGNIVAR_BOOTSTRAP_KEY", "test-bootstrap-secret")
     from app.config import get_settings
 
     get_settings.cache_clear()
@@ -36,6 +63,6 @@ def client(session_factory, monkeypatch):
 
     application.dependency_overrides[get_session] = override_session
     with TestClient(application) as test_client:
-        test_client.headers.update({"X-API-Key": "test-secret-key"})
+        test_client.headers.update({"X-API-Key": DEFAULT_TEST_KEY})
         yield test_client
     get_settings.cache_clear()
