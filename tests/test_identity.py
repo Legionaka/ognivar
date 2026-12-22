@@ -236,8 +236,10 @@ def test_removed_member_session_is_revoked_and_admin_cannot_manage_owner(client)
     admin_membership = next(
         item for item in members.json() if item["user"]["email"] == "admin@example.test"
     )
+    _use_session(client, owner.json()["token"])
     removed = client.delete(f"/api/v1/members/{admin_membership['id']}")
     assert removed.status_code == 204
+    _use_session(client, admin_token)
     assert client.get("/api/v1/auth/me").status_code == 401
 
 
