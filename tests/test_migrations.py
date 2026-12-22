@@ -48,10 +48,25 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
                 text("SELECT id, organization_id FROM services WHERE id = 'legacy-service'")
             ).one()
             api_key_count = connection.execute(text("SELECT COUNT(*) FROM api_keys")).scalar_one()
+            users_exists = connection.execute(
+                text("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'users'")
+            ).scalar_one()
+            membership_exists = connection.execute(
+                text(
+                    "SELECT COUNT(*) FROM sqlite_master "
+                    "WHERE type = 'table' AND name = 'organization_memberships'"
+                )
+            ).scalar_one()
+            api_key_columns = {
+                row[1] for row in connection.execute(text("PRAGMA table_info(api_keys)"))
+            }
 
         assert organization.name == "Default Organization"
         assert service.organization_id == organization.id
         assert api_key_count == 0
+        assert users_exists == 1
+        assert membership_exists == 1
+        assert "created_by_user_id" in api_key_columns
     finally:
         if engine is not None:
             engine.dispose()

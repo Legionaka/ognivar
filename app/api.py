@@ -5,8 +5,10 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.auth import API_KEY_SCOPES, issue_api_key, require_bootstrap_key, require_scope
+from app.auth import API_KEY_SCOPES, Principal, issue_api_key, require_bootstrap_key, require_scope
 from app.database import get_session
+from app.identity import record_audit_event
+from app.identity import router as identity_router
 from app.models import APIKey, CheckJob, Organization, Service, ServiceCheck
 from app.schemas import (
     APIKeyCreate,
@@ -42,8 +44,10 @@ def _issue_key_response(
     organization_id: str,
     name: str,
     scopes: list[str],
+    created_by_user_id: str | None = None,
 ) -> APIKeyIssuedOut:
     plaintext, key = issue_api_key(organization_id, name, scopes)
+    key.created_by_user_id = created_by_user_id
     db.add(key)
     db.flush()
     return APIKeyIssuedOut(
@@ -59,9 +63,10 @@ def _issue_key_response(
 def create_app() -> FastAPI:
     application = FastAPI(
         title="OGNIVAR Monitor API",
-        version="0.2.0",
+        version="0.3.0",
         description="Multi-tenant application health monitoring and reliability API.",
     )
+    application.include_router(identity_router)
 
     @application.get("/health", tags=["system"])
     def health() -> dict[str, str]:
@@ -107,6 +112,14 @@ def create_app() -> FastAPI:
             "Default organization owner",
             FULL_SCOPES,
         )
+        record_audit_event(
+            db,
+            organization.id,
+            "credential.default_api_key_bootstrapped",
+            "api_key",
+            issued.id,
+            details={"name": issued.name, "scopes": issued.scopes},
+        )
         db.commit()
         return issued
 
@@ -137,6 +150,22 @@ def create_app() -> FastAPI:
             f"{organization.name} owner",
             FULL_SCOPES,
         )
+        record_audit_event(
+            db,
+            organization.id,
+            "organization.provisioned",
+            "organization",
+            organization.id,
+            details={"slug": organization.slug},
+        )
+        record_audit_event(
+            db,
+            organization.id,
+            "credential.initial_api_key_created",
+            "api_key",
+            issued.id,
+            details={"name": issued.name, "scopes": issued.scopes},
+        )
         db.commit()
         db.refresh(organization)
         return OrganizationProvisionedOut(
@@ -151,9 +180,9 @@ def create_app() -> FastAPI:
     )
     def get_organization(
         db: Session = Depends(get_session),
-        api_key: APIKey = Depends(require_scope("monitor:read")),
+        principal: Principal = Depends(require_scope("monitor:read")),
     ) -> Organization:
-        organization = db.get(Organization, api_key.organization_id)
+        organization = db.get(Organization, principal.organization_id)
         if organization is None:
             raise HTTPException(status_code=404, detail="Organization not found")
         return organization
@@ -167,15 +196,30 @@ def create_app() -> FastAPI:
     def create_api_key(
         payload: APIKeyCreate,
         db: Session = Depends(get_session),
-        api_key: APIKey = Depends(require_scope("keys:manage")),
+        principal: Principal = Depends(require_scope("keys:manage")),
     ) -> APIKeyIssuedOut:
-        scopes = payload.scopes or list(api_key.scopes)
-        if not set(scopes).issubset(set(api_key.scopes)):
+        scopes = payload.scopes or sorted(principal.scopes)
+        if not set(scopes).issubset(principal.scopes):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="An API key cannot grant scopes it does not possess",
+                detail="A credential cannot grant scopes it does not possess",
             )
-        issued = _issue_key_response(db, api_key.organization_id, payload.name, scopes)
+        issued = _issue_key_response(
+            db,
+            principal.organization_id,
+            payload.name,
+            scopes,
+            created_by_user_id=principal.user.id if principal.user is not None else None,
+        )
+        record_audit_event(
+            db,
+            principal.organization_id,
+            "credential.api_key_created",
+            "api_key",
+            issued.id,
+            principal=principal,
+            details={"name": issued.name, "scopes": issued.scopes},
+        )
         db.commit()
         return issued
 
@@ -186,12 +230,12 @@ def create_app() -> FastAPI:
     )
     def list_api_keys(
         db: Session = Depends(get_session),
-        api_key: APIKey = Depends(require_scope("keys:manage")),
+        principal: Principal = Depends(require_scope("keys:manage")),
     ) -> list[APIKey]:
         return list(
             db.scalars(
                 select(APIKey)
-                .where(APIKey.organization_id == api_key.organization_id)
+                .where(APIKey.organization_id == principal.organization_id)
                 .order_by(APIKey.created_at.desc())
             )
         )
@@ -204,17 +248,17 @@ def create_app() -> FastAPI:
     def revoke_api_key(
         api_key_id: str,
         db: Session = Depends(get_session),
-        api_key: APIKey = Depends(require_scope("keys:manage")),
+        principal: Principal = Depends(require_scope("keys:manage")),
     ) -> Response:
         target = db.scalar(
             select(APIKey).where(
                 APIKey.id == api_key_id,
-                APIKey.organization_id == api_key.organization_id,
+                APIKey.organization_id == principal.organization_id,
             )
         )
         if target is None:
             raise HTTPException(status_code=404, detail="API key not found")
-        if target.id == api_key.id:
+        if principal.api_key is not None and target.id == principal.api_key.id:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="An API key cannot revoke itself",
@@ -225,7 +269,7 @@ def create_app() -> FastAPI:
             active_admin_keys = list(
                 db.scalars(
                     select(APIKey).where(
-                        APIKey.organization_id == api_key.organization_id,
+                        APIKey.organization_id == principal.organization_id,
                         APIKey.revoked_at.is_(None),
                     )
                 )
@@ -237,6 +281,15 @@ def create_app() -> FastAPI:
                     detail="The last API key with keys:manage cannot be revoked",
                 )
         target.revoked_at = datetime.now(UTC)
+        record_audit_event(
+            db,
+            principal.organization_id,
+            "credential.api_key_revoked",
+            "api_key",
+            target.id,
+            principal=principal,
+            details={"name": target.name},
+        )
         db.commit()
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -249,11 +302,11 @@ def create_app() -> FastAPI:
     def create_service(
         payload: ServiceCreate,
         db: Session = Depends(get_session),
-        api_key: APIKey = Depends(require_scope("monitor:write")),
+        principal: Principal = Depends(require_scope("monitor:write")),
     ) -> Service:
         now = datetime.now(UTC)
         service = Service(
-            organization_id=api_key.organization_id,
+            organization_id=principal.organization_id,
             **payload.model_dump(),
             current_status="unknown",
             next_check_at=now,
@@ -273,11 +326,11 @@ def create_app() -> FastAPI:
     def list_services(
         limit: int = Query(default=50, ge=1, le=200),
         db: Session = Depends(get_session),
-        api_key: APIKey = Depends(require_scope("monitor:read")),
+        principal: Principal = Depends(require_scope("monitor:read")),
     ) -> list[Service]:
         statement = (
             select(Service)
-            .where(Service.organization_id == api_key.organization_id)
+            .where(Service.organization_id == principal.organization_id)
             .order_by(Service.created_at.desc())
             .limit(limit)
         )
@@ -291,9 +344,9 @@ def create_app() -> FastAPI:
     def get_service(
         service_id: str,
         db: Session = Depends(get_session),
-        api_key: APIKey = Depends(require_scope("monitor:read")),
+        principal: Principal = Depends(require_scope("monitor:read")),
     ) -> Service:
-        return _tenant_service(db, service_id, api_key.organization_id)
+        return _tenant_service(db, service_id, principal.organization_id)
 
     @application.patch(
         "/api/v1/services/{service_id}",
@@ -304,9 +357,9 @@ def create_app() -> FastAPI:
         service_id: str,
         payload: ServiceUpdate,
         db: Session = Depends(get_session),
-        api_key: APIKey = Depends(require_scope("monitor:write")),
+        principal: Principal = Depends(require_scope("monitor:write")),
     ) -> Service:
-        service = _tenant_service(db, service_id, api_key.organization_id)
+        service = _tenant_service(db, service_id, principal.organization_id)
         service.monitor_enabled = payload.monitor_enabled
         service.updated_at = datetime.now(UTC)
         if service.monitor_enabled:
@@ -324,9 +377,9 @@ def create_app() -> FastAPI:
     def request_check(
         service_id: str,
         db: Session = Depends(get_session),
-        api_key: APIKey = Depends(require_scope("monitor:write")),
+        principal: Principal = Depends(require_scope("monitor:write")),
     ) -> CheckJob:
-        service = _tenant_service(db, service_id, api_key.organization_id)
+        service = _tenant_service(db, service_id, principal.organization_id)
         job = CheckJob(service_id=service.id, status="queued", run_after=datetime.now(UTC))
         db.add(job)
         db.commit()
@@ -342,9 +395,9 @@ def create_app() -> FastAPI:
         service_id: str,
         limit: int = Query(default=50, ge=1, le=200),
         db: Session = Depends(get_session),
-        api_key: APIKey = Depends(require_scope("monitor:read")),
+        principal: Principal = Depends(require_scope("monitor:read")),
     ) -> list[ServiceCheck]:
-        service = _tenant_service(db, service_id, api_key.organization_id)
+        service = _tenant_service(db, service_id, principal.organization_id)
         return list(
             db.scalars(
                 select(ServiceCheck)
@@ -362,14 +415,14 @@ def create_app() -> FastAPI:
     def get_job(
         job_id: str,
         db: Session = Depends(get_session),
-        api_key: APIKey = Depends(require_scope("monitor:read")),
+        principal: Principal = Depends(require_scope("monitor:read")),
     ) -> CheckJob:
         job = db.scalar(
             select(CheckJob)
             .join(Service, Service.id == CheckJob.service_id)
             .where(
                 CheckJob.id == job_id,
-                Service.organization_id == api_key.organization_id,
+                Service.organization_id == principal.organization_id,
             )
         )
         if job is None:

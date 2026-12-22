@@ -1,11 +1,12 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.ssrf import parse_monitor_url
 
 APIKeyScope = Literal["monitor:read", "monitor:write", "keys:manage"]
+OrganizationRole = Literal["owner", "admin", "member", "viewer"]
 
 
 class OrganizationCreate(BaseModel):
@@ -78,6 +79,130 @@ class APIKeyIssuedOut(BaseModel):
 class OrganizationProvisionedOut(BaseModel):
     organization: OrganizationOut
     api_key: APIKeyIssuedOut
+
+
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    email: EmailStr
+    display_name: str
+    created_at: datetime
+
+
+class BootstrapOwnerCreate(BaseModel):
+    organization_slug: str = Field(min_length=2, max_length=63)
+    email: EmailStr
+    display_name: str = Field(min_length=2, max_length=120)
+    password: str = Field(min_length=12, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: EmailStr) -> str:
+        return str(value).strip().lower()
+
+    @field_validator("display_name")
+    @classmethod
+    def clean_display_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Display name cannot be blank")
+        return cleaned
+
+
+class LoginRequest(BaseModel):
+    organization_slug: str = Field(min_length=2, max_length=63)
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: EmailStr) -> str:
+        return str(value).strip().lower()
+
+
+class AuthSessionOut(BaseModel):
+    token: str
+    token_type: Literal["Bearer"] = "Bearer"
+    expires_at: datetime
+    user: UserOut
+    organization: OrganizationOut
+    role: OrganizationRole
+
+
+class CurrentIdentityOut(BaseModel):
+    user: UserOut
+    organization: OrganizationOut
+    role: OrganizationRole
+    session_expires_at: datetime
+
+
+class InvitationCreate(BaseModel):
+    email: EmailStr
+    role: OrganizationRole
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: EmailStr) -> str:
+        return str(value).strip().lower()
+
+
+class InvitationIssuedOut(BaseModel):
+    id: str
+    email: EmailStr
+    role: OrganizationRole
+    token: str
+    expires_at: datetime
+
+
+class InvitationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    email: EmailStr
+    role: OrganizationRole
+    created_at: datetime
+    expires_at: datetime
+
+
+class InvitationAccept(BaseModel):
+    token: str = Field(min_length=20, max_length=256)
+    password: str = Field(min_length=12, max_length=128)
+    display_name: str | None = Field(default=None, min_length=2, max_length=120)
+
+    @field_validator("display_name")
+    @classmethod
+    def clean_display_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Display name cannot be blank")
+        return cleaned
+
+
+class MembershipRoleUpdate(BaseModel):
+    role: OrganizationRole
+
+
+class MembershipOut(BaseModel):
+    id: str
+    user: UserOut
+    role: OrganizationRole
+    created_at: datetime
+
+
+class AuditEventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    actor_user_id: str | None
+    actor_api_key_id: str | None
+    action: str
+    target_type: str
+    target_id: str | None
+    details: dict
+    created_at: datetime
 
 
 class ServiceCreate(BaseModel):
