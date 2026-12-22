@@ -119,7 +119,12 @@ def test_repeated_failures_deduplicate_and_recovery_resolves_incident(session_fa
         assert len(incidents) == 2
         assert [item.status for item in incidents] == ["resolved", "open"]
         assert sum(item.status in {"open", "acknowledged"} for item in incidents) == 1
-        assert len(list(session.scalars(select(ServiceCheck).where(ServiceCheck.service_id == service_id)))) == 4
+        checks = list(
+            session.scalars(
+                select(ServiceCheck).where(ServiceCheck.service_id == service_id)
+            )
+        )
+        assert len(checks) == 4
 
 
 def test_acknowledged_incident_continues_deduplicating_until_recovery(session_factory):
