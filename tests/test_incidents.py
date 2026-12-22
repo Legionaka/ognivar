@@ -124,7 +124,7 @@ def test_repeated_failures_deduplicate_and_recovery_resolves_incident(session_fa
 
 
 def test_acknowledged_incident_continues_deduplicating_until_recovery(session_factory):
-    service_id = _create_service()
+    service_id = _create_service(session_factory)
     _run_check(session_factory, service_id, "down", 503)
 
     with session_factory() as session:
