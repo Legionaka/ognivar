@@ -1,4 +1,5 @@
 import pytest
+
 from app.monitor import ensure_public_target
 
 
@@ -37,8 +38,9 @@ def test_dns_resolution_rejects_private_addresses(monkeypatch):
 
 
 def test_http_checker_records_success_and_latency(monkeypatch):
-    import app.monitor as monitor
     import httpx
+
+    import app.monitor as monitor
 
     real_client = httpx.Client
 
@@ -57,8 +59,9 @@ def test_http_checker_records_success_and_latency(monkeypatch):
 
 
 def test_http_checker_records_server_error(monkeypatch):
-    import app.monitor as monitor
     import httpx
+
+    import app.monitor as monitor
 
     real_client = httpx.Client
 
@@ -76,8 +79,9 @@ def test_http_checker_records_server_error(monkeypatch):
 
 
 def test_http_checker_sanitizes_transport_errors(monkeypatch):
-    import app.monitor as monitor
     import httpx
+
+    import app.monitor as monitor
 
     real_client = httpx.Client
 
