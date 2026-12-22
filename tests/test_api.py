@@ -1,6 +1,8 @@
 import hashlib
 
-from app.models import APIKey
+from sqlalchemy import select
+
+from app.models import APIKey, AuditEvent
 
 
 def test_health_is_public(client):
@@ -127,7 +129,7 @@ def test_bootstrap_default_key_is_issued_once(client):
     assert response.status_code == 409
 
 
-def test_organization_creation_returns_one_time_owner_key(client):
+def test_organization_creation_returns_one_time_owner_key(client, session_factory):
     response = client.post(
         "/api/v1/organizations",
         headers={"X-OGNIVAR-Bootstrap-Key": "test-bootstrap-secret"},
@@ -142,6 +144,18 @@ def test_organization_creation_returns_one_time_owner_key(client):
         "monitor:read",
         "monitor:write",
         "keys:manage",
+    }
+    with session_factory() as session:
+        events = list(
+            session.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.organization_id == payload["organization"]["id"]
+                )
+            )
+        )
+    assert {event.action for event in events} == {
+        "organization.provisioned",
+        "credential.initial_api_key_created",
     }
 
 
