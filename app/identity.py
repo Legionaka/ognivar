@@ -198,9 +198,7 @@ def bootstrap_owner(
     _bootstrap: None = Depends(require_bootstrap_key),
 ) -> AuthSessionOut:
     organization = db.scalar(
-        select(Organization)
-        .where(Organization.slug == payload.organization_slug)
-        .with_for_update()
+        select(Organization).where(Organization.slug == payload.organization_slug).with_for_update()
     )
     if organization is None:
         raise HTTPException(status_code=404, detail="Organisation not found")

@@ -39,9 +39,7 @@ def test_bootstrap_owner_hashes_password_and_session_token(client, session_facto
 
     with session_factory() as session:
         user = session.scalar(select(User).where(User.email == "owner@example.test"))
-        session_record = session.scalar(
-            select(UserSession).where(UserSession.user_id == user.id)
-        )
+        session_record = session.scalar(select(UserSession).where(UserSession.user_id == user.id))
         assert user.password_hash != "a-secure-test-passphrase"
         assert user.password_hash.startswith("$argon2id$")
         assert session_record.token_hash == hashlib.sha256(token.encode("utf-8")).hexdigest()
@@ -159,7 +157,8 @@ def test_owner_can_change_member_role_and_last_owner_is_protected(client, sessio
     )
     assert accepted.status_code == 201
     user_membership = next(
-        item for item in client.get("/api/v1/members").json()
+        item
+        for item in client.get("/api/v1/members").json()
         if item["user"]["email"] == "member@example.test"
     )
 
@@ -171,7 +170,8 @@ def test_owner_can_change_member_role_and_last_owner_is_protected(client, sessio
     assert changed.json()["role"] == "viewer"
 
     owner_membership = next(
-        item for item in client.get("/api/v1/members").json()
+        item
+        for item in client.get("/api/v1/members").json()
         if item["user"]["email"] == "owner@example.test"
     )
     assert (
