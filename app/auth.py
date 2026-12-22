@@ -20,9 +20,7 @@ def hash_api_key(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def issue_api_key(
-    organization_id: str, name: str, scopes: list[str]
-) -> tuple[str, APIKey]:
+def issue_api_key(organization_id: str, name: str, scopes: list[str]) -> tuple[str, APIKey]:
     """Create a one-time token and its database representation."""
     plaintext = f"ogn_{secrets.token_urlsafe(32)}"
     key = APIKey(
