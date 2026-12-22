@@ -10,6 +10,22 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      OGNIVAR_TEST_POSTGRES_URL: postgresql+psycopg://ognivar:ognivar_test_password@localhost:5432/ognivar_test
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: ognivar_test
+          POSTGRES_USER: ognivar
+          POSTGRES_PASSWORD: ognivar_test_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ognivar -d ognivar_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

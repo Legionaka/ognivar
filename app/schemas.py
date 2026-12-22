@@ -271,3 +271,37 @@ class JobOut(BaseModel):
     last_error: str | None
     created_at: datetime
     completed_at: datetime | None
+
+
+class IncidentEventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    service_check_id: str | None
+    actor_user_id: str | None
+    event_type: Literal["opened", "acknowledged", "resolved"]
+    message: str
+    details: dict
+    created_at: datetime
+
+
+class IncidentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    service_id: str
+    status: Literal["open", "acknowledged", "resolved"]
+    failure_count: int
+    started_at: datetime
+    last_failure_at: datetime
+    acknowledged_at: datetime | None
+    acknowledged_by_user_id: str | None
+    resolved_at: datetime | None
+    last_check_id: str | None
+    resolution_check_id: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class IncidentDetailOut(IncidentOut):
+    events: list[IncidentEventOut]

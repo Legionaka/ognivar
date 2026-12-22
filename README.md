@@ -2,7 +2,7 @@
 
 **An OGNIVAR Systems product.** OGNIVAR Monitor is an application reliability foundation for engineering teams. It registers HTTP/HTTPS services, schedules health checks, records availability history and processes monitoring work through a durable background queue.
 
-> **Current milestone: organisation identity and access management.** User accounts, organisation memberships, invitations, role-based permissions, session authentication and audit events are now implemented alongside tenant-scoped API keys and DNS-pinned outbound checks. Incidents, telemetry ingestion, deployment correlation, dashboards and public status pages are planned—not yet implemented.
+> **Current milestone: incident management.** OGNIVAR Monitor now includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, deduplication, acknowledgement, recovery and incident history. Notifications, telemetry ingestion, deployment correlation, dashboards and public status pages remain planned.
 
 ## Identity
 
@@ -19,6 +19,10 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 - Enable or pause scheduled monitoring and request immediate checks.
 - Process scheduled and manual jobs in a separate worker process.
 - Store HTTP status, latency, result and timestamp for every completed check.
+- Automatically open one active incident per service after a failed health check.
+- Deduplicate continuing failures, track consecutive failure counts and resolve incidents on recovery.
+- Record incident opening, acknowledgement and resolution in an incident timeline and organisation audit history.
+- Expose tenant-scoped incident list, detail, status filtering and acknowledgement endpoints.
 - Provision organisations with an initial owner API key and owner account.
 - Create user accounts with Argon2id password hashes.
 - Issue organisation-bound bearer sessions with a 12-hour lifetime and hashed token storage.
@@ -149,6 +153,9 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 | POST | `/api/v1/services/{id}/checks` | Queue an immediate check |
 | GET | `/api/v1/services/{id}/checks` | Read check history |
 | GET | `/api/v1/jobs/{id}` | Inspect a current-organisation job |
+| GET | `/api/v1/incidents` | List current-organisation incidents, optionally filtered by status |
+| GET | `/api/v1/incidents/{id}` | Read an incident and its event timeline |
+| POST | `/api/v1/incidents/{id}/acknowledge` | Acknowledge an active incident |
 
 The normal monitoring API accepts either `X-API-Key` or `Authorization: Bearer`. API keys retain their scope restrictions; user sessions receive permissions from their current organisation role. Supply only one credential type per request.
 
@@ -185,8 +192,8 @@ The API does not yet provide email delivery, email verification, password reset,
 
 1. Service monitoring foundation
 2. Organisation ownership, scoped API keys and DNS-pinned outbound checks
-3. User accounts, invitations, member roles and audit events (current)
-4. Incident detection, deduplication, state transitions and history
+3. User accounts, invitations, member roles and audit events
+4. Incident detection, deduplication, state transitions and history (current)
 5. Notifications and postmortems
 6. GitHub deployment integration, telemetry ingestion and SLOs
 7. Web dashboard and production deployment

@@ -3,19 +3,29 @@ from datetime import UTC, datetime
 from fastapi import Depends, FastAPI, HTTPException, Query, Response, status
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.auth import API_KEY_SCOPES, Principal, issue_api_key, require_bootstrap_key, require_scope
 from app.database import get_session
 from app.identity import record_audit_event
 from app.identity import router as identity_router
-from app.models import APIKey, CheckJob, Organization, Service, ServiceCheck
+from app.models import (
+    APIKey,
+    CheckJob,
+    Incident,
+    IncidentEvent,
+    Organization,
+    Service,
+    ServiceCheck,
+)
 from app.schemas import (
     APIKeyCreate,
     APIKeyIssuedOut,
     APIKeyOut,
     CheckOut,
     JobOut,
+    IncidentDetailOut,
+    IncidentOut,
     OrganizationCreate,
     OrganizationOut,
     OrganizationProvisionedOut,
@@ -428,6 +438,109 @@ def create_app() -> FastAPI:
         if job is None:
             raise HTTPException(status_code=404, detail="Job not found")
         return job
+
+
+    @application.get(
+        "/api/v1/incidents",
+        response_model=list[IncidentOut],
+        tags=["incidents"],
+    )
+    def list_incidents(
+        status_filter: str | None = Query(
+            default=None,
+            alias="status",
+            pattern="^(open|acknowledged|resolved)$",
+        ),
+        limit: int = Query(default=50, ge=1, le=200),
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("monitor:read")),
+    ) -> list[Incident]:
+        statement = select(Incident).where(
+            Incident.organization_id == principal.organization_id
+        )
+        if status_filter is not None:
+            statement = statement.where(Incident.status == status_filter)
+        statement = statement.order_by(Incident.started_at.desc(), Incident.id).limit(limit)
+        return list(db.scalars(statement))
+
+    @application.get(
+        "/api/v1/incidents/{incident_id}",
+        response_model=IncidentDetailOut,
+        tags=["incidents"],
+    )
+    def get_incident(
+        incident_id: str,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("monitor:read")),
+    ) -> Incident:
+        incident = db.scalar(
+            select(Incident)
+            .options(selectinload(Incident.events))
+            .where(
+                Incident.id == incident_id,
+                Incident.organization_id == principal.organization_id,
+            )
+        )
+        if incident is None:
+            raise HTTPException(status_code=404, detail="Incident not found")
+        return incident
+
+    @application.post(
+        "/api/v1/incidents/{incident_id}/acknowledge",
+        response_model=IncidentOut,
+        tags=["incidents"],
+    )
+    def acknowledge_incident(
+        incident_id: str,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("monitor:write")),
+    ) -> Incident:
+        incident = db.scalar(
+            select(Incident)
+            .where(
+                Incident.id == incident_id,
+                Incident.organization_id == principal.organization_id,
+            )
+            .with_for_update()
+        )
+        if incident is None:
+            raise HTTPException(status_code=404, detail="Incident not found")
+        if incident.status == "resolved":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A resolved incident cannot be acknowledged",
+            )
+        if incident.status == "open":
+            now = datetime.now(UTC)
+            incident.status = "acknowledged"
+            incident.acknowledged_at = now
+            incident.acknowledged_by_user_id = (
+                principal.user.id if principal.user is not None else None
+            )
+            incident.updated_at = now
+            db.add(
+                IncidentEvent(
+                    organization_id=incident.organization_id,
+                    incident_id=incident.id,
+                    actor_user_id=incident.acknowledged_by_user_id,
+                    event_type="acknowledged",
+                    message="Incident acknowledged.",
+                    details={},
+                    created_at=now,
+                )
+            )
+            record_audit_event(
+                db,
+                incident.organization_id,
+                "incident.acknowledged",
+                "incident",
+                incident.id,
+                principal=principal,
+                details={"service_id": incident.service_id},
+            )
+            db.commit()
+            db.refresh(incident)
+        return incident
 
     return application
 
