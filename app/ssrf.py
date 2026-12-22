@@ -6,7 +6,7 @@ import re
 import socket
 import ssl
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 AddressInfo = tuple[int, int, int, str, tuple]
 
@@ -83,9 +83,9 @@ def parse_monitor_url(value: str) -> MonitorTarget:
             raise ValueError("Private or non-routable IP targets are not allowed")
         host = str(address)
 
-    request_target = parsed.path or "/"
-    if parsed.query:
-        request_target = f"{request_target}?{parsed.query}"
+    path = quote(parsed.path or "/", safe="/%:@!$&'()*+,;=-._~")
+    query = quote(parsed.query, safe="/?@!$&'()*+,;=:%-._~")
+    request_target = f"{path}?{query}" if query else path
     host_header = f"[{host}]" if ":" in host else host
     return MonitorTarget(
         scheme=scheme,
@@ -124,6 +124,8 @@ def resolve_public_target(value: str) -> MonitorTarget:
     for family, socktype, protocol, canonical_name, sockaddr in records:
         if not _is_public_address(sockaddr[0]):
             raise ValueError("Monitoring private or non-public network addresses is not allowed")
+        if family == socket.AF_INET6 and len(sockaddr) > 3 and sockaddr[3] != 0:
+            raise ValueError("Scoped IPv6 destinations are not allowed")
         identity = (family, sockaddr)
         if identity not in seen:
             addresses.append((family, socktype, protocol, canonical_name, sockaddr))
@@ -203,16 +205,12 @@ def request_status(target: MonitorTarget, timeout_seconds: float) -> int:
         timeout_seconds,
     )
     try:
-        connection.request(
-            "GET",
-            target.request_target,
-            headers={
-                "Host": target.host_header,
-                "User-Agent": "OGNIVAR-Monitor/0.2",
-                "Accept": "*/*",
-                "Connection": "close",
-            },
-        )
+        connection.putrequest("GET", target.request_target, skip_host=True)
+        connection.putheader("Host", target.host_header)
+        connection.putheader("User-Agent", "OGNIVAR-Monitor/0.2")
+        connection.putheader("Accept", "*/*")
+        connection.putheader("Connection", "close")
+        connection.endheaders()
         response = connection.getresponse()
         return response.status
     finally:
