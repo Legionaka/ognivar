@@ -23,9 +23,9 @@ from app.schemas import (
     APIKeyIssuedOut,
     APIKeyOut,
     CheckOut,
+    JobOut,
     IncidentDetailOut,
     IncidentOut,
-    JobOut,
     OrganizationCreate,
     OrganizationOut,
     OrganizationProvisionedOut,
@@ -439,6 +439,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="Job not found")
         return job
 
+
     @application.get(
         "/api/v1/incidents",
         response_model=list[IncidentOut],
@@ -454,7 +455,9 @@ def create_app() -> FastAPI:
         db: Session = Depends(get_session),
         principal: Principal = Depends(require_scope("monitor:read")),
     ) -> list[Incident]:
-        statement = select(Incident).where(Incident.organization_id == principal.organization_id)
+        statement = select(Incident).where(
+            Incident.organization_id == principal.organization_id
+        )
         if status_filter is not None:
             statement = statement.where(Incident.status == status_filter)
         statement = statement.order_by(Incident.started_at.desc(), Incident.id).limit(limit)

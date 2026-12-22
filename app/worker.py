@@ -75,8 +75,14 @@ def process_one_job(
         result = checker(target_url, timeout)
         finished_at = datetime.now(UTC)
         with session_factory() as session:
-            job = session.scalar(select(CheckJob).where(CheckJob.id == job_id).with_for_update())
-            if job is None or job.status != "running" or job.attempt_count != attempt_number:
+            job = session.scalar(
+                select(CheckJob).where(CheckJob.id == job_id).with_for_update()
+            )
+            if (
+                job is None
+                or job.status != "running"
+                or job.attempt_count != attempt_number
+            ):
                 # A newer worker reclaimed this lease; discard this stale result.
                 return True
 
@@ -200,8 +206,14 @@ def process_one_job(
     except Exception as exc:  # worker crash recovery; never log target URL or secrets
         logger.exception("Monitor job %s failed unexpectedly", job_id)
         with session_factory() as session:
-            job = session.scalar(select(CheckJob).where(CheckJob.id == job_id).with_for_update())
-            if job is not None and job.status == "running" and job.attempt_count == attempt_number:
+            job = session.scalar(
+                select(CheckJob).where(CheckJob.id == job_id).with_for_update()
+            )
+            if (
+                job is not None
+                and job.status == "running"
+                and job.attempt_count == attempt_number
+            ):
                 if job.attempt_count >= 3:
                     job.status = "failed"
                     job.completed_at = datetime.now(UTC)

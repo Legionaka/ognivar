@@ -89,7 +89,9 @@ def test_repeated_failures_deduplicate_and_recovery_resolves_incident(session_fa
     _run_check(session_factory, service_id, "up", 200)
 
     with session_factory() as session:
-        incident = session.scalar(select(Incident).where(Incident.service_id == service_id))
+        incident = session.scalar(
+            select(Incident).where(Incident.service_id == service_id)
+        )
         assert incident.status == "resolved"
         assert incident.resolved_at is not None
         assert incident.resolution_check_id is not None
@@ -117,10 +119,7 @@ def test_repeated_failures_deduplicate_and_recovery_resolves_incident(session_fa
         assert len(incidents) == 2
         assert [item.status for item in incidents] == ["resolved", "open"]
         assert sum(item.status in {"open", "acknowledged"} for item in incidents) == 1
-        checks = list(
-            session.scalars(select(ServiceCheck).where(ServiceCheck.service_id == service_id))
-        )
-        assert len(checks) == 4
+        assert len(list(session.scalars(select(ServiceCheck).where(ServiceCheck.service_id == service_id)))) == 4
 
 
 def test_acknowledged_incident_continues_deduplicating_until_recovery(session_factory):
@@ -128,7 +127,9 @@ def test_acknowledged_incident_continues_deduplicating_until_recovery(session_fa
     _run_check(session_factory, service_id, "down", 503)
 
     with session_factory() as session:
-        incident = session.scalar(select(Incident).where(Incident.service_id == service_id))
+        incident = session.scalar(
+            select(Incident).where(Incident.service_id == service_id)
+        )
         incident.status = "acknowledged"
         incident.acknowledged_at = datetime.now(UTC)
         session.commit()
@@ -136,18 +137,24 @@ def test_acknowledged_incident_continues_deduplicating_until_recovery(session_fa
     _run_check(session_factory, service_id, "down", 502)
 
     with session_factory() as session:
-        incident = session.scalar(select(Incident).where(Incident.service_id == service_id))
+        incident = session.scalar(
+            select(Incident).where(Incident.service_id == service_id)
+        )
         assert incident.status == "acknowledged"
         assert incident.failure_count == 2
 
     _run_check(session_factory, service_id, "up", 200)
 
     with session_factory() as session:
-        incident = session.scalar(select(Incident).where(Incident.service_id == service_id))
+        incident = session.scalar(
+            select(Incident).where(Incident.service_id == service_id)
+        )
         assert incident.status == "resolved"
 
 
-def test_incident_api_is_tenant_scoped_and_acknowledgement_is_idempotent(client, session_factory):
+def test_incident_api_is_tenant_scoped_and_acknowledgement_is_idempotent(
+    client, session_factory
+):
     service = client.post(
         "/api/v1/services",
         json={"name": "API incident service", "url": "https://example.com"},
