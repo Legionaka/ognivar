@@ -112,6 +112,14 @@ def create_app() -> FastAPI:
             "Default organization owner",
             FULL_SCOPES,
         )
+        record_audit_event(
+            db,
+            organization.id,
+            "credential.default_api_key_bootstrapped",
+            "api_key",
+            issued.id,
+            details={"name": issued.name, "scopes": issued.scopes},
+        )
         db.commit()
         return issued
 
@@ -141,6 +149,22 @@ def create_app() -> FastAPI:
             organization.id,
             f"{organization.name} owner",
             FULL_SCOPES,
+        )
+        record_audit_event(
+            db,
+            organization.id,
+            "organization.provisioned",
+            "organization",
+            organization.id,
+            details={"slug": organization.slug},
+        )
+        record_audit_event(
+            db,
+            organization.id,
+            "credential.initial_api_key_created",
+            "api_key",
+            issued.id,
+            details={"name": issued.name, "scopes": issued.scopes},
         )
         db.commit()
         db.refresh(organization)

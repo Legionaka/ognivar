@@ -179,7 +179,7 @@ docker-compose.yml
 
 Passwords use Argon2id. Session and invitation credentials are random bearer tokens whose hashes are stored in the database. The API enforces organisation membership and role permissions for user sessions, while integration API keys remain independently scoped. Security-sensitive identity, membership, invitation and API-key actions are written to the organisation audit log.
 
-The API does not yet provide email delivery, email verification, password reset, MFA, browser cookie/CSRF handling, or a web dashboard. Do not expose development bootstrap credentials publicly. Production deployment also requires a network egress firewall that independently denies private, loopback, link-local, metadata and other non-public destinations.
+The API does not yet provide email delivery, email verification, password reset, MFA, browser cookie/CSRF handling, a web dashboard, or built-in distributed rate limiting. Before internet exposure, enforce per-IP and per-account/organisation throttling for login, invitation acceptance and provisioning routes at the API gateway, and protect bootstrap endpoints with network access controls. Do not expose development bootstrap credentials publicly. Production deployment also requires a network egress firewall that independently denies private, loopback, link-local, metadata and other non-public destinations.
 
 ## Roadmap
 

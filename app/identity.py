@@ -478,12 +478,14 @@ def accept_invitation(
 ) -> AuthSessionOut:
     now = datetime.now(UTC)
     invitation = db.scalar(
-        select(OrganizationInvitation).where(
+        select(OrganizationInvitation)
+        .where(
             OrganizationInvitation.token_hash == hash_token(payload.token),
             OrganizationInvitation.accepted_at.is_(None),
             OrganizationInvitation.revoked_at.is_(None),
             OrganizationInvitation.expires_at > now,
         )
+        .with_for_update()
     )
     if invitation is None:
         raise HTTPException(

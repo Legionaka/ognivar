@@ -95,3 +95,8 @@ The latest status on `services` is a fast read projection; `service_checks` rema
 3. Enforce external network egress policy in production infrastructure.
 4. Add incident grouping, state transitions, deduplication windows and audit events.
 5. Add notification outbox delivery, retries, telemetry ingestion and SLO analytics.
+
+
+## Deployment security requirements
+
+This milestone does not include a distributed rate limiter or automated abuse detection. Before internet exposure, place the API behind an ingress/API gateway that applies per-IP and per-account or organisation throttling to login, invitation acceptance and bootstrap routes. Restrict bootstrap routes to trusted administrative networks where practical. Configure TLS, secret management and database backups before deployment. The application-layer session and permission checks do not replace those controls.
