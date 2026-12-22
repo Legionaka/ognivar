@@ -3,7 +3,6 @@ from logging.config import fileConfig
 from sqlalchemy import engine_from_config, pool
 
 from alembic import context
-
 from app import models  # noqa: F401 - register model metadata
 from app.config import get_settings
 from app.database import Base
