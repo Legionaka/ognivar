@@ -54,9 +54,7 @@ def parse_monitor_url(value: str) -> MonitorTarget:
         except UnicodeError as exc:
             raise ValueError("Invalid internationalized hostname") from exc
         if "." not in host or len(host) > 253:
-            raise ValueError(
-                "Monitor hostname must be a fully qualified public DNS name"
-            ) from None
+            raise ValueError("Monitor hostname must be a fully qualified public DNS name") from None
         reserved_suffixes = (
             ".localhost",
             ".local",
@@ -142,9 +140,7 @@ def resolve_public_target(value: str) -> MonitorTarget:
     )
 
 
-def _connect_to_pinned_address(
-    addresses: tuple[AddressInfo, ...], timeout: float
-) -> socket.socket:
+def _connect_to_pinned_address(addresses: tuple[AddressInfo, ...], timeout: float) -> socket.socket:
     last_error: OSError | None = None
     for family, socktype, protocol, _canonical_name, sockaddr in addresses:
         connection = socket.socket(family, socktype, protocol)
