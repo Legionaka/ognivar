@@ -93,9 +93,7 @@ def test_http_connection_uses_the_pinned_address(monkeypatch):
 
     fake_socket = FakeSocket()
     monkeypatch.setattr(ssrf.socket, "socket", lambda *_args: fake_socket)
-    connection = ssrf.PinnedHTTPConnection(
-        target.host, target.port, target.addresses, timeout=2.0
-    )
+    connection = ssrf.PinnedHTTPConnection(target.host, target.port, target.addresses, timeout=2.0)
     connection.connect()
     assert fake_socket.connected_to == ("1.1.1.1", 80)
     connection.close()
@@ -131,9 +129,7 @@ def test_https_pinning_preserves_hostname_for_tls(monkeypatch):
     context = FakeContext()
     monkeypatch.setattr(ssrf.socket, "socket", lambda *_args: FakeSocket())
     monkeypatch.setattr(ssrf.ssl, "create_default_context", lambda: context)
-    connection = ssrf.PinnedHTTPSConnection(
-        target.host, target.port, target.addresses, timeout=2.0
-    )
+    connection = ssrf.PinnedHTTPSConnection(target.host, target.port, target.addresses, timeout=2.0)
     connection.connect()
     assert context.server_hostname == "example.net"
     connection.close()
@@ -175,9 +171,7 @@ def test_http_request_sets_exactly_one_original_host_header(monkeypatch):
     monkeypatch.setattr(ssrf, "PinnedHTTPConnection", FakeConnection)
     assert ssrf.request_status(target, timeout_seconds=2.0) == 204
     assert calls["request"] == ("GET", "/health", True)
-    assert [value for name, value in calls["headers"] if name.lower() == "host"] == [
-        "example.net"
-    ]
+    assert [value for name, value in calls["headers"] if name.lower() == "host"] == ["example.net"]
     assert calls["ended"] is True
 
 
