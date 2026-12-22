@@ -1,35 +1,68 @@
-# OGNIVAR Monitor architecture — milestone 2
+# OGNIVAR Monitor architecture — milestone 3
 
 **Product owner:** OGNIVAR Systems  
 **Product:** OGNIVAR Monitor
 
 ## Scope
 
-Milestone 2 adds organisation ownership, scoped and revocable API keys, tenant-filtered service access, and DNS-pinned outbound HTTP checks. User accounts, browser sessions, invitations, incidents, notifications, telemetry, SLOs and dashboards remain future milestones.
+Milestone 3 adds user accounts, organisation memberships, role-based access control, organisation-scoped bearer sessions, invitations and security audit events. API-key authentication remains supported for integrations and existing deployments.
 
 ## Runtime components
 
-- **FastAPI API:** provisions organisations, authenticates tenant API keys, enforces scopes, and exposes service/check/job endpoints.
-- **PostgreSQL:** stores organisations, API-key metadata, services, jobs and immutable check results.
-- **Worker:** claims due jobs with row locks, executes bounded HTTP checks, and persists results.
+- **FastAPI API:** authenticates either organisation API keys or user sessions and enforces scopes or membership roles.
+- **PostgreSQL:** stores organisations, users, memberships, sessions, invitations, audit events, API-key metadata, services, jobs and immutable check results.
+- **Worker:** claims due jobs with row locks, executes bounded HTTP checks and persists results.
 - **Alembic:** owns schema evolution; API startup does not mutate the schema.
 
 The worker claims jobs with `SELECT ... FOR UPDATE SKIP LOCKED`, allowing additional worker replicas without intentionally claiming the same queued row. A lease timestamp makes a job eligible for reclaim if a worker dies after claiming it.
 
-## Identity and credential lifecycle
+## User identity and session lifecycle
 
-- Every service belongs to exactly one organisation. Migration `0002_tenant_identity` creates a `default` organisation and assigns existing services to it without deleting monitoring history.
-- Tenant API keys are generated from cryptographically secure random material. Only a SHA-256 digest and a short lookup prefix are stored; the full token is returned only at issuance.
-- Each key is bound to one organisation and carries explicit scopes: `monitor:read`, `monitor:write`, and `keys:manage`.
-- Keys can be listed and revoked only by a key with `keys:manage` in the same organisation. A key cannot revoke itself or grant scopes it does not hold.
-- `OGNIVAR_BOOTSTRAP_KEY` protects initial provisioning routes only. It is not a tenant API key and does not authenticate service/check/job requests.
-- The default organisation's first key is issued once through `POST /api/v1/bootstrap/default-key`. New organisations are provisioned through `POST /api/v1/organizations`, which returns the initial owner key once.
+- Users have globally unique, normalized email addresses. A user can hold memberships in multiple organisations.
+- Passwords are hashed using Argon2id. Plaintext passwords are never stored.
+- A user session is bound to exactly one organisation and expires after 12 hours. A user with multiple memberships signs in separately for each organisation context.
+- Session tokens are generated from cryptographically secure random material. Only SHA-256 token hashes are stored; the plaintext token is returned only when a session is created.
+- Session authentication checks the current user, active session, expiry and current organisation membership on every request. Role changes therefore apply without waiting for a token refresh.
+- Logout revokes the presented session. Removing a membership revokes that user's sessions for the affected organisation.
+- The first owner is created through `POST /api/v1/auth/bootstrap-owner`, protected by the provisioning secret, and only while the organisation has no memberships.
+
+## Organisation roles
+
+| Role | Monitoring permissions | Organisation administration |
+|---|---|---|
+| Owner | Read and write | Full member, invitation, key and audit management |
+| Admin | Read and write | Manage Member/Viewer access, invitations, keys and audit |
+| Member | Read and write | None |
+| Viewer | Read only | None |
+
+Admins cannot grant or manage Owner/Admin memberships or invitations. The API prevents demotion or removal of the final owner. Membership changes are scoped to the authenticated organisation. API-key permissions remain scope-based and are not upgraded by the user-role system.
+
+## Invitations
+
+- Only Owners and Admins can create or revoke invitations.
+- Admins can invite Member and Viewer roles only.
+- Invitation tokens are high-entropy bearer credentials; only their SHA-256 hashes are stored.
+- Invitations expire after 72 hours and can be accepted once.
+- A new invitee creates an account with a password and display name. An existing account must verify its current password before joining another organisation.
+- This milestone returns an invitation token to the caller; automated email delivery and email verification are not implemented. Deliver tokens through a trusted channel.
+
+## Audit events
+
+Security-sensitive identity and access actions are recorded with an organisation ID, actor identity when available, action, target and non-secret details. Current coverage includes owner bootstrap, session creation/revocation, invitation creation/acceptance/revocation, membership role changes/removals and API-key creation/revocation.
+
+Audit events are exposed read-only through the API to Owners and Admins. There is no API endpoint to modify or delete audit rows. Database administrators remain capable of altering database contents; tamper-evident external audit storage is future hardening.
+
+## API-key lifecycle
+
+- Tenant API keys are generated from cryptographically secure random material. Only a SHA-256 digest and short lookup prefix are stored; the full token is returned only at issuance.
+- Each key is bound to one organisation and carries explicit scopes: `monitor:read`, `monitor:write` and `keys:manage`.
+- API keys can continue to authenticate service/check/job routes independently of human sessions.
+- Owners and Admins can manage API keys through their user sessions. API-key callers can manage keys only when their own key has `keys:manage`.
+- `OGNIVAR_BOOTSTRAP_KEY` protects initial provisioning routes only. It is not a tenant API key or user session.
 
 ## Tenant isolation
 
-Every service lookup, list, history query and job lookup is filtered through the authenticated key's `organization_id`. Cross-organisation resource identifiers return HTTP 404, avoiding disclosure that another tenant's record exists. New services inherit their organisation from the credential; clients cannot submit an organisation identifier.
-
-The worker operates across all tenants as an internal process. It claims jobs through services already associated with an organisation and does not expose cross-tenant job results through the API.
+Service, history, job, membership, invitation and audit queries are scoped to the credential's organisation. Cross-organisation resource identifiers return HTTP 404 where applicable. Session credentials are organisation-bound; API keys are also organisation-bound.
 
 ## Outbound HTTP security
 
@@ -43,7 +76,12 @@ This closes the validation-to-connection DNS rebinding gap at the application tr
 ## Data model
 
 - `organizations`: tenant identity and slug.
-- `api_keys`: organisation-bound token hashes, scopes, prefix, usage timestamp and revocation timestamp.
+- `users`: globally unique email, display name, Argon2id password hash and disabled marker.
+- `organization_memberships`: unique user/organisation pairing and role.
+- `user_sessions`: organisation-bound session token hash, expiry, usage and revocation.
+- `organization_invitations`: invitee email, role, token hash, expiry and acceptance/revocation state.
+- `audit_events`: organisation-scoped security event history.
+- `api_keys`: organisation-bound token hashes, scopes, prefix, creator, usage timestamp and revocation timestamp.
 - `services`: monitored endpoints, organisation ownership and latest status projection.
 - `check_jobs`: durable work queue with attempts, lease and retry metadata.
 - `service_checks`: append-only results for monitoring history.
@@ -52,8 +90,8 @@ The latest status on `services` is a fast read projection; `service_checks` rema
 
 ## Remaining security and product work
 
-1. Add user accounts, invitations, member roles and organisation audit events.
-2. Enforce external network egress policy in production infrastructure.
-3. Define incident grouping, state transitions, deduplication windows and audit events.
-4. Add notification outbox delivery and retry policy.
-5. Add telemetry ingestion, correlation IDs and SLO analytics.
+1. Add email delivery/verification, password reset and MFA before broad public rollout.
+2. Add browser cookie sessions with CSRF protection when a web dashboard is introduced.
+3. Enforce external network egress policy in production infrastructure.
+4. Add incident grouping, state transitions, deduplication windows and audit events.
+5. Add notification outbox delivery, retries, telemetry ingestion and SLO analytics.

@@ -2,7 +2,7 @@
 
 **An OGNIVAR Systems product.** OGNIVAR Monitor is an application reliability foundation for engineering teams. It registers HTTP/HTTPS services, schedules health checks, records availability history and processes monitoring work through a durable background queue.
 
-> **Current milestone: tenant-aware service monitoring.** Organisations, scoped API keys, tenant-filtered service access and DNS-pinned outbound checks are implemented. User accounts, incidents, telemetry ingestion, deployment correlation, dashboards and public status pages are planned—not yet implemented.
+> **Current milestone: organisation identity and access management.** User accounts, organisation memberships, invitations, role-based permissions, session authentication and audit events are now implemented alongside tenant-scoped API keys and DNS-pinned outbound checks. Incidents, telemetry ingestion, deployment correlation, dashboards and public status pages are planned—not yet implemented.
 
 ## Identity
 
@@ -19,11 +19,15 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 - Enable or pause scheduled monitoring and request immediate checks.
 - Process scheduled and manual jobs in a separate worker process.
 - Store HTTP status, latency, result and timestamp for every completed check.
-- Provision organisations with an initial owner API key.
+- Provision organisations with an initial owner API key and owner account.
+- Create user accounts with Argon2id password hashes.
+- Issue organisation-bound bearer sessions with a 12-hour lifetime and hashed token storage.
+- Invite users, assign Owner/Admin/Member/Viewer roles, and revoke memberships.
+- Resolve permissions from live membership records on every authenticated request.
 - Issue organisation-scoped API keys with `monitor:read`, `monitor:write` and `keys:manage` scopes.
 - Store only API-key hashes and prefixes; return plaintext tokens only once at issuance.
-- Revoke keys, and prevent a key from revoking itself or granting scopes it does not hold.
-- Enforce organisation ownership for service, check-history and job lookups.
+- Record identity, membership, invitation and API-key security events in organisation-scoped audit history.
+- Enforce organisation ownership for service, check-history, job, member and audit lookups.
 - Resolve public monitor targets once and dial the validated IP directly, retaining hostname TLS verification for HTTPS.
 - Reject local/reserved hostnames, non-public addresses, URL credentials and non-default ports.
 - Version the schema with Alembic and run automated tests in GitHub Actions.
@@ -33,6 +37,7 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 | Layer | Technology |
 |---|---|
 | API | Python 3.12, FastAPI, Pydantic |
+| Identity | Argon2id, opaque bearer sessions, organisation role-based access |
 | Database | PostgreSQL 17, SQLAlchemy 2, Alembic |
 | Outbound checks | DNS-pinned sockets, Python `http.client` and TLS |
 | Jobs | PostgreSQL-backed queue, `SKIP LOCKED` claiming and worker leases |
@@ -61,7 +66,7 @@ The API is available at `http://localhost:8000`. Process liveness is available a
 
 ## First-time provisioning
 
-After migrations have run, the `default` organisation contains any services carried forward from Milestone 1. Issue its first tenant key once:
+After migrations have run, the `default` organisation contains any services carried forward from Milestone 1. Issue its first tenant API key once:
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/bootstrap/default-key \
@@ -70,60 +75,71 @@ curl -X POST http://localhost:8000/api/v1/bootstrap/default-key \
 
 The response contains a plaintext API key. Store it securely; OGNIVAR does not store the original token and cannot display it again.
 
-Create another organisation and its initial owner key:
+Create the initial human owner account for the default organisation. The password must be at least 12 characters:
 
 ```bash
-curl -X POST http://localhost:8000/api/v1/organizations \
+curl -X POST http://localhost:8000/api/v1/auth/bootstrap-owner \
   -H "X-OGNIVAR-Bootstrap-Key: $OGNIVAR_BOOTSTRAP_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"name":"Example Engineering","slug":"example-engineering"}'
+  -d '{"organization_slug":"default","email":"owner@example.com","display_name":"Organisation Owner","password":"replace-with-a-long-passphrase"}'
 ```
 
-Use the returned `api_key.key` as that organisation's tenant credential. The bootstrap secret is for provisioning only; service, check, job and API-key management routes use `X-API-Key`.
+This endpoint can initialise an organisation only while it has no memberships. It returns a bearer session token once. The bootstrap key is for provisioning only; normal user and integration requests use their own credentials.
 
-On Windows PowerShell, set the secret with `$env:OGNIVAR_BOOTSTRAP_KEY = 'your-bootstrap-secret'` and use `curl.exe` if the `curl` alias causes issues.
+For another organisation, first create it through `POST /api/v1/organizations`, then run the owner bootstrap endpoint with that organisation's slug.
 
-## First service walkthrough
+## User authentication
 
-Set the tenant token in a shell:
-
-```bash
-export OGNIVAR_API_KEY='ogn_your-issued-tenant-token'
-```
-
-Register a monitor:
+Sign in by providing the email, password and organisation slug:
 
 ```bash
-curl -X POST http://localhost:8000/api/v1/services \
-  -H "X-API-Key: $OGNIVAR_API_KEY" \
+curl -X POST http://localhost:8000/api/v1/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"name":"Example website","url":"https://example.com/","monitor_interval_seconds":60}'
+  -d '{"organization_slug":"default","email":"owner@example.com","password":"your-passphrase"}'
 ```
 
-The response includes the service `id`. Request an immediate check:
+Use the returned `token` as a bearer credential:
 
 ```bash
-curl -X POST "http://localhost:8000/api/v1/services/SERVICE_ID/checks" \
-  -H "X-API-Key: $OGNIVAR_API_KEY"
+curl http://localhost:8000/api/v1/auth/me \
+  -H "Authorization: Bearer ogns_your-session-token"
 ```
 
-Inspect recent results:
+Sessions expire after 12 hours. Log out with `POST /api/v1/auth/logout`. A user who belongs to multiple organisations signs in separately for each organisation context. Password reset, email verification, MFA and automated email delivery are not part of this milestone.
 
-```bash
-curl "http://localhost:8000/api/v1/services/SERVICE_ID/checks" \
-  -H "X-API-Key: $OGNIVAR_API_KEY"
-```
+## Invitations and roles
+
+Owners and admins can list members and pending invitations. Invitations are created through `POST /api/v1/invitations` with an email and role. The response includes a one-time invitation token; deliver that token to the invitee through a trusted channel. Tokens expire after 72 hours and are stored only as hashes.
+
+The invitee accepts through `POST /api/v1/invitations/accept` with the token and a password. A new user must also provide `display_name`. An existing user must verify their existing password. Acceptance creates the organisation membership and a new organisation-scoped session.
+
+| Role | Permissions |
+|---|---|
+| Owner | Full organisation control, including assigning any role |
+| Admin | Manage member/viewer access, invitations, API keys and audit history |
+| Member | Read and manage monitored services |
+| Viewer | Read-only monitoring access |
+
+Admins cannot grant or manage Owner/Admin roles. The API prevents removal or demotion of the last owner. Removing a member revokes that member's sessions for the organisation.
 
 ## API surface
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| GET | `/health` | Process liveness |
-| GET | `/ready` | Database readiness |
 | POST | `/api/v1/bootstrap/default-key` | Issue the initial default-organisation key |
-| POST | `/api/v1/organizations` | Provision an organisation and initial owner key |
-| GET | `/api/v1/organization` | Read the authenticated organisation |
-| POST | `/api/v1/api-keys` | Issue a scoped key for the current organisation |
+| POST | `/api/v1/auth/bootstrap-owner` | Create the first owner account for an organisation |
+| POST | `/api/v1/auth/login` | Create an organisation-scoped user session |
+| GET | `/api/v1/auth/me` | Read the current user and organisation role |
+| POST | `/api/v1/auth/logout` | Revoke the current session |
+| POST | `/api/v1/invitations` | Invite a user |
+| POST | `/api/v1/invitations/accept` | Accept an invitation |
+| GET | `/api/v1/invitations` | List pending invitations |
+| DELETE | `/api/v1/invitations/{id}` | Revoke a pending invitation |
+| GET | `/api/v1/members` | List organisation members |
+| PATCH | `/api/v1/members/{id}` | Change a member's role |
+| DELETE | `/api/v1/members/{id}` | Remove a member |
+| GET | `/api/v1/audit-events` | Read organisation security events |
+| POST | `/api/v1/api-keys` | Issue a scoped integration key |
 | GET | `/api/v1/api-keys` | List current-organisation key metadata |
 | DELETE | `/api/v1/api-keys/{id}` | Revoke a key in the current organisation |
 | POST | `/api/v1/services` | Register a service |
@@ -134,7 +150,7 @@ curl "http://localhost:8000/api/v1/services/SERVICE_ID/checks" \
 | GET | `/api/v1/services/{id}/checks` | Read check history |
 | GET | `/api/v1/jobs/{id}` | Inspect a current-organisation job |
 
-Tenant routes require `X-API-Key` with the relevant scope. Provisioning routes require `X-OGNIVAR-Bootstrap-Key`.
+The normal monitoring API accepts either `X-API-Key` or `Authorization: Bearer`. API keys retain their scope restrictions; user sessions receive permissions from their current organisation role. Supply only one credential type per request.
 
 ## Run tests locally
 
@@ -152,7 +168,7 @@ Tests use an isolated in-memory SQLite database. Production and Compose use Post
 ```text
 app/                 FastAPI app, identity, target validation, database and worker
 alembic/             Database migrations
-tests/               API, tenant isolation, migration, worker and SSRF tests
+tests/               API, identity, tenant isolation, migration, worker and SSRF tests
 docs/                Brand guide, architecture and verification records
 .github/workflows/   CI
 Dockerfile
@@ -161,15 +177,15 @@ docker-compose.yml
 
 ## Security boundaries
 
-The API enforces tenant-scoped queries, hashes API keys, checks scopes and revocation, and pins each outbound connection to the address set validated for that request. Outbound targets are limited to public HTTP/HTTPS endpoints on ports 80/443.
+Passwords use Argon2id. Session and invitation credentials are random bearer tokens whose hashes are stored in the database. The API enforces organisation membership and role permissions for user sessions, while integration API keys remain independently scoped. Security-sensitive identity, membership, invitation and API-key actions are written to the organisation audit log.
 
-This application-layer protection does not replace a network egress firewall. Production infrastructure should independently deny private, loopback, link-local, metadata and other non-public destinations. The development Compose configuration does not install that firewall. See [docs/architecture.md](docs/architecture.md) for design details and remaining limitations.
+The API does not yet provide email delivery, email verification, password reset, MFA, browser cookie/CSRF handling, or a web dashboard. Do not expose development bootstrap credentials publicly. Production deployment also requires a network egress firewall that independently denies private, loopback, link-local, metadata and other non-public destinations.
 
 ## Roadmap
 
 1. Service monitoring foundation
-2. Organisation ownership, scoped API keys and DNS-pinned outbound checks (current)
-3. User accounts, invitations, member roles and audit events
+2. Organisation ownership, scoped API keys and DNS-pinned outbound checks
+3. User accounts, invitations, member roles and audit events (current)
 4. Incident detection, deduplication, state transitions and history
 5. Notifications and postmortems
 6. GitHub deployment integration, telemetry ingestion and SLOs
