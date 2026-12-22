@@ -7,7 +7,8 @@ from sqlalchemy.orm import Session
 
 from app.auth import API_KEY_SCOPES, Principal, issue_api_key, require_bootstrap_key, require_scope
 from app.database import get_session
-from app.identity import record_audit_event, router as identity_router
+from app.identity import record_audit_event
+from app.identity import router as identity_router
 from app.models import APIKey, CheckJob, Organization, Service, ServiceCheck
 from app.schemas import (
     APIKeyCreate,

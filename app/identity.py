@@ -95,7 +95,9 @@ def record_audit_event(
                 else actor_user_id
             ),
             actor_api_key_id=(
-                principal.api_key.id if principal is not None and principal.api_key is not None else None
+                principal.api_key.id
+                if principal is not None and principal.api_key is not None
+                else None
             ),
             action=action,
             target_type=target_type,
@@ -359,7 +361,10 @@ def create_invitation(
             )
         )
         if existing_membership is not None:
-            raise HTTPException(status_code=409, detail="This user is already an organisation member")
+            raise HTTPException(
+                status_code=409,
+                detail="This user is already an organisation member",
+            )
 
     now = datetime.now(UTC)
     pending = db.scalar(
@@ -446,7 +451,10 @@ def revoke_invitation(
         raise HTTPException(status_code=404, detail="Invitation not found")
     if invitation.revoked_at is None:
         if principal.membership.role == "admin" and invitation.role in {"owner", "admin"}:
-            raise HTTPException(status_code=403, detail="Admins cannot revoke owner/admin invitations")
+            raise HTTPException(
+                status_code=403,
+                detail="Admins cannot revoke owner/admin invitations",
+            )
         invitation.revoked_at = datetime.now(UTC)
         record_audit_event(
             db,
@@ -480,7 +488,10 @@ def accept_invitation(
         )
     )
     if invitation is None:
-        raise HTTPException(status_code=400, detail="Invitation is invalid, expired or already used")
+        raise HTTPException(
+            status_code=400,
+            detail="Invitation is invalid, expired or already used",
+        )
 
     user = db.scalar(select(User).where(User.email == invitation.email))
     if user is None:

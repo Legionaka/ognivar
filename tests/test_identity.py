@@ -5,7 +5,6 @@ from sqlalchemy import select
 from app.models import (
     AuditEvent,
     OrganizationInvitation,
-    OrganizationMembership,
     User,
     UserSession,
 )
