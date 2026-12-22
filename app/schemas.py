@@ -40,7 +40,7 @@ class ServiceCreate(BaseModel):
         if address is not None and not address.is_global:
             raise ValueError("Private or non-routable IP targets are not allowed")
         try:
-            parsed.port
+            _ = parsed.port
         except ValueError as exc:
             raise ValueError("URL contains an invalid port") from exc
         return value.strip()
