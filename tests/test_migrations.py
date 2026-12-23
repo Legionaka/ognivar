@@ -205,13 +205,9 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
         command.upgrade(config, "head", sql=True)
         generated_sql = output.getvalue()
 
-        organization_backfill = (
-            "UPDATE services SET organization_id = '00000000-0000-4000-8000-000000000001'"
-        )
+        organization_backfill = "UPDATE services SET organization_id = '00000000-0000-4000-8000-000000000001'"
         assert organization_backfill in generated_sql
-        upgrade_marker = (
-            "-- Running upgrade 0006_notification_operations -> 0007_github_deployments"
-        )
+        upgrade_marker = "-- Running upgrade 0006_notification_operations -> 0007_github_deployments"
         assert upgrade_marker in generated_sql
         assert "CREATE TABLE github_deployments" in generated_sql
         assert "UPDATE api_keys" in generated_sql
