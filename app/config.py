@@ -6,6 +6,14 @@ from functools import lru_cache
 from sqlalchemy.engine import make_url
 
 
+def _default_ca_bundle_path() -> str:
+    """Return Python's readable CA bundle path, or Psycopg's system fallback."""
+    cafile = ssl.get_default_verify_paths().cafile
+    if cafile and os.path.isfile(cafile) and os.access(cafile, os.R_OK):
+        return cafile
+    return "system"
+
+
 def normalize_database_url(value: str) -> str:
     """Normalize PostgreSQL URLs for Psycopg 3 and harden Neon TLS settings."""
     url = make_url(value)
@@ -17,7 +25,7 @@ def normalize_database_url(value: str) -> str:
         query = {
             **url.query,
             "sslmode": "verify-full",
-            "sslrootcert": ssl.get_default_verify_paths().cafile or "system",
+            "sslrootcert": _default_ca_bundle_path(),
             "channel_binding": "require",
         }
         url = url.set(query=query)

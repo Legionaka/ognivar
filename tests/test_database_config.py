@@ -14,15 +14,25 @@ from app.config import (
 from app.database import build_engine
 
 
-def test_normalize_neon_url_for_psycopg3_and_verified_tls(monkeypatch):
-    ca_bundle_path = "/etc/ssl/certs/ca-certificates.crt"
+@pytest.mark.parametrize(
+    "hostname",
+    [
+        "ep-test-pooler.us-east-2.aws.neon.tech",
+        "ep-test.us-east-2.aws.neon.tech",
+    ],
+)
+def test_normalize_neon_url_uses_discovered_ca_file_for_verified_tls(
+    monkeypatch, tmp_path, hostname
+):
+    ca_bundle_path = tmp_path / "ca-bundle.pem"
+    ca_bundle_path.write_text("test CA bundle", encoding="utf-8")
     monkeypatch.setattr(
         config.ssl,
         "get_default_verify_paths",
-        lambda: SimpleNamespace(cafile=ca_bundle_path),
+        lambda: SimpleNamespace(cafile=str(ca_bundle_path)),
     )
     normalized = normalize_database_url(
-        "postgresql://ognivar:example-password@ep-test-pooler.us-east-2.aws.neon.tech/"
+        f"postgres://ognivar:example-password@{hostname}/"
         "ognivar?sslmode=require&channel_binding=require"
     )
     url = make_url(normalized)
@@ -31,22 +41,39 @@ def test_normalize_neon_url_for_psycopg3_and_verified_tls(monkeypatch):
     assert url.username == "ognivar"
     assert url.password == "example-password"
     assert url.query["sslmode"] == "verify-full"
-    assert url.query["sslrootcert"] == ca_bundle_path
+    assert url.query["sslrootcert"] == str(ca_bundle_path)
     assert url.query["channel_binding"] == "require"
 
 
-def test_normalize_neon_url_falls_back_when_ssl_has_no_ca_bundle(monkeypatch):
+@pytest.mark.parametrize(
+    "hostname",
+    [
+        "ep-test-pooler.us-east-2.aws.neon.tech",
+        "ep-test.us-east-2.aws.neon.tech",
+    ],
+)
+@pytest.mark.parametrize("ca_path_kind", ["missing", "directory", "none"])
+def test_normalize_neon_url_falls_back_for_unusable_ca_file(
+    monkeypatch, tmp_path, hostname, ca_path_kind
+):
+    if ca_path_kind == "missing":
+        ca_path = str(tmp_path / "missing-ca.pem")
+    elif ca_path_kind == "directory":
+        ca_path = str(tmp_path)
+    else:
+        ca_path = None
     monkeypatch.setattr(
         config.ssl,
         "get_default_verify_paths",
-        lambda: SimpleNamespace(cafile=None),
+        lambda: SimpleNamespace(cafile=ca_path),
     )
 
-    url = make_url(normalize_database_url("postgresql://ep-test.us-east-2.aws.neon.tech/ognivar"))
+    url = make_url(normalize_database_url(f"postgresql://{hostname}/ognivar"))
 
     assert url.query["sslrootcert"] == "system"
     assert url.query["sslmode"] == "verify-full"
     assert url.query["channel_binding"] == "require"
+    assert url.drivername == "postgresql+psycopg"
 
 
 def test_normalize_legacy_postgres_scheme_for_psycopg3():
@@ -85,12 +112,13 @@ def test_migrations_reject_neon_pooled_connection_url():
         require_direct_migration_url(pooled_url)
 
 
-def test_get_settings_uses_separate_neon_migration_url(monkeypatch):
-    ca_bundle_path = "/etc/ssl/certs/ca-certificates.crt"
+def test_get_settings_uses_separate_neon_migration_url(monkeypatch, tmp_path):
+    ca_bundle_path = tmp_path / "ca-bundle.pem"
+    ca_bundle_path.write_text("test CA bundle", encoding="utf-8")
     monkeypatch.setattr(
         config.ssl,
         "get_default_verify_paths",
-        lambda: SimpleNamespace(cafile=ca_bundle_path),
+        lambda: SimpleNamespace(cafile=str(ca_bundle_path)),
     )
     monkeypatch.setenv(
         "DATABASE_URL",
@@ -110,7 +138,11 @@ def test_get_settings_uses_separate_neon_migration_url(monkeypatch):
         assert migration_url.host == "ep-test.us-east-2.aws.neon.tech"
         assert app_url.drivername == migration_url.drivername == "postgresql+psycopg"
         assert app_url.query["sslmode"] == migration_url.query["sslmode"] == "verify-full"
-        assert app_url.query["sslrootcert"] == migration_url.query["sslrootcert"] == ca_bundle_path
+        assert (
+            app_url.query["sslrootcert"]
+            == migration_url.query["sslrootcert"]
+            == str(ca_bundle_path)
+        )
         assert (
             app_url.query["channel_binding"] == migration_url.query["channel_binding"] == "require"
         )
