@@ -5,7 +5,13 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.ssrf import parse_monitor_url, parse_webhook_url
 
-APIKeyScope = Literal["monitor:read", "monitor:write", "keys:manage"]
+APIKeyScope = Literal[
+    "monitor:read",
+    "monitor:write",
+    "keys:manage",
+    "notifications:read",
+    "notifications:manage",
+]
 OrganizationRole = Literal["owner", "admin", "member", "viewer"]
 
 

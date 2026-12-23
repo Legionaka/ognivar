@@ -2,8 +2,8 @@ import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import (
-    JSON,
     Boolean,
+    JSON,
     CheckConstraint,
     DateTime,
     Float,
