@@ -10,7 +10,7 @@ services:
     volumes:
       - ognivar_postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -U $\{POSTGRES_USER} -d $\{POSTGRES_DB}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -33,6 +33,7 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ognivar}:${POSTGRES_PASSWORD:-ognivar_dev_password}@db:5432/${POSTGRES_DB:-ognivar_monitor}
+      DATABASE_URL_UNPOOLED: ""
     command: ["uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000"]
     ports:
       - "8000:8000"
@@ -46,6 +47,7 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ognivar}:${POSTGRES_PASSWORD:-ognivar_dev_password}@db:5432/${POSTGRES_DB:-ognivar_monitor}
+      DATABASE_URL_UNPOOLED: ""
       OGNIVAR_BOOTSTRAP_KEY: ""
     command: ["python", "-m", "app.worker"]
     depends_on:
