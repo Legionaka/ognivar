@@ -20,10 +20,10 @@ from app.identity import router as identity_router
 from app.models import (
     APIKey,
     CheckJob,
-    Incident,
     GitHubDeployment,
     GitHubDeploymentEvent,
     GitHubIntegration,
+    Incident,
     IncidentEvent,
     NotificationDelivery,
     Organization,
@@ -1038,12 +1038,15 @@ def create_app() -> FastAPI:
         request: Request,
         db: Session = Depends(get_session),
     ) -> GitHubWebhookAcceptedOut:
-        body = await request.body()
-        if len(body) > MAX_GITHUB_WEBHOOK_BYTES:
-            raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                detail="GitHub webhook payload exceeds the 1 MiB limit",
-            )
+        body_buffer = bytearray()
+        async for chunk in request.stream():
+            body_buffer.extend(chunk)
+            if len(body_buffer) > MAX_GITHUB_WEBHOOK_BYTES:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail="GitHub webhook payload exceeds the 1 MiB limit",
+                )
+        body = bytes(body_buffer)
         signature = request.headers.get("X-Hub-Signature-256", "")
         delivery_id = request.headers.get("X-GitHub-Delivery", "").strip()
         event_type = request.headers.get("X-GitHub-Event", "").strip()
@@ -1153,6 +1156,14 @@ def create_app() -> FastAPI:
             )
             db.add(deployment)
             db.flush()
+        incoming_updated_at = deployment_data["github_updated_at"]
+        deployment_is_current = (
+            deployment.github_updated_at is None
+            or (
+                incoming_updated_at is not None
+                and incoming_updated_at >= deployment.github_updated_at
+            )
+        )
         for field in (
             "sha",
             "ref",
@@ -1160,16 +1171,22 @@ def create_app() -> FastAPI:
             "task",
             "description",
             "creator",
-            "target_url",
-            "environment_url",
-            "status_description",
             "github_created_at",
-            "github_updated_at",
         ):
             value = deployment_data[field]
             if value is not None:
                 setattr(deployment, field, value)
-        deployment.state = deployment_data["state"]
+        if deployment_is_current:
+            deployment.state = deployment_data["state"]
+            for field in (
+                "target_url",
+                "environment_url",
+                "status_description",
+                "github_updated_at",
+            ):
+                value = deployment_data[field]
+                if value is not None:
+                    setattr(deployment, field, value)
         deployment.updated_at = now
         db.add(
             GitHubDeploymentEvent(
