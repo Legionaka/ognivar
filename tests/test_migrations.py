@@ -215,7 +215,7 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
         assert "CREATE TABLE github_deployments" in generated_sql
         assert "UPDATE api_keys" in generated_sql
         assert "notifications:manage" in generated_sql
-        assert "deployments:manage" in generated_sql
+        assert "'\"deployments:manage\"'::jsonb" in generated_sql
 
         command.downgrade(config, "0007_github_deployments:0004_incidents", sql=True)
         generated_sql = output.getvalue()
