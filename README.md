@@ -167,6 +167,13 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 | GET | `/api/v1/notification-deliveries/summary` | Summarize delivery states and oldest outstanding work |
 | GET | `/api/v1/notification-deliveries/{id}` | Inspect a delivery and its event payload |
 | POST | `/api/v1/notification-deliveries/{id}/retry` | Queue an audited, bounded retry of a dead delivery |
+| POST | `/api/v1/github-integrations` | Connect a GitHub repository to a monitored service |
+| GET | `/api/v1/github-integrations` | List current-organisation GitHub integrations |
+| PATCH | `/api/v1/github-integrations/{id}` | Enable or disable a GitHub integration |
+| DELETE | `/api/v1/github-integrations/{id}` | Disable a GitHub integration |
+| POST | `/api/v1/github-integrations/{id}/webhook` | Receive signed GitHub deployment events |
+| GET | `/api/v1/deployments` | Read tenant-scoped deployment history |
+| GET | `/api/v1/deployments/{id}` | Read a deployment and its event timeline |
 
 The normal monitoring API accepts either `X-API-Key` or `Authorization: Bearer`. API keys retain their scope restrictions; user sessions receive permissions from their current organisation role. Supply only one credential type per request.
 
@@ -217,3 +224,14 @@ Webhook endpoints are HTTPS-only and restricted to public destinations. The work
 Set OGNIVAR_WEBHOOK_SIGNING_KEY in the private .env file to a cryptographically random value of at least 32 characters before creating endpoints. The endpoint creation response includes its derived signing secret once; save it in the receiving system because it is never stored or returned again. Requests contain X-OGNIVAR-Timestamp, X-OGNIVAR-Signature, X-OGNIVAR-Delivery-ID and Idempotency-Key headers. The signature is HMAC-SHA256 over timestamp + "." + raw request body. Receivers should validate the timestamp, compare signatures in constant time, and deduplicate by idempotency key.
 
 Webhook management requires notifications:manage; reading endpoints and delivery history requires notifications:read. Existing full-access administrator API keys receive these permissions during migration; deliberately narrower keys remain unchanged. Failed deliveries use bounded exponential backoff and move to dead after eight attempts. Delivery is at-least-once, so receivers must handle idempotency. Operators can inspect the stored event payload and aggregate queue state. A dead delivery can be manually retried up to three times only while its endpoint is enabled and still subscribes to that event. Manual retry preserves the original idempotency key and lifetime attempt count, and records an organisation audit event. Queued, delivering, delivered and cancelled deliveries cannot be manually replayed. Each manual retry schedules one additional attempt; failure returns the delivery to dead for an explicit decision.
+
+
+### GitHub deployment integration
+
+Set `OGNIVAR_GITHUB_INTEGRATION_KEY` to a cryptographically random value of at least 32 characters before creating GitHub integrations. This key is separate from the incident-notification signing key. Integration creation returns a derived webhook secret once and the webhook path; OGNIVAR does not store the plaintext secret or return it from list operations.
+
+Create an integration with `POST /api/v1/github-integrations`, supplying a monitored `service_id` and repository in `owner/repository` form. Configure a GitHub repository webhook using the returned path appended to the public OGNIVAR API origin. Subscribe to `deployment` and `deployment_status` events and select the `application/json` content type. GitHub's `X-Hub-Signature-256` HMAC-SHA256 header is verified against the raw request body before the payload is processed. Payloads larger than 1 MiB are rejected.
+
+Deployment delivery IDs are unique per integration. Duplicate deliveries are acknowledged without applying the event twice. OGNIVAR stores a bounded deployment projection and an append-only event timeline rather than retaining the complete GitHub payload. The current deployment state and history are available through the deployment read endpoints. Integration management requires `deployments:manage`; reading integrations and deployment history requires `deployments:read`. Owner and Admin sessions receive both permissions; legacy full-access API keys are upgraded by migration `0007_github_deployments`.
+
+This integration records GitHub webhook events; it does not create deployments, invoke GitHub Actions, or prove that a release is healthy. Deployment event ingestion becomes active only after a repository webhook is configured against a publicly reachable OGNIVAR API.
