@@ -4,8 +4,8 @@ services:
   migrate:
     build: .
     environment:
-      DATABASE_URL: \${DATABASE_URL_UNPOOLED:?Set DATABASE_URL_UNPOOLED in .env.neon to Neon's direct URL}
-      DATABASE_URL_UNPOOLED: \${DATABASE_URL_UNPOOLED:?Set DATABASE_URL_UNPOOLED in .env.neon to Neon's direct URL}
+      DATABASE_URL: ${DATABASE_URL_UNPOOLED:?Set DATABASE_URL_UNPOOLED in .env.neon to Neon's direct URL}
+      DATABASE_URL_UNPOOLED: ${DATABASE_URL_UNPOOLED:?Set DATABASE_URL_UNPOOLED in .env.neon to Neon's direct URL}
     command: ["alembic", "upgrade", "head"]
     restart: "no"
 
@@ -13,7 +13,7 @@ services:
     build: .
     env_file: .env.neon
     environment:
-      DATABASE_URL: \${DATABASE_URL:?Set DATABASE_URL in .env.neon to Neon's pooled URL}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env.neon to Neon's pooled URL}
       DATABASE_URL_UNPOOLED: ""
     command: ["uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000"]
     ports:
@@ -28,7 +28,7 @@ services:
     build: .
     env_file: .env.neon
     environment:
-      DATABASE_URL: \${DATABASE_URL:?Set DATABASE_URL in .env.neon to Neon's pooled URL}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env.neon to Neon's pooled URL}
       DATABASE_URL_UNPOOLED: ""
       OGNIVAR_BOOTSTRAP_KEY: ""
     command: ["python", "-m", "app.worker", "--once"]
