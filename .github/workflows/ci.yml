@@ -42,6 +42,11 @@ jobs:
           cp .env.neon.example .env.neon
           docker compose config --quiet
           docker compose --env-file .env.neon -f docker-compose.neon.yml config --quiet
+          default_services="$(docker compose --env-file .env.neon -f docker-compose.neon.yml config --services)"
+          if printf '%s\n' "$default_services" | grep -qx worker; then
+            echo "The Neon worker must be opt-in, not part of the default stack." >&2
+            exit 1
+          fi
           docker compose --profile jobs --env-file .env.neon -f docker-compose.neon.yml config --quiet
           docker compose --profile jobs --env-file .env.neon -f docker-compose.neon.yml config --format json > /tmp/ognivar-neon-compose.json
           python - <<'PY'
