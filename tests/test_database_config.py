@@ -1,5 +1,6 @@
 import pytest
 from sqlalchemy.engine import make_url
+from sqlalchemy.pool import NullPool
 
 from app.config import (
     get_settings,
@@ -95,11 +96,22 @@ def test_get_settings_falls_back_to_database_url_for_local_compose(monkeypatch):
         get_settings.cache_clear()
 
 
-def test_build_engine_uses_bounded_pre_ping_pool_for_postgres():
+def test_build_engine_uses_bounded_pre_ping_pool_for_local_postgres():
     engine = build_engine("postgresql+psycopg://user:password@localhost/ognivar")
     try:
         assert engine.pool.size() == 5
         assert engine.pool._max_overflow == 0
         assert engine.pool._pre_ping is True
+    finally:
+        engine.dispose()
+
+
+def test_build_engine_disables_client_pooling_for_neon_pooler():
+    engine = build_engine(
+        "postgresql+psycopg://user:password@"
+        "ep-test-pooler.us-east-2.aws.neon.tech/ognivar"
+    )
+    try:
+        assert isinstance(engine.pool, NullPool)
     finally:
         engine.dispose()
