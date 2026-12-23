@@ -47,13 +47,23 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
                     """
                     INSERT INTO api_keys (
                         id, organization_id, name, key_prefix, key_hash, scopes, created_at
-                    ) VALUES (
+                    ) VALUES
+                    (
                         'legacy-admin-key',
                         '00000000-0000-4000-8000-000000000001',
-                        'Legacy administrator',
+                        'Legacy narrow key manager',
                         'legacy-admin',
                         'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
                         '["keys:manage"]',
+                        '2026-12-23 00:00:00'
+                    ),
+                    (
+                        'legacy-full-admin-key',
+                        '00000000-0000-4000-8000-000000000001',
+                        'Legacy full administrator',
+                        'legacy-full',
+                        'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                        '["monitor:read", "monitor:write", "keys:manage"]',
                         '2026-12-23 00:00:00'
                     )
                     """
@@ -71,6 +81,11 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
             legacy_scopes = json.loads(
                 connection.execute(
                     text("SELECT scopes FROM api_keys WHERE id = 'legacy-admin-key'")
+                ).scalar_one()
+            )
+            legacy_full_scopes = json.loads(
+                connection.execute(
+                    text("SELECT scopes FROM api_keys WHERE id = 'legacy-full-admin-key'")
                 ).scalar_one()
             )
             users_exists = connection.execute(
@@ -112,8 +127,11 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
 
         assert organization.name == "Default Organization"
         assert service.organization_id == organization.id
-        assert api_key_count == 1
-        assert set(legacy_scopes) == {
+        assert api_key_count == 2
+        assert set(legacy_scopes) == {"keys:manage"}
+        assert set(legacy_full_scopes) == {
+            "monitor:read",
+            "monitor:write",
             "keys:manage",
             "notifications:read",
             "notifications:manage",

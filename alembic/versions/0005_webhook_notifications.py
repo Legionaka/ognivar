@@ -21,7 +21,8 @@ def _update_legacy_admin_scopes(add: bool) -> None:
         if isinstance(scopes, str):
             scopes = json.loads(scopes)
         current = list(scopes or [])
-        if add and "keys:manage" in current:
+        legacy_full_access = {"monitor:read", "monitor:write", "keys:manage"}
+        if add and legacy_full_access.issubset(current):
             for scope in ("notifications:read", "notifications:manage"):
                 if scope not in current:
                     current.append(scope)
