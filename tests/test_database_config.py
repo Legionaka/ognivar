@@ -1,3 +1,4 @@
+import pytest
 from sqlalchemy.engine import make_url
 
 from app.config import (
@@ -56,15 +57,10 @@ def test_is_neon_pooled_url_identifies_pooler_hostname():
 
 def test_migrations_reject_neon_pooled_connection_url():
     pooled_url = (
-        "postgresql+psycopg://user:password@"
-        "ep-test-pooler.us-east-2.aws.neon.tech/ognivar"
+        "postgresql+psycopg://user:password@ep-test-pooler.us-east-2.aws.neon.tech/ognivar"
     )
-    try:
+    with pytest.raises(ValueError, match="direct hostname"):
         require_direct_migration_url(pooled_url)
-    except ValueError as exc:
-        assert "direct hostname" in str(exc)
-    else:
-        raise AssertionError("A pooled Neon URL must not be accepted for migrations")
 
 
 def test_get_settings_uses_separate_neon_migration_url(monkeypatch):
