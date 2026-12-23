@@ -18,7 +18,7 @@ def derive_signing_secret(endpoint_id: str) -> str:
     master_key = get_settings().ognivar_webhook_signing_key
     if len(master_key.encode("utf-8")) < 32:
         raise ValueError("Webhook signing is not configured with a strong key")
-    material = f"ognivar-webhook-v1:{endpoint_id}".encode("utf-8")
+    material = f"ognivar-webhook-v1:{endpoint_id}".encode()
     digest = hmac.new(master_key.encode("utf-8"), material, hashlib.sha256).digest()
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 

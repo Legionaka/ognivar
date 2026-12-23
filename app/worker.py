@@ -10,8 +10,8 @@ from app.config import get_settings
 from app.database import SessionLocal
 from app.models import AuditEvent, CheckJob, Incident, IncidentEvent, Service, ServiceCheck
 from app.monitor import CheckResult, check_url
-from app.notifications import enqueue_incident_event
 from app.notification_worker import process_one_notification
+from app.notifications import enqueue_incident_event
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("ognivar_monitor.worker")
