@@ -107,7 +107,9 @@ def test_build_engine_uses_bounded_pre_ping_pool_for_local_postgres():
 
 
 def test_build_engine_disables_client_pooling_for_neon_pooler():
-    engine = build_engine("postgresql+psycopg://user:password@ep-test-pooler.us-east-2.aws.neon.tech/ognivar")
+    engine = build_engine(
+        "postgresql+psycopg://user:password@ep-test-pooler.us-east-2.aws.neon.tech/ognivar"
+    )
     try:
         assert isinstance(engine.pool, NullPool)
     finally:
