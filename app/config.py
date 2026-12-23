@@ -14,10 +14,17 @@ def normalize_database_url(value: str) -> str:
 
     hostname = (url.host or "").lower()
     if hostname.endswith(".neon.tech"):
+        ca_bundle_path = ssl.get_default_verify_paths().cafile
+        if (
+            not ca_bundle_path
+            or not os.path.isfile(ca_bundle_path)
+            or not os.access(ca_bundle_path, os.R_OK)
+        ):
+            ca_bundle_path = "system"
         query = {
             **url.query,
             "sslmode": "verify-full",
-            "sslrootcert": ssl.get_default_verify_paths().cafile or "system",
+            "sslrootcert": ca_bundle_path,
             "channel_binding": "require",
         }
         url = url.set(query=query)

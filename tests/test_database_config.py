@@ -14,8 +14,10 @@ from app.config import (
 from app.database import build_engine
 
 
-def test_normalize_neon_url_for_psycopg3_and_verified_tls(monkeypatch):
-    ca_bundle_path = "/etc/ssl/certs/ca-certificates.crt"
+def test_normalize_neon_url_for_psycopg3_and_verified_tls(monkeypatch, tmp_path):
+    ca_bundle_path = tmp_path / "ca-bundle.crt"
+    ca_bundle_path.write_text("test CA bundle")
+    ca_bundle_path = str(ca_bundle_path)
     monkeypatch.setattr(
         config.ssl,
         "get_default_verify_paths",
@@ -35,14 +37,29 @@ def test_normalize_neon_url_for_psycopg3_and_verified_tls(monkeypatch):
     assert url.query["channel_binding"] == "require"
 
 
-def test_normalize_neon_url_falls_back_when_ssl_has_no_ca_bundle(monkeypatch):
+@pytest.mark.parametrize(
+    "hostname",
+    [
+        "ep-test-pooler.us-east-2.aws.neon.tech",
+        "ep-test.us-east-2.aws.neon.tech",
+    ],
+)
+@pytest.mark.parametrize("ca_path_kind", ["not-provided", "missing", "unusable"])
+def test_normalize_neon_url_falls_back_without_usable_ca_bundle(
+    monkeypatch, tmp_path, hostname, ca_path_kind
+):
+    ca_bundle_path = None
+    if ca_path_kind == "missing":
+        ca_bundle_path = str(tmp_path / "missing-ca-bundle.crt")
+    elif ca_path_kind == "unusable":
+        ca_bundle_path = str(tmp_path)
     monkeypatch.setattr(
         config.ssl,
         "get_default_verify_paths",
-        lambda: SimpleNamespace(cafile=None),
+        lambda: SimpleNamespace(cafile=ca_bundle_path),
     )
 
-    url = make_url(normalize_database_url("postgresql://ep-test.us-east-2.aws.neon.tech/ognivar"))
+    url = make_url(normalize_database_url(f"postgresql://{hostname}/ognivar"))
 
     assert url.query["sslrootcert"] == "system"
     assert url.query["sslmode"] == "verify-full"
@@ -85,8 +102,10 @@ def test_migrations_reject_neon_pooled_connection_url():
         require_direct_migration_url(pooled_url)
 
 
-def test_get_settings_uses_separate_neon_migration_url(monkeypatch):
-    ca_bundle_path = "/etc/ssl/certs/ca-certificates.crt"
+def test_get_settings_uses_separate_neon_migration_url(monkeypatch, tmp_path):
+    ca_bundle_path = tmp_path / "ca-bundle.crt"
+    ca_bundle_path.write_text("test CA bundle")
+    ca_bundle_path = str(ca_bundle_path)
     monkeypatch.setattr(
         config.ssl,
         "get_default_verify_paths",
