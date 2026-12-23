@@ -27,7 +27,8 @@ def _update_legacy_admin_scopes(add: bool) -> None:
                     current.append(scope)
         elif not add:
             current = [
-                scope for scope in current
+                scope
+                for scope in current
                 if scope not in {"notifications:read", "notifications:manage"}
             ]
         connection.execute(
@@ -97,9 +98,7 @@ def upgrade() -> None:
             "status IN ('queued', 'delivering', 'delivered', 'dead', 'cancelled')",
             name="ck_notification_deliveries_status",
         ),
-        sa.CheckConstraint(
-            "attempt_count >= 0", name="ck_notification_deliveries_attempt_count"
-        ),
+        sa.CheckConstraint("attempt_count >= 0", name="ck_notification_deliveries_attempt_count"),
         sa.UniqueConstraint(
             "endpoint_id",
             "idempotency_key",

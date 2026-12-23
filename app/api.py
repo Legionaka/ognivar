@@ -557,7 +557,6 @@ def create_app() -> FastAPI:
             db.refresh(incident)
         return incident
 
-
     @application.post(
         "/api/v1/webhook-endpoints",
         response_model=WebhookEndpointIssuedOut,
