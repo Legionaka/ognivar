@@ -10,6 +10,8 @@ from app.config import get_settings
 from app.database import SessionLocal
 from app.models import AuditEvent, CheckJob, Incident, IncidentEvent, Service, ServiceCheck
 from app.monitor import CheckResult, check_url
+from app.notifications import enqueue_incident_event
+from app.notification_worker import process_one_notification
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("ognivar_monitor.worker")
@@ -129,6 +131,13 @@ def process_one_job(
                         )
                         session.add(active_incident)
                         session.flush()
+                        enqueue_incident_event(
+                            session,
+                            active_incident,
+                            service.name,
+                            "incident.opened",
+                            finished_at,
+                        )
                         session.add(
                             IncidentEvent(
                                 organization_id=service.organization_id,
@@ -164,6 +173,13 @@ def process_one_job(
                     active_incident.resolved_at = finished_at
                     active_incident.resolution_check_id = check.id
                     active_incident.updated_at = finished_at
+                    enqueue_incident_event(
+                        session,
+                        active_incident,
+                        service.name,
+                        "incident.resolved",
+                        finished_at,
+                    )
                     session.add(
                         IncidentEvent(
                             organization_id=service.organization_id,
@@ -220,7 +236,10 @@ def run_forever() -> None:
     while True:
         scheduled = schedule_due_checks(SessionLocal, settings.max_check_batch)
         processed = process_one_job(SessionLocal, lease_seconds=settings.worker_lease_seconds)
-        if not scheduled and not processed:
+        notification_processed = process_one_notification(
+            SessionLocal, lease_seconds=settings.worker_lease_seconds
+        )
+        if not scheduled and not processed and not notification_processed:
             time.sleep(settings.worker_poll_seconds)
 
 
