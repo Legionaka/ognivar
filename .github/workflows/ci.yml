@@ -36,6 +36,47 @@ jobs:
       - run: ruff check app tests alembic
       - run: ruff format --check app tests alembic
       - run: pytest --cov=app --cov-report=term-missing
+      - name: Validate local and Neon Compose configurations
+        run: |
+          cp .env.example .env
+          cp .env.neon.example .env.neon
+          docker compose config --quiet
+          docker compose --env-file .env.neon -f docker-compose.neon.yml config --quiet
+          default_services="$(docker compose --env-file .env.neon -f docker-compose.neon.yml config --services)"
+          if printf '%s\n' "$default_services" | grep -qx worker; then
+            echo "The Neon worker must be opt-in, not part of the default stack." >&2
+            exit 1
+          fi
+          docker compose --profile jobs --env-file .env.neon -f docker-compose.neon.yml config --quiet
+          docker compose --profile jobs --env-file .env.neon -f docker-compose.neon.yml config --format json > /tmp/ognivar-neon-compose.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          services = json.loads(Path("/tmp/ognivar-neon-compose.json").read_text())["services"]
+          assert "db" not in services
+
+          api_environment = services["api"]["environment"]
+          worker_environment = services["worker"]["environment"]
+          migration_environment = services["migrate"]["environment"]
+
+          for environment in (api_environment, worker_environment):
+              assert environment["DATABASE_URL_UNPOOLED"] == ""
+              assert "-pooler." in environment["DATABASE_URL"]
+
+          assert migration_environment["DATABASE_URL"] == migration_environment[
+              "DATABASE_URL_UNPOOLED"
+          ]
+          assert "-pooler." not in migration_environment["DATABASE_URL"]
+          assert set(migration_environment) == {"DATABASE_URL", "DATABASE_URL_UNPOOLED"}
+          assert "jobs" in services["worker"]["profiles"]
+          assert services["worker"]["command"] == [
+              "python",
+              "-m",
+              "app.worker",
+              "--once",
+          ]
+          PY
       - name: Build runtime image
         run: docker build --tag ognivar-monitor:ci .
       - name: Smoke-test runtime imports
