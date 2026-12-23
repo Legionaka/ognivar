@@ -39,7 +39,13 @@ def session_factory():
                 name="Test owner key",
                 key_prefix=DEFAULT_TEST_KEY[:12],
                 key_hash=hashlib.sha256(DEFAULT_TEST_KEY.encode("utf-8")).hexdigest(),
-                scopes=["monitor:read", "monitor:write", "keys:manage"],
+                scopes=[
+                    "monitor:read",
+                    "monitor:write",
+                    "keys:manage",
+                    "notifications:read",
+                    "notifications:manage",
+                ],
                 created_at=datetime.now(UTC),
             )
         )

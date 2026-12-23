@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from alembic.config import Config
@@ -39,6 +40,25 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
                 )
             )
 
+        command.upgrade(config, "0004_incidents")
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO api_keys (
+                        id, organization_id, name, key_prefix, key_hash, scopes, created_at
+                    ) VALUES (
+                        'legacy-admin-key',
+                        '00000000-0000-4000-8000-000000000001',
+                        'Legacy administrator',
+                        'legacy-admin',
+                        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                        '["keys:manage"]',
+                        '2026-12-23 00:00:00'
+                    )
+                    """
+                )
+            )
         command.upgrade(config, "head")
         with engine.connect() as connection:
             organization = connection.execute(
@@ -48,6 +68,11 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
                 text("SELECT id, organization_id FROM services WHERE id = 'legacy-service'")
             ).one()
             api_key_count = connection.execute(text("SELECT COUNT(*) FROM api_keys")).scalar_one()
+            legacy_scopes = json.loads(
+                connection.execute(
+                    text("SELECT scopes FROM api_keys WHERE id = 'legacy-admin-key'")
+                ).scalar_one()
+            )
             users_exists = connection.execute(
                 text("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'users'")
             ).scalar_one()
@@ -59,6 +84,12 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
             ).scalar_one()
             incidents_exists = connection.execute(
                 text("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='incidents'")
+            ).scalar_one()
+            webhook_endpoints_exists = connection.execute(
+                text("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='webhook_endpoints'")
+            ).scalar_one()
+            notification_deliveries_exists = connection.execute(
+                text("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='notification_deliveries'")
             ).scalar_one()
             incident_events_exists = connection.execute(
                 text(
@@ -75,11 +106,18 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
 
         assert organization.name == "Default Organization"
         assert service.organization_id == organization.id
-        assert api_key_count == 0
+        assert api_key_count == 1
+        assert set(legacy_scopes) == {
+            "keys:manage",
+            "notifications:read",
+            "notifications:manage",
+        }
         assert users_exists == 1
         assert membership_exists == 1
         assert incidents_exists == 1
         assert incident_events_exists == 1
+        assert webhook_endpoints_exists == 1
+        assert notification_deliveries_exists == 1
         assert "uq_incidents_active_service" in incident_indexes
         assert "created_by_user_id" in api_key_columns
     finally:
