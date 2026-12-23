@@ -1,0 +1,111 @@
+from sqlalchemy.engine import make_url
+
+from app.config import (
+    get_settings,
+    is_neon_pooled_url,
+    normalize_database_url,
+    require_direct_migration_url,
+)
+from app.database import build_engine
+
+
+def test_normalize_neon_url_for_psycopg3_and_verified_tls():
+    normalized = normalize_database_url(
+        "postgresql://ognivar:example-password@ep-test-pooler.us-east-2.aws.neon.tech/"
+        "ognivar?sslmode=require&channel_binding=require"
+    )
+    url = make_url(normalized)
+
+    assert url.drivername == "postgresql+psycopg"
+    assert url.username == "ognivar"
+    assert url.password == "example-password"
+    assert url.query["sslmode"] == "verify-full"
+    assert url.query["sslrootcert"] == "system"
+    assert url.query["channel_binding"] == "require"
+
+
+def test_normalize_legacy_postgres_scheme_for_psycopg3():
+    normalized = normalize_database_url("postgres://user:password@localhost:5432/ognivar")
+    url = make_url(normalized)
+
+    assert url.drivername == "postgresql+psycopg"
+    assert url.host == "localhost"
+    assert url.query == {}
+
+
+def test_non_neon_postgres_url_keeps_existing_query_options():
+    normalized = normalize_database_url(
+        "postgresql://user:password@localhost:5432/ognivar?sslmode=disable"
+    )
+    url = make_url(normalized)
+
+    assert url.drivername == "postgresql+psycopg"
+    assert url.query["sslmode"] == "disable"
+    assert "sslrootcert" not in url.query
+
+
+def test_is_neon_pooled_url_identifies_pooler_hostname():
+    assert is_neon_pooled_url(
+        "postgresql://user:password@ep-test-pooler.us-east-2.aws.neon.tech/ognivar"
+    )
+    assert not is_neon_pooled_url(
+        "postgresql://user:password@ep-test.us-east-2.aws.neon.tech/ognivar"
+    )
+    assert not is_neon_pooled_url("postgresql://user:password@localhost/ognivar")
+
+
+def test_migrations_reject_neon_pooled_connection_url():
+    pooled_url = (
+        "postgresql+psycopg://user:password@"
+        "ep-test-pooler.us-east-2.aws.neon.tech/ognivar"
+    )
+    try:
+        require_direct_migration_url(pooled_url)
+    except ValueError as exc:
+        assert "direct hostname" in str(exc)
+    else:
+        raise AssertionError("A pooled Neon URL must not be accepted for migrations")
+
+
+def test_get_settings_uses_separate_neon_migration_url(monkeypatch):
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql://app:password@ep-test-pooler.us-east-2.aws.neon.tech/ognivar",
+    )
+    monkeypatch.setenv(
+        "DATABASE_URL_UNPOOLED",
+        "postgresql://migrator:password@ep-test.us-east-2.aws.neon.tech/ognivar",
+    )
+    get_settings.cache_clear()
+    try:
+        settings = get_settings()
+        app_url = make_url(settings.database_url)
+        migration_url = make_url(settings.database_url_unpooled)
+
+        assert app_url.host == "ep-test-pooler.us-east-2.aws.neon.tech"
+        assert migration_url.host == "ep-test.us-east-2.aws.neon.tech"
+        assert app_url.drivername == migration_url.drivername == "postgresql+psycopg"
+        assert app_url.query["sslmode"] == migration_url.query["sslmode"] == "verify-full"
+    finally:
+        get_settings.cache_clear()
+
+
+def test_get_settings_falls_back_to_database_url_for_local_compose(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://user:password@db:5432/ognivar")
+    monkeypatch.setenv("DATABASE_URL_UNPOOLED", "")
+    get_settings.cache_clear()
+    try:
+        settings = get_settings()
+        assert settings.database_url_unpooled == settings.database_url
+    finally:
+        get_settings.cache_clear()
+
+
+def test_build_engine_uses_bounded_pre_ping_pool_for_postgres():
+    engine = build_engine("postgresql+psycopg://user:password@localhost/ognivar")
+    try:
+        assert engine.pool.size() == 5
+        assert engine.pool._max_overflow == 0
+        assert engine.pool._pre_ping is True
+    finally:
+        engine.dispose()
