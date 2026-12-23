@@ -352,9 +352,7 @@ def test_expired_delivery_at_attempt_limit_is_dead_lettered(session_factory):
         assert called is False
 
 
-def test_notification_delivery_summary_and_detail_are_tenant_scoped(
-    client, session_factory
-):
+def test_notification_delivery_summary_and_detail_are_tenant_scoped(client, session_factory):
     delivery_id = _create_delivery(session_factory)
 
     summary = client.get("/api/v1/notification-deliveries/summary")
@@ -392,9 +390,7 @@ def test_notification_delivery_summary_and_detail_are_tenant_scoped(
     assert tenant_summary.json()["queued"] == 0
 
 
-def test_manual_retry_requeues_only_dead_deliveries_and_is_audited(
-    client, session_factory
-):
+def test_manual_retry_requeues_only_dead_deliveries_and_is_audited(client, session_factory):
     delivery_id = _create_delivery(session_factory)
     with session_factory() as session:
         delivery = session.get(NotificationDelivery, delivery_id)
@@ -441,9 +437,7 @@ def test_manual_retry_requeues_only_dead_deliveries_and_is_audited(
     assert observed_keys == [original_key]
 
 
-def test_manual_retry_requires_management_scope_and_respects_retry_limit(
-    client, session_factory
-):
+def test_manual_retry_requires_management_scope_and_respects_retry_limit(client, session_factory):
     delivery_id = _create_delivery(session_factory)
     with session_factory() as session:
         delivery = session.get(NotificationDelivery, delivery_id)
