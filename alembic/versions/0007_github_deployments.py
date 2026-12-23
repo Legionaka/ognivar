@@ -102,7 +102,8 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         sa.CheckConstraint(
-            "state IN ('queued', 'pending', 'in_progress', 'success', 'failure', 'error', 'inactive')",
+            "state IN ('queued', 'pending', 'in_progress', 'success', 'failure', "
+            "'error', 'inactive')",
             name="ck_github_deployments_state",
         ),
         sa.UniqueConstraint(

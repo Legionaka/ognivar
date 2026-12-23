@@ -478,7 +478,8 @@ class GitHubDeployment(Base):
     __tablename__ = "github_deployments"
     __table_args__ = (
         CheckConstraint(
-            "state IN ('queued', 'pending', 'in_progress', 'success', 'failure', 'error', 'inactive')",
+            "state IN ('queued', 'pending', 'in_progress', 'success', 'failure', "
+            "'error', 'inactive')",
             name="ck_github_deployments_state",
         ),
         UniqueConstraint(
@@ -512,8 +513,12 @@ class GitHubDeployment(Base):
     target_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
     environment_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
     status_description: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    github_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    github_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    github_created_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    github_updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )
