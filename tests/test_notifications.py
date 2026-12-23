@@ -352,7 +352,6 @@ def test_expired_delivery_at_attempt_limit_is_dead_lettered(session_factory):
         assert called is False
 
 
-
 def test_notification_delivery_summary_and_detail_are_tenant_scoped(
     client, session_factory
 ):
@@ -426,6 +425,20 @@ def test_manual_retry_requeues_only_dead_deliveries_and_is_audited(
         assert event is not None
         assert event.details["manual_retry_count"] == 1
         assert event.details["previous_error"] == "HTTP 503"
+
+    observed_keys = []
+
+    def fail_once_more(_url, _payload, _endpoint_id, _delivery_id, idempotency_key, _timeout):
+        observed_keys.append(idempotency_key)
+        return 503
+
+    assert process_one_notification(session_factory, sender=fail_once_more)
+    with session_factory() as session:
+        delivery = session.get(NotificationDelivery, delivery_id)
+        assert delivery.status == "dead"
+        assert delivery.attempt_count == 9
+        assert delivery.manual_retry_count == 1
+    assert observed_keys == [original_key]
 
 
 def test_manual_retry_requires_management_scope_and_respects_retry_limit(

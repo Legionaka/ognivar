@@ -749,7 +749,7 @@ def create_app() -> FastAPI:
         ).all()
         counts = {delivery_status: count for delivery_status, count in rows}
         oldest_queued_at = db.scalar(
-            select(func.min(NotificationDelivery.available_at)).where(
+            select(func.min(NotificationDelivery.created_at)).where(
                 tenant_filter,
                 NotificationDelivery.status == "queued",
             )
