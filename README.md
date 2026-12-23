@@ -196,7 +196,7 @@ For Neon, configure two connection strings in the private environment file or de
 - `DATABASE_URL`: Neon pooled connection URL (its hostname contains `-pooler`) for the API and worker.
 - `DATABASE_URL_UNPOOLED`: Neon direct connection URL (without `-pooler`) for Alembic schema migrations and direct database maintenance.
 
-OGNIVAR normalizes standard `postgresql://` and `postgres://` URLs to SQLAlchemy's `postgresql+psycopg://` driver because this project uses SQLAlchemy 2.0 with Psycopg 3. For Neon hosts, it enforces `sslmode=verify-full`, the system CA store, and SCRAM channel binding. The runtime engine uses a small bounded connection pool with `pool_pre_ping` so stale connections are checked after Neon compute suspends.
+OGNIVAR normalizes standard `postgresql://` and `postgres://` URLs to SQLAlchemy's `postgresql+psycopg://` driver because this project uses SQLAlchemy 2.0 with Psycopg 3. For Neon hosts, it enforces `sslmode=verify-full`, the system CA store, and SCRAM channel binding. When the runtime URL uses Neon's `-pooler` hostname, SQLAlchemy uses `NullPool` to avoid layering a client-side connection pool on top of Neon's PgBouncer transaction pool. Local and other direct PostgreSQL connections use a small bounded pool with `pool_pre_ping`.
 
 Alembic uses `DATABASE_URL_UNPOOLED` and rejects a Neon hostname containing `-pooler`; migrations require a direct connection. If the variable is blank or unset, it falls back to `DATABASE_URL` for local development. Docker Compose explicitly clears the unpooled variable for its migration container so local migrations always target the local Compose database, even if your private `.env` also contains Neon credentials.
 
