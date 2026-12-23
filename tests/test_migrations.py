@@ -86,10 +86,16 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
                 text("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='incidents'")
             ).scalar_one()
             webhook_endpoints_exists = connection.execute(
-                text("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='webhook_endpoints'")
+                text(
+                    "SELECT COUNT(*) FROM sqlite_master "
+                    "WHERE type='table' AND name='webhook_endpoints'"
+                )
             ).scalar_one()
             notification_deliveries_exists = connection.execute(
-                text("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='notification_deliveries'")
+                text(
+                    "SELECT COUNT(*) FROM sqlite_master "
+                    "WHERE type='table' AND name='notification_deliveries'"
+                )
             ).scalar_one()
             incident_events_exists = connection.execute(
                 text(
