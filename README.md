@@ -220,7 +220,7 @@ macOS/Linux:
 cp .env.neon.example .env.neon
 ```
 
-Edit `.env.neon` and replace both example connection strings with the URLs from your Neon project's Connect dialog. The `DATABASE_URL` hostname must contain `-pooler`; the `DATABASE_URL_UNPOOLED` hostname must not. Replace the bootstrap placeholder with a long random value before exposing the API. The real `.env.neon` file is ignored by Git.
+Edit `.env.neon` and replace both example connection strings with the URLs from your Neon project's Connect dialog. Keep each URL enclosed in single quotes so Compose treats special characters in passwords literally. The `DATABASE_URL` hostname must contain `-pooler`; the `DATABASE_URL_UNPOOLED` hostname must not. Replace the bootstrap placeholder with a long random value before exposing the API. The real `.env.neon` file is ignored by Git.
 
 Validate the configuration before starting containers:
 
