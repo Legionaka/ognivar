@@ -189,6 +189,19 @@ The defaults are up to 10 check jobs, 10 notification deliveries and a 45-second
 
 One-shot mode does not configure a scheduler or guarantee a particular monitoring interval; the external scheduler's cadence determines how often due services are discovered. The default `docker compose up --build` worker continues to use persistent polling for local development.
 
+## Neon PostgreSQL connection settings
+
+For Neon, configure two connection strings in the private environment file or deployment secrets:
+
+- `DATABASE_URL`: Neon pooled connection URL (its hostname contains `-pooler`) for the API and worker.
+- `DATABASE_URL_UNPOOLED`: Neon direct connection URL (without `-pooler`) for Alembic schema migrations and direct database maintenance.
+
+OGNIVAR normalizes standard `postgresql://` and `postgres://` URLs to SQLAlchemy's `postgresql+psycopg://` driver because this project uses SQLAlchemy 2.0 with Psycopg 3. For Neon hosts, it enforces `sslmode=verify-full`, the system CA store, and SCRAM channel binding. The runtime engine uses a small bounded connection pool with `pool_pre_ping` so stale connections are checked after Neon compute suspends.
+
+Alembic uses `DATABASE_URL_UNPOOLED` and rejects a Neon hostname containing `-pooler`; migrations require a direct connection. If the variable is blank or unset, it falls back to `DATABASE_URL` for local development. Docker Compose explicitly clears the unpooled variable for its migration container so local migrations always target the local Compose database, even if your private `.env` also contains Neon credentials.
+
+Keep both connection strings in `.env` or your deployment secret manager. Never commit real connection strings or send them in chat. Use a separate least-privilege migration database role when creating the Neon credentials; this change prepares the separate connection path but does not create or grant database roles.
+
 ## Run tests locally
 
 ```bash

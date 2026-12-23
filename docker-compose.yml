@@ -20,6 +20,7 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ognivar}:${POSTGRES_PASSWORD:-ognivar_dev_password}@db:5432/${POSTGRES_DB:-ognivar_monitor}
+      DATABASE_URL_UNPOOLED: ""
       OGNIVAR_BOOTSTRAP_KEY: ""
     command: ["alembic", "upgrade", "head"]
     depends_on:

@@ -4,6 +4,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 WORKDIR /app
 
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY pyproject.toml .python-version ./
 RUN pip install --no-cache-dir --upgrade pip && pip install --no-cache-dir \
     "alembic>=1.18,<2" "argon2-cffi>=23,<26" "email-validator>=2.2,<3" \
