@@ -111,7 +111,7 @@ Incident reads and acknowledgement are scoped by the authenticated organisation.
 - `incidents`: organisation-scoped service incidents, lifecycle timestamps, failure counts and recovery references.
 - `incident_events`: compact opening, acknowledgement and resolution timeline.
 - `webhook_endpoints`: organisation-owned HTTPS destinations, subscribed incident event types and enabled state.
-- `notification_deliveries`: durable outbox rows with immutable payloads, idempotency keys, leases, attempts, response metadata and retry scheduling.
+- `notification_deliveries`: durable outbox rows with immutable payloads, idempotency keys, leases, automatic and manual retry counts, response metadata and retry scheduling.
 
 The latest status on `services` is a fast read projection; `service_checks` remains the historical record.
 
@@ -135,6 +135,6 @@ Webhook endpoints belong to one organisation, accept HTTPS destinations only, an
 
 Incident-opened, acknowledged and resolved transitions enqueue matching deliveries in the same database transaction as the state change. A delivery stores an immutable event payload and idempotency key. The worker claims due rows with row-level skip-locked semantics, uses a lease to recover abandoned attempts, and applies exponential retry delays up to one hour. Responses outside 2xx are retried; after eight attempts a delivery moves to dead. A delivery can be attempted more than once if a worker loses its lease after the receiver accepted the request, so receivers must deduplicate using the Idempotency-Key header.
 
-Webhook delivery reuses the public-target validation boundary: each attempt resolves DNS once, rejects any non-public address in the answer, connects to a pinned IP and retains TLS verification for the configured hostname. Redirects and proxies are disabled. Endpoint deactivation prevents subsequent queued attempts; a request already in flight may finish. Delivery history remains tenant-scoped and records status, attempts, timestamps and sanitized failure details.
+Webhook delivery reuses the public-target validation boundary: each attempt resolves DNS once, rejects any non-public address in the answer, connects to a pinned IP and retains TLS verification for the configured hostname. Redirects and proxies are disabled. Endpoint deactivation prevents subsequent queued attempts; a request already in flight may finish. Delivery history remains tenant-scoped and records status, automatic attempts, manual retry count, timestamps and sanitized failure details. The API exposes an aggregate status summary and a detail view containing the immutable event payload. Only dead deliveries can be manually retried, and only while the endpoint remains enabled and subscribed to the event. Manual retries are capped at three per delivery, retain the original idempotency key and attempt count, and create an audit event. A manual retry schedules one additional attempt; if that attempt fails, the delivery returns to dead rather than silently entering an unbounded retry cycle.
 
 The deployment signing key is not included in database backups. Store it in the deployment secret manager and back it up independently. A missing or weak key prevents webhook endpoint creation and delivery signing but does not affect monitor checks or API readiness.

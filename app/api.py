@@ -2,7 +2,7 @@ import uuid
 from datetime import UTC, datetime
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Response, status
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -30,7 +30,9 @@ from app.schemas import (
     IncidentDetailOut,
     IncidentOut,
     JobOut,
+    NotificationDeliveryDetailOut,
     NotificationDeliveryOut,
+    NotificationDeliverySummaryOut,
     OrganizationCreate,
     OrganizationOut,
     OrganizationProvisionedOut,
@@ -44,6 +46,7 @@ from app.schemas import (
 )
 
 FULL_SCOPES = sorted(API_KEY_SCOPES)
+MAX_MANUAL_NOTIFICATION_RETRIES = 3
 
 
 def _tenant_service(db: Session, service_id: str, organization_id: str) -> Service:
@@ -728,6 +731,145 @@ def create_app() -> FastAPI:
             statement = statement.where(NotificationDelivery.status == status_filter)
         statement = statement.order_by(NotificationDelivery.created_at.desc()).limit(limit)
         return list(db.scalars(statement))
+
+    @application.get(
+        "/api/v1/notification-deliveries/summary",
+        response_model=NotificationDeliverySummaryOut,
+        tags=["notifications"],
+    )
+    def summarize_notification_deliveries(
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("notifications:read")),
+    ) -> NotificationDeliverySummaryOut:
+        tenant_filter = NotificationDelivery.organization_id == principal.organization_id
+        rows = db.execute(
+            select(NotificationDelivery.status, func.count())
+            .where(tenant_filter)
+            .group_by(NotificationDelivery.status)
+        ).all()
+        counts = {delivery_status: count for delivery_status, count in rows}
+        oldest_queued_at = db.scalar(
+            select(func.min(NotificationDelivery.created_at)).where(
+                tenant_filter,
+                NotificationDelivery.status == "queued",
+            )
+        )
+        oldest_delivering_since = db.scalar(
+            select(func.min(NotificationDelivery.locked_at)).where(
+                tenant_filter,
+                NotificationDelivery.status == "delivering",
+            )
+        )
+        queued = counts.get("queued", 0)
+        delivering = counts.get("delivering", 0)
+        delivered = counts.get("delivered", 0)
+        dead = counts.get("dead", 0)
+        cancelled = counts.get("cancelled", 0)
+        return NotificationDeliverySummaryOut(
+            queued=queued,
+            delivering=delivering,
+            delivered=delivered,
+            dead=dead,
+            cancelled=cancelled,
+            total=queued + delivering + delivered + dead + cancelled,
+            oldest_queued_at=oldest_queued_at,
+            oldest_delivering_since=oldest_delivering_since,
+        )
+
+    @application.get(
+        "/api/v1/notification-deliveries/{delivery_id}",
+        response_model=NotificationDeliveryDetailOut,
+        tags=["notifications"],
+    )
+    def get_notification_delivery(
+        delivery_id: str,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("notifications:read")),
+    ) -> NotificationDelivery:
+        delivery = db.scalar(
+            select(NotificationDelivery).where(
+                NotificationDelivery.id == delivery_id,
+                NotificationDelivery.organization_id == principal.organization_id,
+            )
+        )
+        if delivery is None:
+            raise HTTPException(status_code=404, detail="Notification delivery not found")
+        return delivery
+
+    @application.post(
+        "/api/v1/notification-deliveries/{delivery_id}/retry",
+        response_model=NotificationDeliveryOut,
+        tags=["notifications"],
+    )
+    def retry_notification_delivery(
+        delivery_id: str,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("notifications:manage")),
+    ) -> NotificationDelivery:
+        delivery = db.scalar(
+            select(NotificationDelivery)
+            .where(
+                NotificationDelivery.id == delivery_id,
+                NotificationDelivery.organization_id == principal.organization_id,
+            )
+            .with_for_update()
+        )
+        if delivery is None:
+            raise HTTPException(status_code=404, detail="Notification delivery not found")
+        if delivery.status != "dead":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Only dead notification deliveries can be manually retried",
+            )
+        if delivery.manual_retry_count >= MAX_MANUAL_NOTIFICATION_RETRIES:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The manual retry limit for this delivery has been reached",
+            )
+
+        endpoint = db.scalar(
+            select(WebhookEndpoint).where(
+                WebhookEndpoint.id == delivery.endpoint_id,
+                WebhookEndpoint.organization_id == principal.organization_id,
+            )
+        )
+        if endpoint is None or not endpoint.enabled:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The webhook endpoint must be enabled before retrying this delivery",
+            )
+        if delivery.event_type not in endpoint.event_types:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The webhook endpoint is no longer subscribed to this event",
+            )
+
+        previous_error = delivery.last_error
+        now = datetime.now(UTC)
+        delivery.status = "queued"
+        delivery.available_at = now
+        delivery.locked_at = None
+        delivery.response_status_code = None
+        delivery.last_error = None
+        delivery.manual_retry_count += 1
+        delivery.updated_at = now
+        record_audit_event(
+            db,
+            principal.organization_id,
+            "notification.delivery_manual_retry_queued",
+            "notification_delivery",
+            delivery.id,
+            principal=principal,
+            details={
+                "endpoint_id": delivery.endpoint_id,
+                "event_type": delivery.event_type,
+                "manual_retry_count": delivery.manual_retry_count,
+                "previous_error": previous_error,
+            },
+        )
+        db.commit()
+        db.refresh(delivery)
+        return delivery
 
     return application
 
