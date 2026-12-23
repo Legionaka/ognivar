@@ -405,6 +405,7 @@ class NotificationDeliveryOut(BaseModel):
     idempotency_key: str
     status: Literal["queued", "delivering", "delivered", "dead", "cancelled"]
     attempt_count: int
+    manual_retry_count: int
     available_at: datetime
     locked_at: datetime | None
     delivered_at: datetime | None
@@ -412,3 +413,18 @@ class NotificationDeliveryOut(BaseModel):
     last_error: str | None
     created_at: datetime
     updated_at: datetime
+
+
+class NotificationDeliveryDetailOut(NotificationDeliveryOut):
+    payload: dict
+
+
+class NotificationDeliverySummaryOut(BaseModel):
+    queued: int
+    delivering: int
+    delivered: int
+    dead: int
+    cancelled: int
+    total: int
+    oldest_queued_at: datetime | None
+    oldest_delivering_since: datetime | None

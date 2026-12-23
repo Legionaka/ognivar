@@ -25,6 +25,7 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 - Expose tenant-scoped incident list, detail, status filtering and acknowledgement endpoints.
 - Configure organisation-scoped HTTPS webhook endpoints for incident lifecycle events.
 - Queue signed webhook deliveries transactionally through a durable outbox with leases, idempotency keys, bounded retries and delivery history.
+- Inspect delivery details and tenant-scoped queue summaries; manually retry dead deliveries with audited, bounded recovery controls.
 - Provision organisations with an initial owner API key and owner account.
 - Create user accounts with Argon2id password hashes.
 - Issue organisation-bound bearer sessions with a 12-hour lifetime and hashed token storage.
@@ -163,6 +164,9 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 | PATCH | `/api/v1/webhook-endpoints/{id}` | Update endpoint events or enabled state |
 | DELETE | `/api/v1/webhook-endpoints/{id}` | Disable an endpoint without deleting history |
 | GET | `/api/v1/notification-deliveries` | List tenant-scoped webhook delivery history |
+| GET | `/api/v1/notification-deliveries/summary` | Summarize delivery states and oldest outstanding work |
+| GET | `/api/v1/notification-deliveries/{id}` | Inspect a delivery and its event payload |
+| POST | `/api/v1/notification-deliveries/{id}/retry` | Queue an audited, bounded retry of a dead delivery |
 
 The normal monitoring API accepts either `X-API-Key` or `Authorization: Bearer`. API keys retain their scope restrictions; user sessions receive permissions from their current organisation role. Supply only one credential type per request.
 
@@ -212,4 +216,4 @@ Webhook endpoints are HTTPS-only and restricted to public destinations. The work
 
 Set OGNIVAR_WEBHOOK_SIGNING_KEY in the private .env file to a cryptographically random value of at least 32 characters before creating endpoints. The endpoint creation response includes its derived signing secret once; save it in the receiving system because it is never stored or returned again. Requests contain X-OGNIVAR-Timestamp, X-OGNIVAR-Signature, X-OGNIVAR-Delivery-ID and Idempotency-Key headers. The signature is HMAC-SHA256 over timestamp + "." + raw request body. Receivers should validate the timestamp, compare signatures in constant time, and deduplicate by idempotency key.
 
-Webhook management requires notifications:manage; reading endpoints and delivery history requires notifications:read. Existing full-access administrator API keys receive these permissions during migration; deliberately narrower keys remain unchanged. Failed deliveries use bounded exponential backoff and move to dead after eight attempts. Delivery is at-least-once, so receivers must handle idempotency.
+Webhook management requires notifications:manage; reading endpoints and delivery history requires notifications:read. Existing full-access administrator API keys receive these permissions during migration; deliberately narrower keys remain unchanged. Failed deliveries use bounded exponential backoff and move to dead after eight attempts. Delivery is at-least-once, so receivers must handle idempotency. Operators can inspect the stored event payload and aggregate queue state. A dead delivery can be manually retried up to three times only while its endpoint is enabled and still subscribes to that event. Manual retry preserves the original idempotency key and lifetime attempt count, and records an organisation audit event. Queued, delivering, delivered and cancelled deliveries cannot be manually replayed. Each manual retry schedules one additional attempt; failure returns the delivery to dead for an explicit decision.

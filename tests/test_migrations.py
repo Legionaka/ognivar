@@ -112,6 +112,10 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
                     "WHERE type='table' AND name='notification_deliveries'"
                 )
             ).scalar_one()
+            notification_delivery_columns = {
+                row[1]
+                for row in connection.execute(text("PRAGMA table_info(notification_deliveries)"))
+            }
             incident_events_exists = connection.execute(
                 text(
                     "SELECT COUNT(*) FROM sqlite_master "
@@ -142,6 +146,7 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
         assert incident_events_exists == 1
         assert webhook_endpoints_exists == 1
         assert notification_deliveries_exists == 1
+        assert "manual_retry_count" in notification_delivery_columns
         assert "uq_incidents_active_service" in incident_indexes
         assert "created_by_user_id" in api_key_columns
     finally:

@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
-from app.models import Incident, NotificationDelivery, Service, WebhookEndpoint
+from app.models import AuditEvent, Incident, NotificationDelivery, Service, WebhookEndpoint
 from app.monitor import CheckResult
 from app.notification_worker import process_one_notification
 from app.notifications import sign_webhook_body
@@ -350,3 +350,138 @@ def test_expired_delivery_at_attempt_limit_is_dead_lettered(session_factory):
         assert delivery.attempt_count == 8
         assert delivery.locked_at is None
         assert called is False
+
+
+
+def test_notification_delivery_summary_and_detail_are_tenant_scoped(
+    client, session_factory
+):
+    delivery_id = _create_delivery(session_factory)
+
+    summary = client.get("/api/v1/notification-deliveries/summary")
+    assert summary.status_code == 200
+    assert summary.json()["queued"] == 1
+    assert summary.json()["total"] == 1
+    assert summary.json()["oldest_queued_at"] is not None
+    assert summary.json()["dead"] == 0
+
+    detail = client.get(f"/api/v1/notification-deliveries/{delivery_id}")
+    assert detail.status_code == 200
+    assert detail.json()["id"] == delivery_id
+    assert detail.json()["payload"]["event"] == "incident.opened"
+    assert detail.json()["manual_retry_count"] == 0
+
+    tenant = client.post(
+        "/api/v1/organizations",
+        headers={"X-OGNIVAR-Bootstrap-Key": "test-bootstrap-secret"},
+        json={"name": "Isolated Notification Tenant", "slug": "isolated-notifications"},
+    ).json()
+    tenant_headers = {"X-API-Key": tenant["api_key"]["key"]}
+    assert (
+        client.get(
+            f"/api/v1/notification-deliveries/{delivery_id}",
+            headers=tenant_headers,
+        ).status_code
+        == 404
+    )
+    tenant_summary = client.get(
+        "/api/v1/notification-deliveries/summary",
+        headers=tenant_headers,
+    )
+    assert tenant_summary.status_code == 200
+    assert tenant_summary.json()["total"] == 0
+    assert tenant_summary.json()["queued"] == 0
+
+
+def test_manual_retry_requeues_only_dead_deliveries_and_is_audited(
+    client, session_factory
+):
+    delivery_id = _create_delivery(session_factory)
+    with session_factory() as session:
+        delivery = session.get(NotificationDelivery, delivery_id)
+        original_key = delivery.idempotency_key
+        delivery.status = "dead"
+        delivery.attempt_count = 8
+        delivery.last_error = "HTTP 503"
+        session.commit()
+
+    queued = client.post(f"/api/v1/notification-deliveries/{delivery_id}/retry")
+    assert queued.status_code == 200
+    result = queued.json()
+    assert result["status"] == "queued"
+    assert result["attempt_count"] == 8
+    assert result["manual_retry_count"] == 1
+    assert result["last_error"] is None
+
+    with session_factory() as session:
+        delivery = session.get(NotificationDelivery, delivery_id)
+        assert delivery.idempotency_key == original_key
+        assert delivery.available_at is not None
+        event = session.scalar(
+            select(AuditEvent).where(
+                AuditEvent.action == "notification.delivery_manual_retry_queued",
+                AuditEvent.target_id == delivery_id,
+            )
+        )
+        assert event is not None
+        assert event.details["manual_retry_count"] == 1
+        assert event.details["previous_error"] == "HTTP 503"
+
+
+def test_manual_retry_requires_management_scope_and_respects_retry_limit(
+    client, session_factory
+):
+    delivery_id = _create_delivery(session_factory)
+    with session_factory() as session:
+        delivery = session.get(NotificationDelivery, delivery_id)
+        delivery.status = "dead"
+        delivery.attempt_count = 8
+        session.commit()
+
+    read_key = client.post(
+        "/api/v1/api-keys",
+        json={"name": "Notification reader", "scopes": ["notifications:read"]},
+    ).json()
+    forbidden = client.post(
+        f"/api/v1/notification-deliveries/{delivery_id}/retry",
+        headers={"X-API-Key": read_key["key"]},
+    )
+    assert forbidden.status_code == 403
+
+    with session_factory() as session:
+        delivery = session.get(NotificationDelivery, delivery_id)
+        delivery.manual_retry_count = 3
+        session.commit()
+    capped = client.post(f"/api/v1/notification-deliveries/{delivery_id}/retry")
+    assert capped.status_code == 409
+
+
+def test_manual_retry_rejects_non_dead_or_unsubscribed_delivery(client, session_factory):
+    delivery_id = _create_delivery(session_factory)
+    active = client.post(f"/api/v1/notification-deliveries/{delivery_id}/retry")
+    assert active.status_code == 409
+
+    with session_factory() as session:
+        delivery = session.get(NotificationDelivery, delivery_id)
+        delivery.status = "dead"
+        delivery.attempt_count = 8
+        endpoint = session.get(WebhookEndpoint, delivery.endpoint_id)
+        endpoint.event_types = ["incident.resolved"]
+        session.commit()
+
+    unsubscribed = client.post(f"/api/v1/notification-deliveries/{delivery_id}/retry")
+    assert unsubscribed.status_code == 409
+
+
+def test_manual_retry_rejects_disabled_endpoint(client, session_factory):
+    delivery_id = _create_delivery(session_factory)
+    with session_factory() as session:
+        delivery = session.get(NotificationDelivery, delivery_id)
+        delivery.status = "dead"
+        delivery.attempt_count = 8
+        endpoint = session.get(WebhookEndpoint, delivery.endpoint_id)
+        endpoint.enabled = False
+        session.commit()
+
+    response = client.post(f"/api/v1/notification-deliveries/{delivery_id}/retry")
+    assert response.status_code == 409
