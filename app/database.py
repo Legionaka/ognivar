@@ -3,8 +3,9 @@ from collections.abc import Generator
 from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
-from app.config import get_settings, normalize_database_url
+from app.config import get_settings, is_neon_pooled_url, normalize_database_url
 
 
 class Base(DeclarativeBase):
@@ -18,9 +19,14 @@ def build_engine(database_url: str | None = None):
     engine_options = {"pool_pre_ping": True, "connect_args": connect_args}
 
     if parsed_url.get_backend_name() == "postgresql":
-        # Keep each process's client-side pool small and bounded. Neon still
-        # provides the server-side PgBouncer pool for pooled connection URLs.
-        engine_options.update(pool_size=5, max_overflow=0)
+        if is_neon_pooled_url(url):
+            # Neon already pools server connections through PgBouncer. Avoid
+            # adding a second client-side pool in front of its transaction pooler.
+            engine_options["poolclass"] = NullPool
+        else:
+            # Keep direct/local PostgreSQL connections bounded and validate
+            # returned connections before reuse.
+            engine_options.update(pool_size=5, max_overflow=0)
 
     return create_engine(url, **engine_options)
 
