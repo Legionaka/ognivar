@@ -110,6 +110,8 @@ Incident reads and acknowledgement are scoped by the authenticated organisation.
 - `service_checks`: append-only results for monitoring history.
 - `incidents`: organisation-scoped service incidents, lifecycle timestamps, failure counts and recovery references.
 - `incident_events`: compact opening, acknowledgement and resolution timeline.
+- `webhook_endpoints`: organisation-owned HTTPS destinations, subscribed incident event types and enabled state.
+- `notification_deliveries`: durable outbox rows with immutable payloads, idempotency keys, leases, attempts, response metadata and retry scheduling.
 
 The latest status on `services` is a fast read projection; `service_checks` remains the historical record.
 
@@ -119,9 +121,20 @@ The latest status on `services` is a fast read projection; `service_checks` rema
 2. Add browser cookie sessions with CSRF protection when a web dashboard is introduced.
 3. Enforce external network egress policy in production infrastructure.
 4. Add configurable failure thresholds and flapping protection before incident creation.
-5. Add notification outbox delivery, retries, telemetry ingestion and SLO analytics.
+5. Complete notification hardening and add postmortems, telemetry ingestion and SLO analytics.
 
 
 ## Deployment security requirements
 
 This milestone does not include a distributed rate limiter or automated abuse detection. Before internet exposure, place the API behind an ingress/API gateway that applies per-IP and per-account or organisation throttling to login, invitation acceptance and bootstrap routes. Restrict bootstrap routes to trusted administrative networks where practical. Configure TLS, secret management and database backups before deployment. The application-layer session and permission checks do not replace those controls.
+
+
+## Milestone 5.1 — signed webhook outbox
+
+Webhook endpoints belong to one organisation, accept HTTPS destinations only, and subscribe to selected incident lifecycle events. Endpoint secrets are derived from the deployment's OGNIVAR_WEBHOOK_SIGNING_KEY and endpoint ID; the derived value is returned once at endpoint creation and is not persisted. Rotating the deployment key invalidates all previously issued endpoint secrets, so receivers must be updated as part of a coordinated key rotation.
+
+Incident-opened, acknowledged and resolved transitions enqueue matching deliveries in the same database transaction as the state change. A delivery stores an immutable event payload and idempotency key. The worker claims due rows with row-level skip-locked semantics, uses a lease to recover abandoned attempts, and applies exponential retry delays up to one hour. Responses outside 2xx are retried; after eight attempts a delivery moves to dead. A delivery can be attempted more than once if a worker loses its lease after the receiver accepted the request, so receivers must deduplicate using the Idempotency-Key header.
+
+Webhook delivery reuses the public-target validation boundary: each attempt resolves DNS once, rejects any non-public address in the answer, connects to a pinned IP and retains TLS verification for the configured hostname. Redirects and proxies are disabled. Endpoint deactivation prevents subsequent queued attempts; a request already in flight may finish. Delivery history remains tenant-scoped and records status, attempts, timestamps and sanitized failure details.
+
+The deployment signing key is not included in database backups. Store it in the deployment secret manager and back it up independently. A missing or weak key prevents webhook endpoint creation and delivery signing but does not affect monitor checks or API readiness.
