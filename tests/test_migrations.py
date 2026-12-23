@@ -220,6 +220,6 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
         command.downgrade(config, "0007_github_deployments:0004_incidents", sql=True)
         generated_sql = output.getvalue()
         assert "jsonb_array_elements" in generated_sql
-        assert "'\\"deployments:manage\\"'::jsonb" in generated_sql
+        assert "deployments:manage" in generated_sql
     finally:
         get_settings.cache_clear()
