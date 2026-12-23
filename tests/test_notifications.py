@@ -1,0 +1,322 @@
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import select
+
+from app.models import Incident, NotificationDelivery, Service, WebhookEndpoint
+from app.monitor import CheckResult
+from app.notification_worker import process_one_notification
+from app.notifications import sign_webhook_body
+from app.worker import process_one_job
+
+ORG_ID = "test-default-organization"
+
+
+def _create_delivery(session_factory, *, enabled=True):
+    now = datetime.now(UTC)
+    with session_factory() as session:
+        service = Service(
+            organization_id=ORG_ID,
+            name="Notification test service",
+            url="https://example.com/health",
+            monitor_interval_seconds=60,
+            timeout_seconds=5,
+            monitor_enabled=True,
+            current_status="down",
+            next_check_at=now + timedelta(hours=1),
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(service)
+        session.flush()
+        incident = Incident(
+            organization_id=ORG_ID,
+            service_id=service.id,
+            status="open",
+            failure_count=1,
+            started_at=now,
+            last_failure_at=now,
+            created_at=now,
+            updated_at=now,
+        )
+        endpoint = WebhookEndpoint(
+            organization_id=ORG_ID,
+            name="Test receiver",
+            url="https://hooks.example.com/ognivar",
+            event_types=["incident.opened"],
+            enabled=enabled,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add_all([incident, endpoint])
+        session.flush()
+        delivery = NotificationDelivery(
+            organization_id=ORG_ID,
+            endpoint_id=endpoint.id,
+            incident_id=incident.id,
+            event_type="incident.opened",
+            idempotency_key=f"{incident.id}:incident.opened",
+            payload={"id": f"{incident.id}:incident.opened", "event": "incident.opened"},
+            status="queued",
+            attempt_count=0,
+            available_at=now - timedelta(seconds=1),
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(delivery)
+        session.commit()
+        return delivery.id
+
+
+def test_webhook_endpoint_creation_is_scoped_and_secret_is_not_listed(
+    client, monkeypatch, session_factory
+):
+    from app.config import get_settings
+
+    monkeypatch.setenv("OGNIVAR_WEBHOOK_SIGNING_KEY", "test-signing-key-with-at-least-32-bytes")
+    get_settings.cache_clear()
+    try:
+        response = client.post(
+            "/api/v1/webhook-endpoints",
+            json={
+                "name": "Operations receiver",
+                "url": "https://hooks.example.com/ognivar",
+                "event_types": ["incident.opened", "incident.resolved"],
+            },
+        )
+        assert response.status_code == 201
+        issued = response.json()
+        assert issued["signing_secret"]
+        assert len(issued["signing_secret"]) >= 40
+
+        listed = client.get("/api/v1/webhook-endpoints")
+        assert listed.status_code == 200
+        assert len(listed.json()) == 1
+        assert "signing_secret" not in listed.json()[0]
+
+        read_only = client.post(
+            "/api/v1/api-keys",
+            json={"name": "Monitoring only", "scopes": ["monitor:read"]},
+        ).json()
+        forbidden = client.post(
+            "/api/v1/webhook-endpoints",
+            headers={"X-API-Key": read_only["key"]},
+            json={"name": "Denied receiver", "url": "https://hooks.example.com/denied"},
+        )
+        assert forbidden.status_code == 403
+
+        tenant = client.post(
+            "/api/v1/organizations",
+            headers={"X-OGNIVAR-Bootstrap-Key": "test-bootstrap-secret"},
+            json={"name": "Webhook Tenant", "slug": "webhook-tenant"},
+        ).json()
+        client.headers["X-API-Key"] = tenant["api_key"]["key"]
+        assert client.get("/api/v1/webhook-endpoints").json() == []
+        assert client.get("/api/v1/notification-deliveries").json() == []
+
+        with session_factory() as session:
+            stored = session.scalar(
+                select(WebhookEndpoint).where(WebhookEndpoint.name == "Operations receiver")
+            )
+            assert stored is not None
+            assert stored.organization_id == ORG_ID
+            assert "signing_secret" not in stored.__dict__
+    finally:
+        get_settings.cache_clear()
+
+
+def test_webhook_creation_requires_signing_configuration(client, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.delenv("OGNIVAR_WEBHOOK_SIGNING_KEY", raising=False)
+    get_settings.cache_clear()
+    try:
+        response = client.post(
+            "/api/v1/webhook-endpoints",
+            json={"name": "No key receiver", "url": "https://hooks.example.com/receiver"},
+        )
+        assert response.status_code == 503
+    finally:
+        get_settings.cache_clear()
+
+
+def test_webhook_endpoint_rejects_http_and_private_destinations(client, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setenv("OGNIVAR_WEBHOOK_SIGNING_KEY", "test-signing-key-with-at-least-32-bytes")
+    get_settings.cache_clear()
+    try:
+        http_response = client.post(
+            "/api/v1/webhook-endpoints",
+            json={"name": "HTTP receiver", "url": "http://hooks.example.com/receiver"},
+        )
+        assert http_response.status_code == 422
+        private_response = client.post(
+            "/api/v1/webhook-endpoints",
+            json={"name": "Private receiver", "url": "https://127.0.0.1/receiver"},
+        )
+        assert private_response.status_code == 422
+    finally:
+        get_settings.cache_clear()
+
+
+def test_incident_transitions_enqueue_matching_webhook_deliveries(session_factory, client):
+    now = datetime.now(UTC)
+    with session_factory() as session:
+        service = Service(
+            organization_id=ORG_ID,
+            name="Lifecycle receiver test",
+            url="https://example.com/health",
+            monitor_interval_seconds=60,
+            timeout_seconds=5,
+            monitor_enabled=True,
+            current_status="unknown",
+            next_check_at=now + timedelta(hours=1),
+            created_at=now,
+            updated_at=now,
+        )
+        endpoint = WebhookEndpoint(
+            organization_id=ORG_ID,
+            name="Lifecycle events",
+            url="https://hooks.example.com/lifecycle",
+            event_types=[
+                "incident.opened",
+                "incident.acknowledged",
+                "incident.resolved",
+            ],
+            enabled=True,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add_all([service, endpoint])
+        session.commit()
+        service_id = service.id
+
+    with session_factory() as session:
+        from app.models import CheckJob
+
+        session.add(
+            CheckJob(
+                service_id=service_id,
+                status="queued",
+                run_after=datetime.now(UTC) - timedelta(seconds=1),
+            )
+        )
+        session.commit()
+
+    assert process_one_job(
+        session_factory,
+        checker=lambda _url, _timeout: CheckResult("down", 503, 5.0, "HTTP 503"),
+    )
+    with session_factory() as session:
+        incident = session.scalar(select(Incident).where(Incident.service_id == service_id))
+        incident_id = incident.id
+
+    acknowledged = client.post(f"/api/v1/incidents/{incident_id}/acknowledge")
+    assert acknowledged.status_code == 200
+
+    with session_factory() as session:
+        from app.models import CheckJob
+
+        session.add(
+            CheckJob(
+                service_id=service_id,
+                status="queued",
+                run_after=datetime.now(UTC) - timedelta(seconds=1),
+            )
+        )
+        session.commit()
+
+    assert process_one_job(
+        session_factory,
+        checker=lambda _url, _timeout: CheckResult("up", 200, 5.0, None),
+    )
+    with session_factory() as session:
+        deliveries = list(
+            session.scalars(
+                select(NotificationDelivery)
+                .where(NotificationDelivery.incident_id == incident_id)
+                .order_by(NotificationDelivery.created_at, NotificationDelivery.id)
+            )
+        )
+        assert [item.event_type for item in deliveries] == [
+            "incident.opened",
+            "incident.acknowledged",
+            "incident.resolved",
+        ]
+        assert [item.payload["incident"]["status"] for item in deliveries] == [
+            "open",
+            "acknowledged",
+            "resolved",
+        ]
+
+
+def test_notification_worker_sends_and_records_delivery(session_factory):
+    delivery_id = _create_delivery(session_factory)
+    observed = {}
+
+    def sender(url, payload, endpoint_id, current_delivery_id, idempotency_key, timeout):
+        observed.update(
+            {
+                "url": url,
+                "payload": payload,
+                "endpoint_id": endpoint_id,
+                "delivery_id": current_delivery_id,
+                "idempotency_key": idempotency_key,
+                "timeout": timeout,
+            }
+        )
+        return 204
+
+    assert process_one_notification(session_factory, sender=sender)
+    with session_factory() as session:
+        delivery = session.get(NotificationDelivery, delivery_id)
+        assert delivery.status == "delivered"
+        assert delivery.attempt_count == 1
+        assert delivery.response_status_code == 204
+        assert delivery.delivered_at is not None
+        assert observed["idempotency_key"] == delivery.idempotency_key
+        assert observed["url"] == "https://hooks.example.com/ognivar"
+
+
+def test_notification_worker_retries_then_marks_delivery_dead(session_factory):
+    delivery_id = _create_delivery(session_factory)
+
+    assert process_one_notification(session_factory, sender=lambda *_args: 503, max_attempts=2)
+    with session_factory() as session:
+        delivery = session.get(NotificationDelivery, delivery_id)
+        assert delivery.status == "queued"
+        assert delivery.attempt_count == 1
+        assert delivery.last_error == "HTTP 503"
+        delivery.available_at = datetime.now(UTC) - timedelta(seconds=1)
+        session.commit()
+
+    assert process_one_notification(session_factory, sender=lambda *_args: 503, max_attempts=2)
+    with session_factory() as session:
+        delivery = session.get(NotificationDelivery, delivery_id)
+        assert delivery.status == "dead"
+        assert delivery.attempt_count == 2
+
+
+def test_notification_worker_cancels_delivery_for_disabled_endpoint(session_factory):
+    delivery_id = _create_delivery(session_factory, enabled=False)
+    called = False
+
+    def sender(*_args):
+        nonlocal called
+        called = True
+        return 204
+
+    assert process_one_notification(session_factory, sender=sender)
+    with session_factory() as session:
+        delivery = session.get(NotificationDelivery, delivery_id)
+        assert delivery.status == "cancelled"
+        assert called is False
+
+
+def test_signature_is_bound_to_timestamp_and_exact_body():
+    secret = "receiver-secret"
+    body = b'{"event":"incident.opened"}'
+    first = sign_webhook_body(secret, "100", body)
+    assert first.startswith("sha256=")
+    assert first != sign_webhook_body(secret, "101", body)
+    assert first != sign_webhook_body(secret, "100", body + b" ")
