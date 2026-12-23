@@ -69,9 +69,10 @@ def upgrade() -> None:
     with op.batch_alter_table("services") as batch_op:
         batch_op.add_column(sa.Column("organization_id", sa.String(36), nullable=True))
 
-    op.get_bind().execute(
-        sa.text("UPDATE services SET organization_id = :organization_id"),
-        {"organization_id": DEFAULT_ORGANIZATION_ID},
+    op.execute(
+        sa.text("UPDATE services SET organization_id = :organization_id").bindparams(
+            organization_id=DEFAULT_ORGANIZATION_ID
+        )
     )
 
     with op.batch_alter_table("services") as batch_op:

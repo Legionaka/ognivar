@@ -13,9 +13,64 @@ depends_on = None
 
 
 def _update_legacy_admin_scopes(add: bool) -> None:
+    context = op.get_context()
+    if context.as_sql:
+        if context.dialect.name != "postgresql":
+            raise RuntimeError(
+                "Offline legacy API-key scope migration requires the PostgreSQL dialect."
+            )
+        if add:
+            op.execute(
+                sa.text(
+                    """
+                    UPDATE api_keys
+                    SET scopes = (
+                        api_keys.scopes::jsonb || COALESCE(
+                            (
+                                SELECT jsonb_agg(to_jsonb(missing.scope) ORDER BY missing.ordinal)
+                                FROM unnest(ARRAY[
+                                    'deployments:read', 'deployments:manage'
+                                ]::text[]) WITH ORDINALITY AS missing(scope, ordinal)
+                                WHERE NOT (
+                                    api_keys.scopes::jsonb
+                                    @> jsonb_build_array(missing.scope)
+                                )
+                            ),
+                            '[]'::jsonb
+                        )
+                    )::json
+                    WHERE api_keys.scopes::jsonb @>
+                        '["monitor:read", "monitor:write", "keys:manage"]'::jsonb
+                    """
+                )
+            )
+        else:
+            op.execute(
+                sa.text(
+                    """
+                    UPDATE api_keys
+                    SET scopes = (
+                        SELECT COALESCE(
+                            jsonb_agg(existing.scope ORDER BY existing.ordinal), '[]'::jsonb
+                        )
+                        FROM jsonb_array_elements(api_keys.scopes::jsonb)
+                            WITH ORDINALITY AS existing(scope, ordinal)
+                        WHERE existing.scope NOT IN (
+                            '"deployments:read"'::jsonb,
+                            '"deployments:manage"'::jsonb
+                        )
+                    )::json
+                    """
+                )
+            )
+        return
+
     connection = op.get_bind()
-    metadata = sa.MetaData()
-    api_keys = sa.Table("api_keys", metadata, autoload_with=connection)
+    api_keys = sa.table(
+        "api_keys",
+        sa.column("id", sa.String(36)),
+        sa.column("scopes", sa.JSON()),
+    )
     for row in connection.execute(sa.select(api_keys.c.id, api_keys.c.scopes)):
         scopes = row.scopes
         if isinstance(scopes, str):

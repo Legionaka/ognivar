@@ -1,4 +1,5 @@
 import json
+from io import StringIO
 from pathlib import Path
 
 from alembic.config import Config
@@ -172,7 +173,49 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
         assert github_deployment_events_exists == 1
         assert "uq_incidents_active_service" in incident_indexes
         assert "created_by_user_id" in api_key_columns
+
+        command.downgrade(config, "0004_incidents")
+        with engine.connect() as connection:
+            downgraded_scopes = json.loads(
+                connection.execute(
+                    text("SELECT scopes FROM api_keys WHERE id = 'legacy-full-admin-key'")
+                ).scalar_one()
+            )
+        assert set(downgraded_scopes) == {"monitor:read", "monitor:write", "keys:manage"}
     finally:
         if engine is not None:
             engine.dispose()
+        get_settings.cache_clear()
+
+
+def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
+    database_url = "postgresql+psycopg://localhost/ognivar"
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setenv("DATABASE_URL_UNPOOLED", database_url)
+
+    from app.config import get_settings
+
+    get_settings.cache_clear()
+    repository_root = Path(__file__).resolve().parents[1]
+    output = StringIO()
+    config = Config(str(repository_root / "alembic.ini"), output_buffer=output)
+    config.set_main_option("script_location", str(repository_root / "alembic"))
+
+    try:
+        command.upgrade(config, "head", sql=True)
+        generated_sql = output.getvalue()
+
+        assert "-- Running upgrade 0006_notification_operations -> 0007_github_deployments" in (
+            generated_sql
+        )
+        assert "CREATE TABLE github_deployments" in generated_sql
+        assert "UPDATE api_keys" in generated_sql
+        assert "notifications:manage" in generated_sql
+        assert "deployments:manage" in generated_sql
+
+        command.downgrade(config, "0007_github_deployments:0004_incidents", sql=True)
+        generated_sql = output.getvalue()
+        assert "jsonb_array_elements" in generated_sql
+        assert "'\"deployments:manage\"'::jsonb" in generated_sql
+    finally:
         get_settings.cache_clear()
