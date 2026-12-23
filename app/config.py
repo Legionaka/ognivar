@@ -13,6 +13,8 @@ class Settings:
     worker_poll_seconds: float = 2.0
     worker_lease_seconds: int = 90
     max_check_batch: int = 50
+    ognivar_webhook_signing_key: str = ""
+    webhook_timeout_seconds: float = 8.0
 
 
 @lru_cache
@@ -27,4 +29,6 @@ def get_settings() -> Settings:
         worker_poll_seconds=float(os.getenv("WORKER_POLL_SECONDS", "2")),
         worker_lease_seconds=int(os.getenv("WORKER_LEASE_SECONDS", "90")),
         max_check_batch=int(os.getenv("MAX_CHECK_BATCH", "50")),
+        ognivar_webhook_signing_key=os.getenv("OGNIVAR_WEBHOOK_SIGNING_KEY", ""),
+        webhook_timeout_seconds=float(os.getenv("WEBHOOK_TIMEOUT_SECONDS", "8")),
     )

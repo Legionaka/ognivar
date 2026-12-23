@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
-from app.ssrf import parse_monitor_url
+from app.ssrf import parse_monitor_url, parse_webhook_url
 
 APIKeyScope = Literal["monitor:read", "monitor:write", "keys:manage"]
 OrganizationRole = Literal["owner", "admin", "member", "viewer"]
@@ -305,3 +305,104 @@ class IncidentOut(BaseModel):
 
 class IncidentDetailOut(IncidentOut):
     events: list[IncidentEventOut]
+
+
+WebhookEventType = Literal[
+    "incident.opened",
+    "incident.acknowledged",
+    "incident.resolved",
+]
+
+
+class WebhookEndpointCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    url: str = Field(min_length=12, max_length=2048)
+    event_types: list[WebhookEventType] = Field(
+        default_factory=lambda: [
+            "incident.opened",
+            "incident.acknowledged",
+            "incident.resolved",
+        ],
+        min_length=1,
+    )
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Webhook name cannot be blank")
+        return cleaned
+
+    @field_validator("url")
+    @classmethod
+    def validate_webhook_target(cls, value: str) -> str:
+        parse_webhook_url(value)
+        return value.strip()
+
+    @field_validator("event_types")
+    @classmethod
+    def unique_event_types(cls, value: list[WebhookEventType]) -> list[WebhookEventType]:
+        if not value or len(value) != len(set(value)):
+            raise ValueError("Webhook event types must be non-empty and unique")
+        return value
+
+
+class WebhookEndpointUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    event_types: list[WebhookEventType] | None = Field(default=None, min_length=1)
+    enabled: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Webhook name cannot be blank")
+        return cleaned
+
+    @field_validator("event_types")
+    @classmethod
+    def unique_event_types(
+        cls, value: list[WebhookEventType] | None
+    ) -> list[WebhookEventType] | None:
+        if value is not None and (not value or len(value) != len(set(value))):
+            raise ValueError("Webhook event types must be non-empty and unique")
+        return value
+
+
+class WebhookEndpointOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    url: str
+    event_types: list[WebhookEventType]
+    enabled: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class WebhookEndpointIssuedOut(WebhookEndpointOut):
+    signing_secret: str
+
+
+class NotificationDeliveryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    endpoint_id: str
+    incident_id: str
+    event_type: WebhookEventType
+    idempotency_key: str
+    status: Literal["queued", "delivering", "delivered", "dead", "cancelled"]
+    attempt_count: int
+    available_at: datetime
+    locked_at: datetime | None
+    delivered_at: datetime | None
+    response_status_code: int | None
+    last_error: str | None
+    created_at: datetime
+    updated_at: datetime
