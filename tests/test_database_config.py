@@ -56,9 +56,7 @@ def test_is_neon_pooled_url_identifies_pooler_hostname():
 
 
 def test_migrations_reject_neon_pooled_connection_url():
-    pooled_url = (
-        "postgresql+psycopg://user:password@ep-test-pooler.us-east-2.aws.neon.tech/ognivar"
-    )
+    pooled_url = "postgresql+psycopg://user:password@ep-test-pooler.us-east-2.aws.neon.tech/ognivar"
     with pytest.raises(ValueError, match="direct hostname"):
         require_direct_migration_url(pooled_url)
 
