@@ -1,3 +1,4 @@
+import uuid
 from datetime import UTC, datetime
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Response, status
@@ -14,10 +15,13 @@ from app.models import (
     CheckJob,
     Incident,
     IncidentEvent,
+    NotificationDelivery,
     Organization,
     Service,
     ServiceCheck,
+    WebhookEndpoint,
 )
+from app.notifications import derive_signing_secret, enqueue_incident_event
 from app.schemas import (
     APIKeyCreate,
     APIKeyIssuedOut,
@@ -26,12 +30,17 @@ from app.schemas import (
     IncidentDetailOut,
     IncidentOut,
     JobOut,
+    NotificationDeliveryOut,
     OrganizationCreate,
     OrganizationOut,
     OrganizationProvisionedOut,
     ServiceCreate,
     ServiceOut,
     ServiceUpdate,
+    WebhookEndpointCreate,
+    WebhookEndpointIssuedOut,
+    WebhookEndpointOut,
+    WebhookEndpointUpdate,
 )
 
 FULL_SCOPES = sorted(API_KEY_SCOPES)
@@ -526,6 +535,15 @@ def create_app() -> FastAPI:
                     created_at=now,
                 )
             )
+            service = db.get(Service, incident.service_id)
+            if service is not None:
+                enqueue_incident_event(
+                    db,
+                    incident,
+                    service.name,
+                    "incident.acknowledged",
+                    now,
+                )
             record_audit_event(
                 db,
                 incident.organization_id,
@@ -538,6 +556,178 @@ def create_app() -> FastAPI:
             db.commit()
             db.refresh(incident)
         return incident
+
+    @application.post(
+        "/api/v1/webhook-endpoints",
+        response_model=WebhookEndpointIssuedOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["notifications"],
+    )
+    def create_webhook_endpoint(
+        payload: WebhookEndpointCreate,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("notifications:manage")),
+    ) -> WebhookEndpointIssuedOut:
+        endpoint_id = str(uuid.uuid4())
+        try:
+            signing_secret = derive_signing_secret(endpoint_id)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Webhook signing is not configured",
+            ) from exc
+        now = datetime.now(UTC)
+        endpoint = WebhookEndpoint(
+            id=endpoint_id,
+            organization_id=principal.organization_id,
+            name=payload.name,
+            url=payload.url,
+            event_types=list(payload.event_types),
+            enabled=True,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(endpoint)
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A webhook endpoint with that name already exists",
+            ) from exc
+        record_audit_event(
+            db,
+            principal.organization_id,
+            "notification.webhook_endpoint_created",
+            "webhook_endpoint",
+            endpoint.id,
+            principal=principal,
+            details={"name": endpoint.name, "event_types": endpoint.event_types},
+        )
+        db.commit()
+        db.refresh(endpoint)
+        return WebhookEndpointIssuedOut(
+            **WebhookEndpointOut.model_validate(endpoint).model_dump(),
+            signing_secret=signing_secret,
+        )
+
+    @application.get(
+        "/api/v1/webhook-endpoints",
+        response_model=list[WebhookEndpointOut],
+        tags=["notifications"],
+    )
+    def list_webhook_endpoints(
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("notifications:read")),
+    ) -> list[WebhookEndpoint]:
+        return list(
+            db.scalars(
+                select(WebhookEndpoint)
+                .where(WebhookEndpoint.organization_id == principal.organization_id)
+                .order_by(WebhookEndpoint.created_at.desc())
+            )
+        )
+
+    @application.patch(
+        "/api/v1/webhook-endpoints/{endpoint_id}",
+        response_model=WebhookEndpointOut,
+        tags=["notifications"],
+    )
+    def update_webhook_endpoint(
+        endpoint_id: str,
+        payload: WebhookEndpointUpdate,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("notifications:manage")),
+    ) -> WebhookEndpoint:
+        endpoint = db.scalar(
+            select(WebhookEndpoint).where(
+                WebhookEndpoint.id == endpoint_id,
+                WebhookEndpoint.organization_id == principal.organization_id,
+            )
+        )
+        if endpoint is None:
+            raise HTTPException(status_code=404, detail="Webhook endpoint not found")
+        changes = payload.model_dump(exclude_unset=True)
+        for field, value in changes.items():
+            if value is not None:
+                setattr(endpoint, field, value)
+        endpoint.updated_at = datetime.now(UTC)
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A webhook endpoint with that name already exists",
+            ) from exc
+        record_audit_event(
+            db,
+            principal.organization_id,
+            "notification.webhook_endpoint_updated",
+            "webhook_endpoint",
+            endpoint.id,
+            principal=principal,
+            details={"changed_fields": sorted(changes)},
+        )
+        db.commit()
+        db.refresh(endpoint)
+        return endpoint
+
+    @application.delete(
+        "/api/v1/webhook-endpoints/{endpoint_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        tags=["notifications"],
+    )
+    def disable_webhook_endpoint(
+        endpoint_id: str,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("notifications:manage")),
+    ) -> Response:
+        endpoint = db.scalar(
+            select(WebhookEndpoint).where(
+                WebhookEndpoint.id == endpoint_id,
+                WebhookEndpoint.organization_id == principal.organization_id,
+            )
+        )
+        if endpoint is None:
+            raise HTTPException(status_code=404, detail="Webhook endpoint not found")
+        endpoint.enabled = False
+        endpoint.updated_at = datetime.now(UTC)
+        record_audit_event(
+            db,
+            principal.organization_id,
+            "notification.webhook_endpoint_disabled",
+            "webhook_endpoint",
+            endpoint.id,
+            principal=principal,
+            details={"name": endpoint.name},
+        )
+        db.commit()
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @application.get(
+        "/api/v1/notification-deliveries",
+        response_model=list[NotificationDeliveryOut],
+        tags=["notifications"],
+    )
+    def list_notification_deliveries(
+        status_filter: str | None = Query(
+            default=None,
+            alias="status",
+            pattern="^(queued|delivering|delivered|dead|cancelled)$",
+        ),
+        limit: int = Query(default=50, ge=1, le=200),
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("notifications:read")),
+    ) -> list[NotificationDelivery]:
+        statement = select(NotificationDelivery).where(
+            NotificationDelivery.organization_id == principal.organization_id
+        )
+        if status_filter is not None:
+            statement = statement.where(NotificationDelivery.status == status_filter)
+        statement = statement.order_by(NotificationDelivery.created_at.desc()).limit(limit)
+        return list(db.scalars(statement))
 
     return application
 

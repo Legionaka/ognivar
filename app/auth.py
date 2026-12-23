@@ -13,7 +13,15 @@ from app.config import get_settings
 from app.database import get_session
 from app.models import APIKey, OrganizationMembership, User, UserSession
 
-API_KEY_SCOPES = frozenset({"monitor:read", "monitor:write", "keys:manage"})
+API_KEY_SCOPES = frozenset(
+    {
+        "monitor:read",
+        "monitor:write",
+        "keys:manage",
+        "notifications:read",
+        "notifications:manage",
+    }
+)
 ROLE_SCOPES = {
     "owner": API_KEY_SCOPES,
     "admin": API_KEY_SCOPES,

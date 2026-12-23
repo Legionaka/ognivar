@@ -94,6 +94,14 @@ def parse_monitor_url(value: str) -> MonitorTarget:
     )
 
 
+def parse_webhook_url(value: str) -> MonitorTarget:
+    """Validate an HTTPS-only webhook URL without performing network I/O."""
+    target = parse_monitor_url(value)
+    if target.scheme != "https":
+        raise ValueError("Webhook destinations must use HTTPS")
+    return target
+
+
 def _is_public_address(value: str) -> bool:
     try:
         address = ipaddress.ip_address(value.split("%", 1)[0])

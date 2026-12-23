@@ -144,6 +144,8 @@ def test_organization_creation_returns_one_time_owner_key(client, session_factor
         "monitor:read",
         "monitor:write",
         "keys:manage",
+        "notifications:read",
+        "notifications:manage",
     }
     with session_factory() as session:
         events = list(
