@@ -2,12 +2,49 @@ import os
 from dataclasses import dataclass
 from functools import lru_cache
 
+from sqlalchemy.engine import make_url
+
+
+def normalize_database_url(value: str) -> str:
+    """Normalize PostgreSQL URLs for Psycopg 3 and harden Neon TLS settings."""
+    url = make_url(value)
+    if url.drivername in {"postgres", "postgresql"}:
+        url = url.set(drivername="postgresql+psycopg")
+
+    hostname = (url.host or "").lower()
+    if hostname.endswith(".neon.tech"):
+        query = {
+            **url.query,
+            "sslmode": "verify-full",
+            "sslrootcert": "system",
+            "channel_binding": "require",
+        }
+        url = url.set(query=query)
+
+    return url.render_as_string(hide_password=False)
+
+
+def is_neon_pooled_url(value: str) -> bool:
+    """Return whether a connection URL targets Neon's PgBouncer endpoint."""
+    hostname = (make_url(value).host or "").lower()
+    return hostname.endswith(".neon.tech") and "-pooler." in hostname
+
+
+def require_direct_migration_url(value: str) -> str:
+    """Reject Neon pooler URLs for Alembic schema migrations."""
+    if is_neon_pooled_url(value):
+        raise ValueError(
+            "DATABASE_URL_UNPOOLED must use Neon's direct hostname without '-pooler'."
+        )
+    return value
+
 
 @dataclass(frozen=True)
 class Settings:
     app_name: str = "OGNIVAR Monitor API"
     app_env: str = "development"
     database_url: str = "sqlite:///./ognivar_monitor.db"
+    database_url_unpooled: str = "sqlite:///./ognivar_monitor.db"
     ognivar_bootstrap_key: str = ""
     check_timeout_seconds: float = 8.0
     worker_poll_seconds: float = 2.0
@@ -21,10 +58,14 @@ class Settings:
 @lru_cache
 def get_settings() -> Settings:
     """Load settings from the environment once per process."""
+    raw_database_url = os.getenv("DATABASE_URL") or "sqlite:///./ognivar_monitor.db"
+    raw_database_url_unpooled = os.getenv("DATABASE_URL_UNPOOLED") or raw_database_url
+
     return Settings(
         app_name=os.getenv("APP_NAME", "OGNIVAR Monitor API"),
         app_env=os.getenv("APP_ENV", "development"),
-        database_url=os.getenv("DATABASE_URL", "sqlite:///./ognivar_monitor.db"),
+        database_url=normalize_database_url(raw_database_url),
+        database_url_unpooled=normalize_database_url(raw_database_url_unpooled),
         ognivar_bootstrap_key=os.getenv("OGNIVAR_BOOTSTRAP_KEY", ""),
         check_timeout_seconds=float(os.getenv("CHECK_TIMEOUT_SECONDS", "8")),
         worker_poll_seconds=float(os.getenv("WORKER_POLL_SECONDS", "2")),
