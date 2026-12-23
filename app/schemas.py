@@ -11,6 +11,8 @@ APIKeyScope = Literal[
     "keys:manage",
     "notifications:read",
     "notifications:manage",
+    "deployments:read",
+    "deployments:manage",
 ]
 OrganizationRole = Literal["owner", "admin", "member", "viewer"]
 
@@ -428,3 +430,85 @@ class NotificationDeliverySummaryOut(BaseModel):
     total: int
     oldest_queued_at: datetime | None
     oldest_delivering_since: datetime | None
+
+
+
+class GitHubIntegrationCreate(BaseModel):
+    service_id: str = Field(min_length=1, max_length=36)
+    repository: str = Field(min_length=3, max_length=255)
+
+    @field_validator("repository")
+    @classmethod
+    def validate_repository(cls, value: str) -> str:
+        from app.github import normalize_repository
+
+        return normalize_repository(value)
+
+
+class GitHubIntegrationUpdate(BaseModel):
+    enabled: bool
+
+
+class GitHubIntegrationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    service_id: str
+    repository: str
+    enabled: bool
+    webhook_path: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class GitHubIntegrationIssuedOut(GitHubIntegrationOut):
+    webhook_secret: str
+
+
+class GitHubDeploymentEventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    github_delivery_id: str
+    event_type: Literal["deployment", "deployment_status"]
+    state: str
+    description: str | None
+    target_url: str | None
+    environment_url: str | None
+    received_at: datetime
+
+
+class GitHubDeploymentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    integration_id: str
+    service_id: str
+    github_deployment_id: str
+    repository: str
+    sha: str | None
+    ref: str | None
+    environment: str | None
+    task: str | None
+    description: str | None
+    creator: str | None
+    state: Literal[
+        "queued", "pending", "in_progress", "success", "failure", "error", "inactive"
+    ]
+    target_url: str | None
+    environment_url: str | None
+    status_description: str | None
+    github_created_at: datetime | None
+    github_updated_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class GitHubDeploymentDetailOut(GitHubDeploymentOut):
+    events: list[GitHubDeploymentEventOut]
+
+
+class GitHubWebhookAcceptedOut(BaseModel):
+    accepted: bool
+    duplicate: bool
+    ignored: bool

@@ -14,6 +14,7 @@ class Settings:
     worker_lease_seconds: int = 90
     max_check_batch: int = 50
     ognivar_webhook_signing_key: str = ""
+    ognivar_github_integration_key: str = ""
     webhook_timeout_seconds: float = 8.0
 
 
@@ -30,5 +31,6 @@ def get_settings() -> Settings:
         worker_lease_seconds=int(os.getenv("WORKER_LEASE_SECONDS", "90")),
         max_check_batch=int(os.getenv("MAX_CHECK_BATCH", "50")),
         ognivar_webhook_signing_key=os.getenv("OGNIVAR_WEBHOOK_SIGNING_KEY", ""),
+        ognivar_github_integration_key=os.getenv("OGNIVAR_GITHUB_INTEGRATION_KEY", ""),
         webhook_timeout_seconds=float(os.getenv("WEBHOOK_TIMEOUT_SECONDS", "8")),
     )

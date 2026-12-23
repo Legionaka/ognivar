@@ -20,6 +20,8 @@ API_KEY_SCOPES = frozenset(
         "keys:manage",
         "notifications:read",
         "notifications:manage",
+        "deployments:read",
+        "deployments:manage",
     }
 )
 ROLE_SCOPES = {

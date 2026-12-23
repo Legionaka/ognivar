@@ -1,19 +1,29 @@
+import json
 import uuid
 from datetime import UTC, datetime
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.auth import API_KEY_SCOPES, Principal, issue_api_key, require_bootstrap_key, require_scope
 from app.database import get_session
+from app.github import (
+    MAX_GITHUB_WEBHOOK_BYTES,
+    derive_github_webhook_secret,
+    extract_deployment_event,
+    verify_github_signature,
+)
 from app.identity import record_audit_event
 from app.identity import router as identity_router
 from app.models import (
     APIKey,
     CheckJob,
     Incident,
+    GitHubDeployment,
+    GitHubDeploymentEvent,
+    GitHubIntegration,
     IncidentEvent,
     NotificationDelivery,
     Organization,
@@ -27,6 +37,13 @@ from app.schemas import (
     APIKeyIssuedOut,
     APIKeyOut,
     CheckOut,
+    GitHubDeploymentDetailOut,
+    GitHubDeploymentOut,
+    GitHubIntegrationCreate,
+    GitHubIntegrationIssuedOut,
+    GitHubIntegrationOut,
+    GitHubIntegrationUpdate,
+    GitHubWebhookAcceptedOut,
     IncidentDetailOut,
     IncidentOut,
     JobOut,
@@ -870,6 +887,369 @@ def create_app() -> FastAPI:
         db.commit()
         db.refresh(delivery)
         return delivery
+
+
+    @application.post(
+        "/api/v1/github-integrations",
+        response_model=GitHubIntegrationIssuedOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["github"],
+    )
+    def create_github_integration(
+        payload: GitHubIntegrationCreate,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("deployments:manage")),
+    ) -> GitHubIntegrationIssuedOut:
+        service = _tenant_service(db, payload.service_id, principal.organization_id)
+        integration_id = str(uuid.uuid4())
+        try:
+            webhook_secret = derive_github_webhook_secret(integration_id)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="GitHub integration signing is not configured",
+            ) from exc
+        now = datetime.now(UTC)
+        integration = GitHubIntegration(
+            id=integration_id,
+            organization_id=principal.organization_id,
+            service_id=service.id,
+            repository=payload.repository,
+            enabled=True,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(integration)
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This GitHub repository is already connected to that service",
+            ) from exc
+        record_audit_event(
+            db,
+            principal.organization_id,
+            "github.integration_created",
+            "github_integration",
+            integration.id,
+            principal=principal,
+            details={"service_id": service.id, "repository": integration.repository},
+        )
+        db.commit()
+        db.refresh(integration)
+        return GitHubIntegrationIssuedOut(
+            **GitHubIntegrationOut.model_validate(integration).model_dump(),
+            webhook_secret=webhook_secret,
+        )
+
+    @application.get(
+        "/api/v1/github-integrations",
+        response_model=list[GitHubIntegrationOut],
+        tags=["github"],
+    )
+    def list_github_integrations(
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("deployments:read")),
+    ) -> list[GitHubIntegration]:
+        return list(
+            db.scalars(
+                select(GitHubIntegration)
+                .where(GitHubIntegration.organization_id == principal.organization_id)
+                .order_by(GitHubIntegration.created_at.desc())
+            )
+        )
+
+    @application.patch(
+        "/api/v1/github-integrations/{integration_id}",
+        response_model=GitHubIntegrationOut,
+        tags=["github"],
+    )
+    def update_github_integration(
+        integration_id: str,
+        payload: GitHubIntegrationUpdate,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("deployments:manage")),
+    ) -> GitHubIntegration:
+        integration = db.scalar(
+            select(GitHubIntegration).where(
+                GitHubIntegration.id == integration_id,
+                GitHubIntegration.organization_id == principal.organization_id,
+            )
+        )
+        if integration is None:
+            raise HTTPException(status_code=404, detail="GitHub integration not found")
+        integration.enabled = payload.enabled
+        integration.updated_at = datetime.now(UTC)
+        record_audit_event(
+            db,
+            principal.organization_id,
+            "github.integration_updated",
+            "github_integration",
+            integration.id,
+            principal=principal,
+            details={"enabled": integration.enabled},
+        )
+        db.commit()
+        db.refresh(integration)
+        return integration
+
+    @application.delete(
+        "/api/v1/github-integrations/{integration_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        tags=["github"],
+    )
+    def disable_github_integration(
+        integration_id: str,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("deployments:manage")),
+    ) -> Response:
+        integration = db.scalar(
+            select(GitHubIntegration).where(
+                GitHubIntegration.id == integration_id,
+                GitHubIntegration.organization_id == principal.organization_id,
+            )
+        )
+        if integration is None:
+            raise HTTPException(status_code=404, detail="GitHub integration not found")
+        integration.enabled = False
+        integration.updated_at = datetime.now(UTC)
+        record_audit_event(
+            db,
+            principal.organization_id,
+            "github.integration_disabled",
+            "github_integration",
+            integration.id,
+            principal=principal,
+            details={"repository": integration.repository},
+        )
+        db.commit()
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @application.post(
+        "/api/v1/github-integrations/{integration_id}/webhook",
+        response_model=GitHubWebhookAcceptedOut,
+        status_code=status.HTTP_202_ACCEPTED,
+        tags=["github"],
+    )
+    async def receive_github_webhook(
+        integration_id: str,
+        request: Request,
+        db: Session = Depends(get_session),
+    ) -> GitHubWebhookAcceptedOut:
+        body = await request.body()
+        if len(body) > MAX_GITHUB_WEBHOOK_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail="GitHub webhook payload exceeds the 1 MiB limit",
+            )
+        signature = request.headers.get("X-Hub-Signature-256", "")
+        delivery_id = request.headers.get("X-GitHub-Delivery", "").strip()
+        event_type = request.headers.get("X-GitHub-Event", "").strip()
+        if (
+            not delivery_id
+            or len(delivery_id) > 120
+            or any(ord(char) < 33 or ord(char) > 126 for char in delivery_id)
+            or not event_type
+            or len(event_type) > 32
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Required GitHub webhook headers are missing or invalid",
+            )
+        integration = db.scalar(
+            select(GitHubIntegration).where(
+                GitHubIntegration.id == integration_id,
+                GitHubIntegration.enabled.is_(True),
+            )
+        )
+        if integration is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="GitHub integration not found",
+            )
+        try:
+            webhook_secret = derive_github_webhook_secret(integration.id)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="GitHub integration signing is not configured",
+            ) from exc
+        if not verify_github_signature(webhook_secret, signature, body):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid GitHub webhook signature",
+            )
+
+        # Serialize accepted events for an integration on databases that support row locks.
+        integration = db.scalar(
+            select(GitHubIntegration)
+            .where(
+                GitHubIntegration.id == integration_id,
+                GitHubIntegration.enabled.is_(True),
+            )
+            .with_for_update()
+        )
+        if integration is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="GitHub integration not found",
+            )
+        if event_type not in {"deployment", "deployment_status"}:
+            return GitHubWebhookAcceptedOut(accepted=True, duplicate=False, ignored=True)
+
+        try:
+            payload = json.loads(body)
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="GitHub webhook payload is not valid JSON",
+            ) from exc
+        if not isinstance(payload, dict):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="GitHub webhook payload must be a JSON object",
+            )
+        try:
+            deployment_data = extract_deployment_event(event_type, payload)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+        if deployment_data["repository"] != integration.repository:
+            return GitHubWebhookAcceptedOut(accepted=True, duplicate=False, ignored=True)
+
+        existing_event = db.scalar(
+            select(GitHubDeploymentEvent.id).where(
+                GitHubDeploymentEvent.integration_id == integration.id,
+                GitHubDeploymentEvent.github_delivery_id == delivery_id,
+            )
+        )
+        if existing_event is not None:
+            return GitHubWebhookAcceptedOut(accepted=True, duplicate=True, ignored=False)
+
+        deployment = db.scalar(
+            select(GitHubDeployment)
+            .where(
+                GitHubDeployment.integration_id == integration.id,
+                GitHubDeployment.github_deployment_id
+                == deployment_data["github_deployment_id"],
+            )
+            .with_for_update()
+        )
+        now = datetime.now(UTC)
+        if deployment is None:
+            deployment = GitHubDeployment(
+                organization_id=integration.organization_id,
+                service_id=integration.service_id,
+                integration_id=integration.id,
+                github_deployment_id=deployment_data["github_deployment_id"],
+                repository=integration.repository,
+                state=deployment_data["state"],
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(deployment)
+            db.flush()
+        for field in (
+            "sha",
+            "ref",
+            "environment",
+            "task",
+            "description",
+            "creator",
+            "target_url",
+            "environment_url",
+            "status_description",
+            "github_created_at",
+            "github_updated_at",
+        ):
+            value = deployment_data[field]
+            if value is not None:
+                setattr(deployment, field, value)
+        deployment.state = deployment_data["state"]
+        deployment.updated_at = now
+        db.add(
+            GitHubDeploymentEvent(
+                organization_id=integration.organization_id,
+                integration_id=integration.id,
+                deployment_id=deployment.id,
+                github_delivery_id=delivery_id,
+                event_type=event_type,
+                state=deployment_data["state"],
+                description=deployment_data["event_description"],
+                target_url=deployment_data["target_url"],
+                environment_url=deployment_data["environment_url"],
+                received_at=now,
+            )
+        )
+        try:
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            duplicate = db.scalar(
+                select(GitHubDeploymentEvent.id).where(
+                    GitHubDeploymentEvent.integration_id == integration.id,
+                    GitHubDeploymentEvent.github_delivery_id == delivery_id,
+                )
+            )
+            if duplicate is not None:
+                return GitHubWebhookAcceptedOut(
+                    accepted=True,
+                    duplicate=True,
+                    ignored=False,
+                )
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="GitHub deployment event conflicted with another update",
+            ) from exc
+        return GitHubWebhookAcceptedOut(accepted=True, duplicate=False, ignored=False)
+
+    @application.get(
+        "/api/v1/deployments",
+        response_model=list[GitHubDeploymentOut],
+        tags=["github"],
+    )
+    def list_github_deployments(
+        service_id: str | None = None,
+        limit: int = Query(default=50, ge=1, le=200),
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("deployments:read")),
+    ) -> list[GitHubDeployment]:
+        statement = select(GitHubDeployment).where(
+            GitHubDeployment.organization_id == principal.organization_id
+        )
+        if service_id is not None:
+            statement = statement.where(GitHubDeployment.service_id == service_id)
+        statement = statement.order_by(
+            GitHubDeployment.created_at.desc(),
+            GitHubDeployment.github_updated_at.desc(),
+        ).limit(limit)
+        return list(db.scalars(statement))
+
+    @application.get(
+        "/api/v1/deployments/{deployment_id}",
+        response_model=GitHubDeploymentDetailOut,
+        tags=["github"],
+    )
+    def get_github_deployment(
+        deployment_id: str,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("deployments:read")),
+    ) -> GitHubDeployment:
+        deployment = db.scalar(
+            select(GitHubDeployment)
+            .where(
+                GitHubDeployment.id == deployment_id,
+                GitHubDeployment.organization_id == principal.organization_id,
+            )
+            .options(selectinload(GitHubDeployment.events))
+        )
+        if deployment is None:
+            raise HTTPException(status_code=404, detail="GitHub deployment not found")
+        return deployment
 
     return application
 

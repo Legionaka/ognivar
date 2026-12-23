@@ -434,3 +434,138 @@ class NotificationDelivery(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
+
+
+
+class GitHubIntegration(Base):
+    __tablename__ = "github_integrations"
+    __table_args__ = (
+        UniqueConstraint(
+            "organization_id",
+            "service_id",
+            "repository",
+            name="uq_github_integrations_org_service_repository",
+        ),
+        Index("ix_github_integrations_organization_created", "organization_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    service_id: Mapped[str] = mapped_column(
+        ForeignKey("services.id", ondelete="CASCADE"), nullable=False
+    )
+    repository: Mapped[str] = mapped_column(String(255), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    deployments: Mapped[list["GitHubDeployment"]] = relationship(
+        back_populates="integration", cascade="all, delete-orphan"
+    )
+
+    @property
+    def webhook_path(self) -> str:
+        return f"/api/v1/github-integrations/{self.id}/webhook"
+
+
+class GitHubDeployment(Base):
+    __tablename__ = "github_deployments"
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('queued', 'pending', 'in_progress', 'success', 'failure', 'error', 'inactive')",
+            name="ck_github_deployments_state",
+        ),
+        UniqueConstraint(
+            "integration_id",
+            "github_deployment_id",
+            name="uq_github_deployments_integration_deployment",
+        ),
+        Index("ix_github_deployments_organization_created", "organization_id", "created_at"),
+        Index("ix_github_deployments_service_created", "service_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    service_id: Mapped[str] = mapped_column(
+        ForeignKey("services.id", ondelete="CASCADE"), nullable=False
+    )
+    integration_id: Mapped[str] = mapped_column(
+        ForeignKey("github_integrations.id", ondelete="CASCADE"), nullable=False
+    )
+    github_deployment_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    repository: Mapped[str] = mapped_column(String(255), nullable=False)
+    sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    environment: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    task: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    description: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    creator: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    state: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    target_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    environment_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    status_description: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    github_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    github_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    integration: Mapped[GitHubIntegration] = relationship(back_populates="deployments")
+    events: Mapped[list["GitHubDeploymentEvent"]] = relationship(
+        back_populates="deployment",
+        cascade="all, delete-orphan",
+        order_by="GitHubDeploymentEvent.received_at",
+    )
+
+
+class GitHubDeploymentEvent(Base):
+    __tablename__ = "github_deployment_events"
+    __table_args__ = (
+        CheckConstraint(
+            "event_type IN ('deployment', 'deployment_status')",
+            name="ck_github_deployment_events_type",
+        ),
+        UniqueConstraint(
+            "integration_id",
+            "github_delivery_id",
+            name="uq_github_deployment_events_integration_delivery",
+        ),
+        Index(
+            "ix_github_deployment_events_deployment_received",
+            "deployment_id",
+            "received_at",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    integration_id: Mapped[str] = mapped_column(
+        ForeignKey("github_integrations.id", ondelete="CASCADE"), nullable=False
+    )
+    deployment_id: Mapped[str] = mapped_column(
+        ForeignKey("github_deployments.id", ondelete="CASCADE"), nullable=False
+    )
+    github_delivery_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    state: Mapped[str] = mapped_column(String(32), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    target_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    environment_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+    deployment: Mapped[GitHubDeployment] = relationship(back_populates="events")

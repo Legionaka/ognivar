@@ -125,6 +125,24 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
             incident_indexes = {
                 row[1] for row in connection.execute(text("PRAGMA index_list('incidents')"))
             }
+            github_integrations_exists = connection.execute(
+                text(
+                    "SELECT COUNT(*) FROM sqlite_master "
+                    "WHERE type='table' AND name='github_integrations'"
+                )
+            ).scalar_one()
+            github_deployments_exists = connection.execute(
+                text(
+                    "SELECT COUNT(*) FROM sqlite_master "
+                    "WHERE type='table' AND name='github_deployments'"
+                )
+            ).scalar_one()
+            github_deployment_events_exists = connection.execute(
+                text(
+                    "SELECT COUNT(*) FROM sqlite_master "
+                    "WHERE type='table' AND name='github_deployment_events'"
+                )
+            ).scalar_one()
             api_key_columns = {
                 row[1] for row in connection.execute(text("PRAGMA table_info(api_keys)"))
             }
@@ -139,6 +157,8 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
             "keys:manage",
             "notifications:read",
             "notifications:manage",
+            "deployments:read",
+            "deployments:manage",
         }
         assert users_exists == 1
         assert membership_exists == 1
@@ -147,6 +167,9 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
         assert webhook_endpoints_exists == 1
         assert notification_deliveries_exists == 1
         assert "manual_retry_count" in notification_delivery_columns
+        assert github_integrations_exists == 1
+        assert github_deployments_exists == 1
+        assert github_deployment_events_exists == 1
         assert "uq_incidents_active_service" in incident_indexes
         assert "created_by_user_id" in api_key_columns
     finally:
