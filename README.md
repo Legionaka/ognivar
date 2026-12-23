@@ -177,6 +177,18 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 
 The normal monitoring API accepts either `X-API-Key` or `Authorization: Bearer`. API keys retain their scope restrictions; user sessions receive permissions from their current organisation role. Supply only one credential type per request.
 
+## One-shot worker execution
+
+The worker can run as a persistent process (the default Compose behavior) or as a bounded one-shot task for a scheduler. One-shot mode schedules due health checks, processes a bounded number of check jobs and webhook deliveries, then exits:
+
+```bash
+python -m app.worker --once
+```
+
+The defaults are up to 10 check jobs, 10 notification deliveries and a 45-second soft runtime budget. Override these with `--max-check-jobs`, `--max-notification-jobs` and `--max-runtime-seconds`. Job state, leases and retries remain in PostgreSQL, so work left in the durable queues can be picked up by the next invocation. The runtime budget is checked between jobs and cannot interrupt an individual in-flight HTTP check or webhook request.
+
+One-shot mode does not configure a scheduler or guarantee a particular monitoring interval; the external scheduler's cadence determines how often due services are discovered. The default `docker compose up --build` worker continues to use persistent polling for local development.
+
 ## Run tests locally
 
 ```bash

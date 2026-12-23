@@ -1,6 +1,8 @@
+import argparse
 import logging
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import or_, select
@@ -15,6 +17,15 @@ from app.notifications import enqueue_incident_event
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("ognivar_monitor.worker")
+
+
+@dataclass(frozen=True)
+class WorkerRunSummary:
+    scheduled_checks: int
+    processed_check_jobs: int
+    processed_notifications: int
+    elapsed_seconds: float
+    time_budget_exhausted: bool
 
 
 def schedule_due_checks(session_factory: sessionmaker, batch_size: int = 50) -> int:
@@ -230,6 +241,65 @@ def process_one_job(
     return True
 
 
+def run_once(
+    session_factory: sessionmaker = SessionLocal,
+    *,
+    max_check_jobs: int = 10,
+    max_notification_jobs: int = 10,
+    max_runtime_seconds: float = 45.0,
+    checker: Callable[[str, float], CheckResult] = check_url,
+) -> WorkerRunSummary:
+    """Schedule due checks and process bounded batches without entering a polling loop."""
+    if max_check_jobs < 0 or max_notification_jobs < 0:
+        raise ValueError("Worker job limits must be zero or greater")
+    if max_runtime_seconds <= 0:
+        raise ValueError("Worker runtime budget must be greater than zero")
+
+    settings = get_settings()
+    started_at = time.monotonic()
+    deadline = started_at + max_runtime_seconds
+    scheduled_checks = schedule_due_checks(session_factory, settings.max_check_batch)
+    processed_check_jobs = 0
+    processed_notifications = 0
+
+    while time.monotonic() < deadline:
+        made_progress = False
+
+        if processed_check_jobs < max_check_jobs:
+            processed = process_one_job(
+                session_factory,
+                checker=checker,
+                lease_seconds=settings.worker_lease_seconds,
+            )
+            if processed:
+                processed_check_jobs += 1
+                made_progress = True
+
+        if time.monotonic() >= deadline:
+            break
+
+        if processed_notifications < max_notification_jobs:
+            processed = process_one_notification(
+                session_factory,
+                lease_seconds=settings.worker_lease_seconds,
+            )
+            if processed:
+                processed_notifications += 1
+                made_progress = True
+
+        if not made_progress:
+            break
+
+    elapsed_seconds = time.monotonic() - started_at
+    return WorkerRunSummary(
+        scheduled_checks=scheduled_checks,
+        processed_check_jobs=processed_check_jobs,
+        processed_notifications=processed_notifications,
+        elapsed_seconds=elapsed_seconds,
+        time_budget_exhausted=elapsed_seconds >= max_runtime_seconds,
+    )
+
+
 def run_forever() -> None:
     settings = get_settings()
     logger.info("OGNIVAR Monitor worker started")
@@ -243,5 +313,37 @@ def run_forever() -> None:
             time.sleep(settings.worker_poll_seconds)
 
 
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run the OGNIVAR Monitor background worker.")
+    parser.add_argument(
+        "--once",
+        action="store_true",
+        help="process one bounded batch and exit instead of polling continuously",
+    )
+    parser.add_argument("--max-check-jobs", type=int, default=10)
+    parser.add_argument("--max-notification-jobs", type=int, default=10)
+    parser.add_argument("--max-runtime-seconds", type=float, default=45.0)
+    args = parser.parse_args()
+
+    if not args.once:
+        run_forever()
+        return
+
+    summary = run_once(
+        max_check_jobs=args.max_check_jobs,
+        max_notification_jobs=args.max_notification_jobs,
+        max_runtime_seconds=args.max_runtime_seconds,
+    )
+    logger.info(
+        "One-shot worker finished: scheduled_checks=%s check_jobs=%s notifications=%s "
+        "elapsed=%.2fs time_budget_exhausted=%s",
+        summary.scheduled_checks,
+        summary.processed_check_jobs,
+        summary.processed_notifications,
+        summary.elapsed_seconds,
+        summary.time_budget_exhausted,
+    )
+
+
 if __name__ == "__main__":
-    run_forever()
+    main()
