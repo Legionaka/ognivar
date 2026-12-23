@@ -68,7 +68,7 @@ jobs:
               "DATABASE_URL_UNPOOLED"
           ]
           assert "-pooler." not in migration_environment["DATABASE_URL"]
-          assert "env_file" not in services["migrate"]
+          assert set(migration_environment) == {"DATABASE_URL", "DATABASE_URL_UNPOOLED"}
           assert "jobs" in services["worker"]["profiles"]
           assert services["worker"]["command"] == [
               "python",
