@@ -1,4 +1,5 @@
 import os
+import ssl
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -16,7 +17,7 @@ def normalize_database_url(value: str) -> str:
         query = {
             **url.query,
             "sslmode": "verify-full",
-            "sslrootcert": "system",
+            "sslrootcert": ssl.get_default_verify_paths().cafile or "system",
             "channel_binding": "require",
         }
         url = url.set(query=query)
