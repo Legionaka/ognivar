@@ -147,9 +147,7 @@ def test_github_webhooks_verify_signature_persist_history_and_deduplicate(
         assert len(events) == 2
         assert {event.state for event in events} == {"pending", "success"}
 
-    late_deployment_body = json.dumps(
-        _deployment_payload(), separators=(",", ":")
-    ).encode()
+    late_deployment_body = json.dumps(_deployment_payload(), separators=(",", ":")).encode()
     late_deployment_headers = _signed_headers(
         secret, late_deployment_body, "late-deployment-delivery", "deployment"
     )
@@ -160,9 +158,14 @@ def test_github_webhooks_verify_signature_persist_history_and_deduplicate(
     with session_factory() as session:
         deployment = session.scalar(select(GitHubDeployment))
         assert deployment.state == "success"
-        assert session.scalar(select(GitHubDeploymentEvent).where(
-            GitHubDeploymentEvent.github_delivery_id == "late-deployment-delivery"
-        )) is not None
+        assert (
+            session.scalar(
+                select(GitHubDeploymentEvent).where(
+                    GitHubDeploymentEvent.github_delivery_id == "late-deployment-delivery"
+                )
+            )
+            is not None
+        )
 
 
 def test_github_webhook_rejects_invalid_signature_and_ignores_other_repositories(
@@ -226,9 +229,7 @@ def test_github_integration_requires_deployment_manage_scope(client):
     assert denied.status_code == 403
 
 
-def test_github_deployment_payload_validation_and_disabled_integration(
-    client, monkeypatch
-):
+def test_github_deployment_payload_validation_and_disabled_integration(client, monkeypatch):
     _, integration = _create_integration(client, monkeypatch)
     bad_repo_body = json.dumps(
         {"repository": {"full_name": "invalid"}, "deployment": {"id": 1}}

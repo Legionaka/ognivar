@@ -432,7 +432,6 @@ class NotificationDeliverySummaryOut(BaseModel):
     oldest_delivering_since: datetime | None
 
 
-
 class GitHubIntegrationCreate(BaseModel):
     service_id: str = Field(min_length=1, max_length=36)
     repository: str = Field(min_length=3, max_length=255)
@@ -492,9 +491,7 @@ class GitHubDeploymentOut(BaseModel):
     task: str | None
     description: str | None
     creator: str | None
-    state: Literal[
-        "queued", "pending", "in_progress", "success", "failure", "error", "inactive"
-    ]
+    state: Literal["queued", "pending", "in_progress", "success", "failure", "error", "inactive"]
     target_url: str | None
     environment_url: str | None
     status_description: str | None

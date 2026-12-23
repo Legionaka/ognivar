@@ -87,9 +87,7 @@ def extract_deployment_event(event_type: str, payload: dict[str, Any]) -> dict[s
         raise ValueError("GitHub deployment commit SHA is invalid")
 
     creator = deployment.get("creator")
-    creator_name = (
-        _bounded_string(creator.get("login"), 120) if isinstance(creator, dict) else None
-    )
+    creator_name = _bounded_string(creator.get("login"), 120) if isinstance(creator, dict) else None
     state = "pending"
     target_url = None
     environment_url = None

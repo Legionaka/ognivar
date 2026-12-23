@@ -436,7 +436,6 @@ class NotificationDelivery(Base):
     )
 
 
-
 class GitHubIntegration(Base):
     __tablename__ = "github_integrations"
     __table_args__ = (

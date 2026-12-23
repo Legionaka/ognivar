@@ -888,7 +888,6 @@ def create_app() -> FastAPI:
         db.refresh(delivery)
         return delivery
 
-
     @application.post(
         "/api/v1/github-integrations",
         response_model=GitHubIntegrationIssuedOut,
@@ -1137,8 +1136,7 @@ def create_app() -> FastAPI:
             select(GitHubDeployment)
             .where(
                 GitHubDeployment.integration_id == integration.id,
-                GitHubDeployment.github_deployment_id
-                == deployment_data["github_deployment_id"],
+                GitHubDeployment.github_deployment_id == deployment_data["github_deployment_id"],
             )
             .with_for_update()
         )
@@ -1157,12 +1155,8 @@ def create_app() -> FastAPI:
             db.add(deployment)
             db.flush()
         incoming_updated_at = deployment_data["github_updated_at"]
-        deployment_is_current = (
-            deployment.github_updated_at is None
-            or (
-                incoming_updated_at is not None
-                and incoming_updated_at >= deployment.github_updated_at
-            )
+        deployment_is_current = deployment.github_updated_at is None or (
+            incoming_updated_at is not None and incoming_updated_at >= deployment.github_updated_at
         )
         for field in (
             "sha",
