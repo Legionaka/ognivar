@@ -1,7 +1,10 @@
+from types import SimpleNamespace
+
 import pytest
 from sqlalchemy.engine import make_url
 from sqlalchemy.pool import NullPool
 
+from app import config
 from app.config import (
     get_settings,
     is_neon_pooled_url,
@@ -11,7 +14,13 @@ from app.config import (
 from app.database import build_engine
 
 
-def test_normalize_neon_url_for_psycopg3_and_verified_tls():
+def test_normalize_neon_url_for_psycopg3_and_verified_tls(monkeypatch):
+    ca_bundle_path = "/etc/ssl/certs/ca-certificates.crt"
+    monkeypatch.setattr(
+        config.ssl,
+        "get_default_verify_paths",
+        lambda: SimpleNamespace(cafile=ca_bundle_path),
+    )
     normalized = normalize_database_url(
         "postgresql://ognivar:example-password@ep-test-pooler.us-east-2.aws.neon.tech/"
         "ognivar?sslmode=require&channel_binding=require"
@@ -22,7 +31,21 @@ def test_normalize_neon_url_for_psycopg3_and_verified_tls():
     assert url.username == "ognivar"
     assert url.password == "example-password"
     assert url.query["sslmode"] == "verify-full"
+    assert url.query["sslrootcert"] == ca_bundle_path
+    assert url.query["channel_binding"] == "require"
+
+
+def test_normalize_neon_url_falls_back_when_ssl_has_no_ca_bundle(monkeypatch):
+    monkeypatch.setattr(
+        config.ssl,
+        "get_default_verify_paths",
+        lambda: SimpleNamespace(cafile=None),
+    )
+
+    url = make_url(normalize_database_url("postgresql://ep-test.us-east-2.aws.neon.tech/ognivar"))
+
     assert url.query["sslrootcert"] == "system"
+    assert url.query["sslmode"] == "verify-full"
     assert url.query["channel_binding"] == "require"
 
 
@@ -63,6 +86,12 @@ def test_migrations_reject_neon_pooled_connection_url():
 
 
 def test_get_settings_uses_separate_neon_migration_url(monkeypatch):
+    ca_bundle_path = "/etc/ssl/certs/ca-certificates.crt"
+    monkeypatch.setattr(
+        config.ssl,
+        "get_default_verify_paths",
+        lambda: SimpleNamespace(cafile=ca_bundle_path),
+    )
     monkeypatch.setenv(
         "DATABASE_URL",
         "postgresql://app:password@ep-test-pooler.us-east-2.aws.neon.tech/ognivar",
@@ -81,6 +110,10 @@ def test_get_settings_uses_separate_neon_migration_url(monkeypatch):
         assert migration_url.host == "ep-test.us-east-2.aws.neon.tech"
         assert app_url.drivername == migration_url.drivername == "postgresql+psycopg"
         assert app_url.query["sslmode"] == migration_url.query["sslmode"] == "verify-full"
+        assert app_url.query["sslrootcert"] == migration_url.query["sslrootcert"] == ca_bundle_path
+        assert (
+            app_url.query["channel_binding"] == migration_url.query["channel_binding"] == "require"
+        )
     finally:
         get_settings.cache_clear()
 
@@ -112,5 +145,7 @@ def test_build_engine_disables_client_pooling_for_neon_pooler():
     )
     try:
         assert isinstance(engine.pool, NullPool)
+        assert engine.url.query["sslmode"] == "verify-full"
+        assert engine.url.query["channel_binding"] == "require"
     finally:
         engine.dispose()
