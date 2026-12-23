@@ -320,3 +320,34 @@ def test_signature_is_bound_to_timestamp_and_exact_body():
     assert first.startswith("sha256=")
     assert first != sign_webhook_body(secret, "101", body)
     assert first != sign_webhook_body(secret, "100", body + b" ")
+
+
+
+def test_expired_delivery_at_attempt_limit_is_dead_lettered(session_factory):
+    delivery_id = _create_delivery(session_factory)
+    with session_factory() as session:
+        delivery = session.get(NotificationDelivery, delivery_id)
+        delivery.status = "delivering"
+        delivery.attempt_count = 8
+        delivery.locked_at = datetime.now(UTC) - timedelta(minutes=3)
+        session.commit()
+
+    called = False
+
+    def sender(*_args):
+        nonlocal called
+        called = True
+        return 204
+
+    assert process_one_notification(
+        session_factory,
+        sender=sender,
+        lease_seconds=60,
+        max_attempts=8,
+    )
+    with session_factory() as session:
+        delivery = session.get(NotificationDelivery, delivery_id)
+        assert delivery.status == "dead"
+        assert delivery.attempt_count == 8
+        assert delivery.locked_at is None
+        assert called is False

@@ -38,6 +38,14 @@ def process_one_notification(
         if delivery is None:
             return False
 
+        if delivery.status == "delivering" and delivery.attempt_count >= max_attempts:
+            delivery.status = "dead"
+            delivery.last_error = "Delivery lease expired after maximum attempts"
+            delivery.locked_at = None
+            delivery.updated_at = now
+            session.commit()
+            return True
+
         endpoint = session.get(WebhookEndpoint, delivery.endpoint_id)
         if endpoint is None or not endpoint.enabled:
             delivery.status = "cancelled"

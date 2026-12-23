@@ -653,6 +653,14 @@ def create_app() -> FastAPI:
             if value is not None:
                 setattr(endpoint, field, value)
         endpoint.updated_at = datetime.now(UTC)
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A webhook endpoint with that name already exists",
+            ) from exc
         record_audit_event(
             db,
             principal.organization_id,
