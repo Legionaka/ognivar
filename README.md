@@ -198,9 +198,52 @@ For Neon, configure two connection strings in the private environment file or de
 
 OGNIVAR normalizes standard `postgresql://` and `postgres://` URLs to SQLAlchemy's `postgresql+psycopg://` driver because this project uses SQLAlchemy 2.0 with Psycopg 3. For Neon hosts, it enforces `sslmode=verify-full`, the system CA store, and SCRAM channel binding. When the runtime URL uses Neon's `-pooler` hostname, SQLAlchemy uses `NullPool` to avoid layering a client-side connection pool on top of Neon's PgBouncer transaction pool. Local and other direct PostgreSQL connections use a small bounded pool with `pool_pre_ping`.
 
-Alembic uses `DATABASE_URL_UNPOOLED` and rejects a Neon hostname containing `-pooler`; migrations require a direct connection. If the variable is blank or unset, it falls back to `DATABASE_URL` for local development. Docker Compose explicitly clears the unpooled variable for its migration container so local migrations always target the local Compose database, even if your private `.env` also contains Neon credentials.
+Alembic uses `DATABASE_URL_UNPOOLED` and rejects a Neon hostname containing `-pooler`; migrations require a direct connection. If the variable is blank or unset, it falls back to `DATABASE_URL` for local development. The local `docker-compose.yml` explicitly clears the unpooled variable in its migration container so local migrations always target the local Compose database, even if your private `.env` also contains Neon credentials.
 
-Keep both connection strings in `.env` or your deployment secret manager. Never commit real connection strings or send them in chat. Use a separate least-privilege migration database role when creating the Neon credentials; this change prepares the separate connection path but does not create or grant database roles.
+Keep real connection strings in a private environment file or deployment secret manager. Never commit them or send them in chat. Use a separate least-privilege migration database role when creating the Neon credentials; this deployment path does not create roles or grant database privileges.
+
+### Neon Compose deployment
+
+The separate `docker-compose.neon.yml` runs OGNIVAR against Neon without starting a local PostgreSQL container. It uses the pooled URL for API and worker traffic and the direct URL for Alembic migrations. The API and worker containers explicitly clear `DATABASE_URL_UNPOOLED`; the migration container receives only the two database URL variables it needs.
+
+Create a private Neon environment file from the template:
+
+PowerShell:
+
+```powershell
+Copy-Item .env.neon.example .env.neon
+```
+
+macOS/Linux:
+
+```bash
+cp .env.neon.example .env.neon
+```
+
+Edit `.env.neon` and replace both example connection strings with the URLs from your Neon project's Connect dialog. The `DATABASE_URL` hostname must contain `-pooler`; the `DATABASE_URL_UNPOOLED` hostname must not. Replace the bootstrap placeholder with a long random value before exposing the API. The real `.env.neon` file is ignored by Git.
+
+Validate the configuration before starting containers:
+
+```powershell
+docker compose --env-file .env.neon -f docker-compose.neon.yml config --quiet
+```
+
+Start the Neon-backed API and run migrations:
+
+```powershell
+docker compose --env-file .env.neon -f docker-compose.neon.yml up --build -d
+docker compose --env-file .env.neon -f docker-compose.neon.yml ps
+```
+
+The migration service must complete successfully before the API starts. This Compose project has a separate project name and no `db` service. Stop the local Compose stack first if it is using host port 8000; `docker compose down` preserves the local database volume unless `-v` is supplied.
+
+The Neon worker is deliberately excluded from the default `up` command. Run one bounded batch when your scheduler invokes it:
+
+```powershell
+docker compose --env-file .env.neon -f docker-compose.neon.yml --profile jobs run --rm worker
+```
+
+That service runs `python -m app.worker --once` and exits. Configure an external scheduler to invoke the command at the cadence your monitoring requirements need. This PR does not create a scheduler or deploy any cloud resources. Do not use the persistent polling worker for a Neon Free deployment: frequent polling can prevent the database compute from becoming idle.
 
 ## Run tests locally
 
