@@ -27,7 +27,7 @@ def derive_github_webhook_secret(integration_id: str) -> str:
     master_key = get_settings().ognivar_github_integration_key
     if len(master_key.encode("utf-8")) < 32:
         raise ValueError("GitHub integration signing is not configured with a strong key")
-    material = f"ognivar-github-integration-v1:{integration_id}".encode("utf-8")
+    material = f"ognivar-github-integration-v1:{integration_id}".encode()
     digest = hmac.new(master_key.encode("utf-8"), material, hashlib.sha256).digest()
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
