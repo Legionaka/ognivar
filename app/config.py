@@ -33,9 +33,7 @@ def is_neon_pooled_url(value: str) -> bool:
 def require_direct_migration_url(value: str) -> str:
     """Reject Neon pooler URLs for Alembic schema migrations."""
     if is_neon_pooled_url(value):
-        raise ValueError(
-            "DATABASE_URL_UNPOOLED must use Neon's direct hostname without '-pooler'."
-        )
+        raise ValueError("DATABASE_URL_UNPOOLED must use Neon's direct hostname without '-pooler'.")
     return value
 
 
