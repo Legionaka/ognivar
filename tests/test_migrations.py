@@ -104,13 +104,13 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
             webhook_endpoints_exists = connection.execute(
                 text(
                     "SELECT COUNT(*) FROM sqlite_master "
-                    "WHERE type='table' AND name='webhook_endpoints'"
+                    "WHERE type = 'table' AND name = 'webhook_endpoints'"
                 )
             ).scalar_one()
             notification_deliveries_exists = connection.execute(
                 text(
                     "SELECT COUNT(*) FROM sqlite_master "
-                    "WHERE type='table' AND name='notification_deliveries'"
+                    "WHERE type = 'table' AND name = 'notification_deliveries'"
                 )
             ).scalar_one()
             notification_delivery_columns = {
@@ -205,6 +205,10 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
         command.upgrade(config, "head", sql=True)
         generated_sql = output.getvalue()
 
+        assert (
+            "UPDATE services SET organization_id = "
+            "'00000000-0000-4000-8000-000000000001'"
+        ) in generated_sql
         assert "-- Running upgrade 0006_notification_operations -> 0007_github_deployments" in (
             generated_sql
         )
@@ -216,6 +220,6 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
         command.downgrade(config, "0007_github_deployments:0004_incidents", sql=True)
         generated_sql = output.getvalue()
         assert "jsonb_array_elements" in generated_sql
-        assert "'\"deployments:manage\"'::jsonb" in generated_sql
+        assert "'\\"deployments:manage\\"'::jsonb" in generated_sql
     finally:
         get_settings.cache_clear()
