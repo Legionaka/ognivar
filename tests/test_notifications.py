@@ -322,7 +322,6 @@ def test_signature_is_bound_to_timestamp_and_exact_body():
     assert first != sign_webhook_body(secret, "100", body + b" ")
 
 
-
 def test_expired_delivery_at_attempt_limit_is_dead_lettered(session_factory):
     delivery_id = _create_delivery(session_factory)
     with session_factory() as session:
