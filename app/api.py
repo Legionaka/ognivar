@@ -1155,8 +1155,13 @@ def create_app() -> FastAPI:
             db.add(deployment)
             db.flush()
         incoming_updated_at = deployment_data["github_updated_at"]
-        deployment_is_current = deployment.github_updated_at is None or (
-            incoming_updated_at is not None and incoming_updated_at >= deployment.github_updated_at
+        stored_updated_at = deployment.github_updated_at
+        if stored_updated_at is not None and stored_updated_at.tzinfo is None:
+            stored_updated_at = stored_updated_at.replace(tzinfo=UTC)
+        if incoming_updated_at is not None and incoming_updated_at.tzinfo is None:
+            incoming_updated_at = incoming_updated_at.replace(tzinfo=UTC)
+        deployment_is_current = stored_updated_at is None or (
+            incoming_updated_at is not None and incoming_updated_at >= stored_updated_at
         )
         for field in (
             "sha",
