@@ -25,10 +25,14 @@ from app.models import (
     GitHubIntegration,
     Incident,
     IncidentEvent,
+    IncidentPostmortem,
     NotificationDelivery,
     Organization,
+    OrganizationMembership,
+    PostmortemAction,
     Service,
     ServiceCheck,
+    User,
     WebhookEndpoint,
 )
 from app.notifications import derive_signing_secret, enqueue_incident_event
@@ -53,6 +57,14 @@ from app.schemas import (
     OrganizationCreate,
     OrganizationOut,
     OrganizationProvisionedOut,
+    PostmortemActionCreate,
+    PostmortemActionOut,
+    PostmortemActionUpdate,
+    PostmortemCreate,
+    PostmortemDetailOut,
+    PostmortemIncidentOut,
+    PostmortemOut,
+    PostmortemUpdate,
     ServiceCreate,
     ServiceOut,
     ServiceUpdate,
@@ -76,6 +88,76 @@ def _tenant_service(db: Session, service_id: str, organization_id: str) -> Servi
     if service is None:
         raise HTTPException(status_code=404, detail="Service not found")
     return service
+
+
+def _tenant_postmortem(
+    db: Session,
+    postmortem_id: str,
+    organization_id: str,
+    *,
+    for_update: bool = False,
+) -> IncidentPostmortem:
+    statement = select(IncidentPostmortem).where(
+        IncidentPostmortem.id == postmortem_id,
+        IncidentPostmortem.organization_id == organization_id,
+    )
+    if for_update:
+        statement = statement.with_for_update()
+    postmortem = db.scalar(statement)
+    if postmortem is None:
+        raise HTTPException(status_code=404, detail="Postmortem not found")
+    return postmortem
+
+
+def _postmortem_detail(db: Session, postmortem: IncidentPostmortem) -> PostmortemDetailOut:
+    incident = db.scalar(
+        select(Incident).where(
+            Incident.id == postmortem.incident_id,
+            Incident.organization_id == postmortem.organization_id,
+        )
+    )
+    if incident is None:
+        raise HTTPException(status_code=404, detail="Postmortem incident not found")
+    actions = list(
+        db.scalars(
+            select(PostmortemAction)
+            .where(
+                PostmortemAction.postmortem_id == postmortem.id,
+                PostmortemAction.organization_id == postmortem.organization_id,
+            )
+            .order_by(PostmortemAction.created_at, PostmortemAction.id)
+        )
+    )
+    return PostmortemDetailOut(
+        **PostmortemOut.model_validate(postmortem).model_dump(),
+        incident=PostmortemIncidentOut(
+            id=incident.id,
+            service_id=incident.service_id,
+            status=incident.status,
+            started_at=incident.started_at,
+            resolved_at=incident.resolved_at,
+        ),
+        actions=[PostmortemActionOut.model_validate(action) for action in actions],
+    )
+
+
+def _validate_postmortem_assignee(
+    db: Session,
+    user_id: str,
+    organization_id: str,
+) -> User:
+    user = db.scalar(
+        select(User)
+        .join(OrganizationMembership, OrganizationMembership.user_id == User.id)
+        .where(
+            User.id == user_id,
+            User.disabled_at.is_(None),
+            OrganizationMembership.organization_id == organization_id,
+        )
+    )
+    if user is None:
+        raise HTTPException(status_code=404, detail="Active organisation member not found")
+    return user
 
 
 def _issue_key_response(
@@ -576,6 +658,367 @@ def create_app() -> FastAPI:
             db.commit()
             db.refresh(incident)
         return incident
+
+    @application.post(
+        "/api/v1/incidents/{incident_id}/postmortem",
+        response_model=PostmortemOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["postmortems"],
+    )
+    def create_postmortem(
+        incident_id: str,
+        payload: PostmortemCreate,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("monitor:write")),
+    ) -> IncidentPostmortem:
+        incident = db.scalar(
+            select(Incident).where(
+                Incident.id == incident_id,
+                Incident.organization_id == principal.organization_id,
+            )
+        )
+        if incident is None:
+            raise HTTPException(status_code=404, detail="Incident not found")
+        if incident.status != "resolved":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A postmortem can only be created for a resolved incident",
+            )
+        existing = db.scalar(
+            select(IncidentPostmortem.id).where(IncidentPostmortem.incident_id == incident.id)
+        )
+        if existing is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A postmortem already exists for this incident",
+            )
+
+        now = datetime.now(UTC)
+        postmortem = IncidentPostmortem(
+            organization_id=principal.organization_id,
+            incident_id=incident.id,
+            **payload.model_dump(),
+            status="draft",
+            created_by_user_id=principal.user.id if principal.user is not None else None,
+            updated_by_user_id=principal.user.id if principal.user is not None else None,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(postmortem)
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A postmortem already exists for this incident",
+            ) from exc
+        record_audit_event(
+            db,
+            principal.organization_id,
+            "postmortem.created",
+            "postmortem",
+            postmortem.id,
+            principal=principal,
+            details={"incident_id": incident.id},
+        )
+        db.commit()
+        db.refresh(postmortem)
+        return postmortem
+
+    @application.get(
+        "/api/v1/incidents/{incident_id}/postmortem",
+        response_model=PostmortemDetailOut,
+        tags=["postmortems"],
+    )
+    def get_incident_postmortem(
+        incident_id: str,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("monitor:read")),
+    ) -> PostmortemDetailOut:
+        postmortem = db.scalar(
+            select(IncidentPostmortem).where(
+                IncidentPostmortem.incident_id == incident_id,
+                IncidentPostmortem.organization_id == principal.organization_id,
+            )
+        )
+        if postmortem is None:
+            raise HTTPException(status_code=404, detail="Postmortem not found")
+        return _postmortem_detail(db, postmortem)
+
+    @application.get(
+        "/api/v1/postmortems",
+        response_model=list[PostmortemOut],
+        tags=["postmortems"],
+    )
+    def list_postmortems(
+        status_filter: str | None = Query(
+            default=None,
+            alias="status",
+            pattern="^(draft|published)$",
+        ),
+        service_id: str | None = None,
+        limit: int = Query(default=50, ge=1, le=200),
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("monitor:read")),
+    ) -> list[IncidentPostmortem]:
+        statement = (
+            select(IncidentPostmortem)
+            .join(Incident, Incident.id == IncidentPostmortem.incident_id)
+            .where(
+                IncidentPostmortem.organization_id == principal.organization_id,
+                Incident.organization_id == principal.organization_id,
+            )
+        )
+        if status_filter is not None:
+            statement = statement.where(IncidentPostmortem.status == status_filter)
+        if service_id is not None:
+            _tenant_service(db, service_id, principal.organization_id)
+            statement = statement.where(Incident.service_id == service_id)
+        statement = statement.order_by(
+            IncidentPostmortem.created_at.desc(),
+            IncidentPostmortem.id,
+        ).limit(limit)
+        return list(db.scalars(statement))
+
+    @application.get(
+        "/api/v1/postmortems/{postmortem_id}",
+        response_model=PostmortemDetailOut,
+        tags=["postmortems"],
+    )
+    def get_postmortem(
+        postmortem_id: str,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("monitor:read")),
+    ) -> PostmortemDetailOut:
+        postmortem = _tenant_postmortem(db, postmortem_id, principal.organization_id)
+        return _postmortem_detail(db, postmortem)
+
+    @application.patch(
+        "/api/v1/postmortems/{postmortem_id}",
+        response_model=PostmortemOut,
+        tags=["postmortems"],
+    )
+    def update_postmortem(
+        postmortem_id: str,
+        payload: PostmortemUpdate,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("monitor:write")),
+    ) -> IncidentPostmortem:
+        postmortem = _tenant_postmortem(
+            db,
+            postmortem_id,
+            principal.organization_id,
+            for_update=True,
+        )
+        if postmortem.status != "draft":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Published postmortem narratives cannot be changed",
+            )
+        updates = payload.model_dump(exclude_unset=True)
+        if "title" in updates and updates["title"] is None:
+            raise HTTPException(status_code=422, detail="Postmortem title cannot be null")
+        if not updates:
+            return postmortem
+
+        for field, value in updates.items():
+            setattr(postmortem, field, value)
+        now = datetime.now(UTC)
+        postmortem.updated_at = now
+        postmortem.updated_by_user_id = principal.user.id if principal.user is not None else None
+        record_audit_event(
+            db,
+            principal.organization_id,
+            "postmortem.updated",
+            "postmortem",
+            postmortem.id,
+            principal=principal,
+            details={"changed_fields": sorted(updates)},
+        )
+        db.commit()
+        db.refresh(postmortem)
+        return postmortem
+
+    @application.post(
+        "/api/v1/postmortems/{postmortem_id}/publish",
+        response_model=PostmortemOut,
+        tags=["postmortems"],
+    )
+    def publish_postmortem(
+        postmortem_id: str,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("monitor:write")),
+    ) -> IncidentPostmortem:
+        postmortem = _tenant_postmortem(
+            db,
+            postmortem_id,
+            principal.organization_id,
+            for_update=True,
+        )
+        if postmortem.status == "published":
+            return postmortem
+
+        required_fields = (
+            "title",
+            "summary",
+            "impact",
+            "root_cause",
+            "detection",
+            "resolution",
+        )
+        missing = [
+            field for field in required_fields if not (getattr(postmortem, field) or "").strip()
+        ]
+        if missing:
+            raise HTTPException(
+                status_code=422,
+                detail={"message": "Postmortem is incomplete", "missing_fields": missing},
+            )
+
+        now = datetime.now(UTC)
+        postmortem.status = "published"
+        postmortem.published_at = now
+        postmortem.published_by_user_id = principal.user.id if principal.user is not None else None
+        postmortem.updated_by_user_id = postmortem.published_by_user_id
+        postmortem.updated_at = now
+        record_audit_event(
+            db,
+            principal.organization_id,
+            "postmortem.published",
+            "postmortem",
+            postmortem.id,
+            principal=principal,
+            details={"incident_id": postmortem.incident_id},
+        )
+        db.commit()
+        db.refresh(postmortem)
+        return postmortem
+
+    @application.post(
+        "/api/v1/postmortems/{postmortem_id}/actions",
+        response_model=PostmortemActionOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["postmortems"],
+    )
+    def create_postmortem_action(
+        postmortem_id: str,
+        payload: PostmortemActionCreate,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("monitor:write")),
+    ) -> PostmortemAction:
+        postmortem = _tenant_postmortem(db, postmortem_id, principal.organization_id)
+        if payload.assignee_user_id is not None:
+            _validate_postmortem_assignee(
+                db,
+                payload.assignee_user_id,
+                principal.organization_id,
+            )
+
+        now = datetime.now(UTC)
+        action = PostmortemAction(
+            organization_id=principal.organization_id,
+            postmortem_id=postmortem.id,
+            **payload.model_dump(),
+            status="open",
+            completed_at=None,
+            completed_by_user_id=None,
+            created_by_user_id=principal.user.id if principal.user is not None else None,
+            updated_by_user_id=principal.user.id if principal.user is not None else None,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(action)
+        db.flush()
+        record_audit_event(
+            db,
+            principal.organization_id,
+            "postmortem.action_created",
+            "postmortem_action",
+            action.id,
+            principal=principal,
+            details={"postmortem_id": postmortem.id},
+        )
+        db.commit()
+        db.refresh(action)
+        return action
+
+    @application.patch(
+        "/api/v1/postmortems/{postmortem_id}/actions/{action_id}",
+        response_model=PostmortemActionOut,
+        tags=["postmortems"],
+    )
+    def update_postmortem_action(
+        postmortem_id: str,
+        action_id: str,
+        payload: PostmortemActionUpdate,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("monitor:write")),
+    ) -> PostmortemAction:
+        postmortem = _tenant_postmortem(
+            db,
+            postmortem_id,
+            principal.organization_id,
+        )
+        action = db.scalar(
+            select(PostmortemAction)
+            .where(
+                PostmortemAction.id == action_id,
+                PostmortemAction.postmortem_id == postmortem.id,
+                PostmortemAction.organization_id == principal.organization_id,
+            )
+            .with_for_update()
+        )
+        if action is None:
+            raise HTTPException(status_code=404, detail="Corrective action not found")
+
+        updates = payload.model_dump(exclude_unset=True)
+        if "title" in updates and updates["title"] is None:
+            raise HTTPException(status_code=422, detail="Corrective action title cannot be null")
+        if "status" in updates and updates["status"] is None:
+            raise HTTPException(status_code=422, detail="Corrective action status cannot be null")
+        if "assignee_user_id" in updates and updates["assignee_user_id"] is not None:
+            _validate_postmortem_assignee(
+                db,
+                updates["assignee_user_id"],
+                principal.organization_id,
+            )
+        if not updates:
+            return action
+
+        previous_status = action.status
+        for field, value in updates.items():
+            setattr(action, field, value)
+        now = datetime.now(UTC)
+        if action.status == "completed" and (
+            previous_status != "completed" or action.completed_at is None
+        ):
+            action.completed_at = now
+            action.completed_by_user_id = principal.user.id if principal.user is not None else None
+        elif previous_status == "completed" and action.status != "completed":
+            action.completed_at = None
+            action.completed_by_user_id = None
+        action.updated_at = now
+        action.updated_by_user_id = principal.user.id if principal.user is not None else None
+        audit_details = {
+            "postmortem_id": postmortem.id,
+            "changed_fields": sorted(updates),
+        }
+        if "status" in updates:
+            audit_details["previous_status"] = previous_status
+            audit_details["status"] = action.status
+        record_audit_event(
+            db,
+            principal.organization_id,
+            "postmortem.action_updated",
+            "postmortem_action",
+            action.id,
+            principal=principal,
+            details=audit_details,
+        )
+        db.commit()
+        db.refresh(action)
+        return action
 
     @application.post(
         "/api/v1/webhook-endpoints",

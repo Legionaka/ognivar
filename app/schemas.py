@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
@@ -313,6 +313,165 @@ class IncidentOut(BaseModel):
 
 class IncidentDetailOut(IncidentOut):
     events: list[IncidentEventOut]
+
+
+PostmortemStatus = Literal["draft", "published"]
+PostmortemActionStatus = Literal["open", "in_progress", "completed", "cancelled"]
+POSTMORTEM_TEXT_LIMIT = 20_000
+
+
+class PostmortemCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=160)
+    summary: str | None = Field(default=None, max_length=POSTMORTEM_TEXT_LIMIT)
+    impact: str | None = Field(default=None, max_length=POSTMORTEM_TEXT_LIMIT)
+    root_cause: str | None = Field(default=None, max_length=POSTMORTEM_TEXT_LIMIT)
+    contributing_factors: str | None = Field(default=None, max_length=POSTMORTEM_TEXT_LIMIT)
+    detection: str | None = Field(default=None, max_length=POSTMORTEM_TEXT_LIMIT)
+    resolution: str | None = Field(default=None, max_length=POSTMORTEM_TEXT_LIMIT)
+    lessons_learned: str | None = Field(default=None, max_length=POSTMORTEM_TEXT_LIMIT)
+
+    @field_validator("title")
+    @classmethod
+    def clean_title(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Postmortem title cannot be blank")
+        return cleaned
+
+
+class PostmortemUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+    summary: str | None = Field(default=None, max_length=POSTMORTEM_TEXT_LIMIT)
+    impact: str | None = Field(default=None, max_length=POSTMORTEM_TEXT_LIMIT)
+    root_cause: str | None = Field(default=None, max_length=POSTMORTEM_TEXT_LIMIT)
+    contributing_factors: str | None = Field(default=None, max_length=POSTMORTEM_TEXT_LIMIT)
+    detection: str | None = Field(default=None, max_length=POSTMORTEM_TEXT_LIMIT)
+    resolution: str | None = Field(default=None, max_length=POSTMORTEM_TEXT_LIMIT)
+    lessons_learned: str | None = Field(default=None, max_length=POSTMORTEM_TEXT_LIMIT)
+
+    @field_validator("title")
+    @classmethod
+    def clean_title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Postmortem title cannot be blank")
+        return cleaned
+
+
+class PostmortemActionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=160)
+    description: str | None = Field(default=None, max_length=10_000)
+    assignee_user_id: str | None = None
+    due_at: datetime | None = None
+
+    @field_validator("title")
+    @classmethod
+    def clean_title(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Corrective action title cannot be blank")
+        return cleaned
+
+    @field_validator("due_at")
+    @classmethod
+    def normalize_due_at(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Due date must include a timezone")
+        return value.astimezone(UTC)
+
+
+class PostmortemActionUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+    description: str | None = Field(default=None, max_length=10_000)
+    assignee_user_id: str | None = None
+    due_at: datetime | None = None
+    status: PostmortemActionStatus | None = None
+
+    @field_validator("title")
+    @classmethod
+    def clean_title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Corrective action title cannot be blank")
+        return cleaned
+
+    @field_validator("due_at")
+    @classmethod
+    def normalize_due_at(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Due date must include a timezone")
+        return value.astimezone(UTC)
+
+
+class PostmortemIncidentOut(BaseModel):
+    id: str
+    service_id: str
+    status: Literal["open", "acknowledged", "resolved"]
+    started_at: datetime
+    resolved_at: datetime | None
+
+
+class PostmortemActionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    organization_id: str
+    postmortem_id: str
+    title: str
+    description: str | None
+    assignee_user_id: str | None
+    due_at: datetime | None
+    status: PostmortemActionStatus
+    completed_at: datetime | None
+    completed_by_user_id: str | None
+    created_by_user_id: str | None
+    updated_by_user_id: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class PostmortemOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    organization_id: str
+    incident_id: str
+    title: str
+    summary: str | None
+    impact: str | None
+    root_cause: str | None
+    contributing_factors: str | None
+    detection: str | None
+    resolution: str | None
+    lessons_learned: str | None
+    status: PostmortemStatus
+    created_by_user_id: str | None
+    updated_by_user_id: str | None
+    published_by_user_id: str | None
+    published_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class PostmortemDetailOut(PostmortemOut):
+    incident: PostmortemIncidentOut
+    actions: list[PostmortemActionOut]
 
 
 WebhookEventType = Literal[

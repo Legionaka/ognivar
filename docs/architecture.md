@@ -1,11 +1,11 @@
-# OGNIVAR Monitor architecture — milestone 3
+# OGNIVAR Monitor architecture — current
 
 **Product owner:** OGNIVAR Systems  
 **Product:** OGNIVAR Monitor
 
 ## Scope
 
-Milestone 3 adds user accounts, organisation memberships, role-based access control, organisation-scoped bearer sessions, invitations and security audit events. API-key authentication remains supported for integrations and existing deployments.
+This document describes the current backend architecture: organisation identity and access control, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion and incident postmortems. API-key authentication remains supported alongside organisation-scoped user sessions. Telemetry ingestion, SLO analytics, deployment-to-incident correlation, dashboard integration and public status pages remain future work.
 
 ## Runtime components
 
@@ -96,6 +96,31 @@ Incident reads and acknowledgement are scoped by the authenticated organisation.
 | GET | `/api/v1/incidents/{id}` | Read incident and lifecycle events |
 | POST | `/api/v1/incidents/{id}/acknowledge` | Acknowledge an active incident |
 
+
+
+### Incident postmortems
+
+A postmortem belongs to one organisation and one resolved incident. The database enforces one postmortem per incident through a unique constraint on `incident_id`; creation and all subsequent reads and writes are also scoped by the authenticated organisation.
+
+Postmortems start as drafts. Draft narrative fields can be updated until publication. Publishing requires a non-blank title, summary, impact, root cause, detection and resolution. Publication is one-way: published narrative fields cannot be edited or unpublished, and repeating the publish request is idempotent. Corrective actions remain manageable after publication; they can be opened, moved in progress, completed or cancelled, but are not hard-deleted.
+
+A corrective-action assignee must be an active member of the same organisation. Optional due dates must include a timezone and are normalised to UTC. Completion metadata is set by the API when an action enters the completed state and cleared if it moves out of that state. Audit entries record mutation type and changed field names rather than copying narrative content.
+
+Postmortem reads require `monitor:read`; creation, editing, publishing and action management require `monitor:write`.
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | `/api/v1/incidents/{id}/postmortem` | Create a draft for a resolved incident |
+| GET | `/api/v1/incidents/{id}/postmortem` | Read the incident's postmortem |
+| GET | `/api/v1/postmortems` | List organisation postmortems |
+| GET | `/api/v1/postmortems/{id}` | Read a postmortem with incident context and actions |
+| PATCH | `/api/v1/postmortems/{id}` | Update draft narrative |
+| POST | `/api/v1/postmortems/{id}/publish` | Publish a complete draft |
+| POST | `/api/v1/postmortems/{id}/actions` | Create a corrective action |
+| PATCH | `/api/v1/postmortems/{id}/actions/{action_id}` | Update a corrective action |
+
+Alembic revision `0008_incident_postmortems` follows `0007_github_deployments` and creates the postmortem and corrective-action tables, status checks, foreign keys, uniqueness constraint and tenant-oriented indexes.
+
 ## Data model
 
 - `organizations`: tenant identity and slug.
@@ -112,6 +137,8 @@ Incident reads and acknowledgement are scoped by the authenticated organisation.
 - `incident_events`: compact opening, acknowledgement and resolution timeline.
 - `webhook_endpoints`: organisation-owned HTTPS destinations, subscribed incident event types and enabled state.
 - `notification_deliveries`: durable outbox rows with immutable payloads, idempotency keys, leases, automatic and manual retry counts, response metadata and retry scheduling.
+- `incident_postmortems`: one organisation-scoped draft or published review for each resolved incident, including narrative fields, publication metadata and user attribution.
+- `postmortem_actions`: corrective actions linked to a postmortem, with same-organisation assignees, optional due dates, progress status and completion metadata.
 
 The latest status on `services` is a fast read projection; `service_checks` remains the historical record.
 
@@ -121,7 +148,7 @@ The latest status on `services` is a fast read projection; `service_checks` rema
 2. Add browser cookie sessions with CSRF protection when a web dashboard is introduced.
 3. Enforce external network egress policy in production infrastructure.
 4. Add configurable failure thresholds and flapping protection before incident creation.
-5. Complete notification hardening and add postmortems, telemetry ingestion and SLO analytics.
+5. Add telemetry ingestion, SLO analytics and deployment-to-incident correlation; integrate postmortem workflows into the dashboard.
 
 
 ## Deployment security requirements
