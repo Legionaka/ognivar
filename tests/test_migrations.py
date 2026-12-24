@@ -346,7 +346,9 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
             for constraint in inspector.get_unique_constraints(table_name)
         }
         telemetry_index_names = {
-            index["name"] for index in inspector.get_indexes("telemetry_points")
+            index["name"]
+            for table_name in ("telemetry_metrics", "telemetry_points")
+            for index in inspector.get_indexes(table_name)
         }
         assert telemetry_metric_foreign_keys == {
             (("organization_id",), "organizations", "CASCADE"),
@@ -364,7 +366,10 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
             "uq_telemetry_series_metric_attributes",
             "uq_telemetry_points_series_observed",
         }
-        assert telemetry_index_names == {"ix_telemetry_points_observed"}
+        assert telemetry_index_names == {
+            "ix_telemetry_metrics_service_created",
+            "ix_telemetry_points_observed",
+        }
         expected_postmortem_foreign_keys = {
             ("incident_postmortems", ("organization_id",), "organizations", "CASCADE"),
             ("incident_postmortems", ("incident_id",), "incidents", "CASCADE"),
