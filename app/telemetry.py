@@ -409,13 +409,13 @@ def list_service_telemetry_metrics(
 )
 def query_service_telemetry_points(
     service_id: str,
+    db: TelemetryDBSession,
+    principal: TelemetryReadPrincipal,
     metric_name: Annotated[str, Query(min_length=1, max_length=128)],
     start: Annotated[datetime, Query()],
     end: Annotated[datetime, Query()],
     limit: Annotated[int, Query(ge=1, le=MAX_QUERY_LIMIT)] = DEFAULT_QUERY_LIMIT,
     cursor: Annotated[str | None, Query(min_length=1, max_length=512)] = None,
-    db: TelemetryDBSession,
-    principal: TelemetryReadPrincipal,
 ) -> TelemetryPointsOut:
     _tenant_service(db, service_id, principal.organization_id)
     now = datetime.now(UTC)
