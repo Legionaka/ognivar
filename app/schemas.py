@@ -293,12 +293,18 @@ class TelemetryPointCreate(BaseModel):
             raise ValueError("Metric unit cannot be blank")
         return cleaned
 
-    @field_validator("value")
+    @field_validator("value", mode="before")
     @classmethod
-    def validate_finite_value(cls, value: float) -> float:
-        if not math.isfinite(value):
+    def validate_finite_value(cls, value: object) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("Telemetry values must be numeric")
+        try:
+            numeric_value = float(value)
+        except (OverflowError, ValueError) as exc:
+            raise ValueError("Telemetry values must be finite numbers") from exc
+        if not math.isfinite(numeric_value):
             raise ValueError("Telemetry values must be finite numbers")
-        return value
+        return numeric_value
 
     @field_validator("observed_at")
     @classmethod
