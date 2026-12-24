@@ -192,9 +192,7 @@ def test_continuous_worker_waits_when_idle_and_retries_cycle_errors(session_fact
     assert stop_event.waits == [3.5, 3.5]
 
 
-def test_one_shot_worker_runs_one_bounded_telemetry_cleanup_batch(
-    session_factory, monkeypatch
-):
+def test_one_shot_worker_runs_one_bounded_telemetry_cleanup_batch(session_factory, monkeypatch):
     cleanup_calls = []
 
     def cleanup(_session_factory, *, retention_days, batch_size):
