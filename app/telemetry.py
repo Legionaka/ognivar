@@ -69,7 +69,7 @@ def _attributes_hash(attributes: dict[str, str]) -> str:
 def _cursor_encode(metric_id: str, observed_at: datetime, point_id: str) -> str:
     payload = {
         "metric_id": metric_id,
-        "observed_at": observed_at.astimezone(UTC).isoformat(),
+        "observed_at": _as_utc(observed_at).isoformat(),
         "id": point_id,
     }
     encoded = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
