@@ -235,15 +235,29 @@ def test_postmortem_action_assignment_completion_and_post_publish_updates(client
         stored_due_at = stored_due_at.replace(tzinfo=UTC)
     assert stored_due_at == datetime.fromisoformat(due_at)
 
+    other_organization = client.post(
+        "/api/v1/organizations",
+        headers={"X-OGNIVAR-Bootstrap-Key": "test-bootstrap-secret"},
+        json={"name": "Different Action Tenant", "slug": "different-action-tenant"},
+    ).json()["organization"]
     other_user = User(
-        id="unaffiliated-postmortem-user",
-        email="unaffiliated@example.test",
-        display_name="Unaffiliated User",
+        id="foreign-postmortem-user",
+        email="foreign-postmortem-user@example.test",
+        display_name="Foreign Tenant User",
         password_hash="not-used-by-these-tests",
         created_at=datetime.now(UTC),
     )
     with session_factory() as session:
         session.add(other_user)
+        session.add(
+            OrganizationMembership(
+                organization_id=other_organization["id"],
+                user_id=other_user.id,
+                role="member",
+                created_at=datetime.now(UTC),
+                updated_at=datetime.now(UTC),
+            )
+        )
         session.commit()
 
     invalid_assignee = client.patch(
