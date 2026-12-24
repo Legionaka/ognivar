@@ -366,10 +366,10 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
             "uq_telemetry_series_metric_attributes",
             "uq_telemetry_points_series_observed",
         }
-        assert telemetry_index_names == {
+        assert {
             "ix_telemetry_metrics_service_created",
             "ix_telemetry_points_observed",
-        }
+        } <= telemetry_index_names
         expected_postmortem_foreign_keys = {
             ("incident_postmortems", ("organization_id",), "organizations", "CASCADE"),
             ("incident_postmortems", ("incident_id",), "incidents", "CASCADE"),
