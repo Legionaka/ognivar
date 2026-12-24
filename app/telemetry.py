@@ -66,9 +66,7 @@ def _cursor_encode(metric_id: str, observed_at: datetime, point_id: str) -> str:
         "observed_at": observed_at.astimezone(UTC).isoformat(),
         "id": point_id,
     }
-    encoded = base64.urlsafe_b64encode(
-        json.dumps(payload, separators=(",", ":")).encode("utf-8")
-    )
+    encoded = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
     return encoded.decode("ascii").rstrip("=")
 
 
@@ -151,12 +149,15 @@ def ingest_telemetry_batch(
         missing_names = [name for name in metric_names if name not in metrics_by_name]
 
         if missing_names:
-            metric_count = db.scalar(
-                select(func.count(TelemetryMetric.id)).where(
-                    TelemetryMetric.organization_id == organization_id,
-                    TelemetryMetric.service_id == service_id,
+            metric_count = (
+                db.scalar(
+                    select(func.count(TelemetryMetric.id)).where(
+                        TelemetryMetric.organization_id == organization_id,
+                        TelemetryMetric.service_id == service_id,
+                    )
                 )
-            ) or 0
+                or 0
+            )
             if metric_count + len(missing_names) > MAX_METRICS_PER_SERVICE:
                 raise HTTPException(
                     status_code=409,
@@ -218,9 +219,7 @@ def ingest_telemetry_batch(
             attributes_hash = _attributes_hash(point.attributes)
             requested_series.setdefault((metric_id, attributes_hash), point.attributes)
 
-        new_series_keys = [
-            key for key in requested_series if key not in series_by_key
-        ]
+        new_series_keys = [key for key in requested_series if key not in series_by_key]
         new_series_counts: dict[str, int] = {}
         for metric_id, _ in new_series_keys:
             new_series_counts[metric_id] = new_series_counts.get(metric_id, 0) + 1
@@ -249,9 +248,7 @@ def ingest_telemetry_batch(
         if new_series_keys:
             db.flush()
         series_by_id = {series.id: series for series in series_by_key.values()}
-        new_series_ids = {
-            series_by_key[key].id for key in new_series_keys
-        }
+        new_series_ids = {series_by_key[key].id for key in new_series_keys}
 
         series_latest: dict[str, datetime] = {}
         unique_points: dict[tuple[str, datetime], tuple[float, TelemetryPointCreate]] = {}
@@ -290,9 +287,7 @@ def ingest_telemetry_batch(
                 .with_for_update()
             )
         )
-        existing_by_key = {
-            (point.series_id, point.observed_at): point for point in existing_points
-        }
+        existing_by_key = {(point.series_id, point.observed_at): point for point in existing_points}
         accepted = 0
         for key, (value, _source) in unique_points.items():
             existing = existing_by_key.get(key)
@@ -542,17 +537,19 @@ def prune_expired_telemetry(
             .order_by(TelemetrySeries.created_at, TelemetrySeries.id)
             .limit(batch_size)
         ).all()
-        candidate_service_ids = {
-            service_id for _series_id, service_id in orphan_series_candidates
-        }
-        locked_service_ids = set(
-            session.scalars(
-                select(Service.id)
-                .where(Service.id.in_(candidate_service_ids))
-                .order_by(Service.id)
-                .with_for_update(skip_locked=True)
+        candidate_service_ids = {service_id for _series_id, service_id in orphan_series_candidates}
+        locked_service_ids = (
+            set(
+                session.scalars(
+                    select(Service.id)
+                    .where(Service.id.in_(candidate_service_ids))
+                    .order_by(Service.id)
+                    .with_for_update(skip_locked=True)
+                )
             )
-        ) if candidate_service_ids else set()
+            if candidate_service_ids
+            else set()
+        )
         deletable_series_ids = [
             series_id
             for series_id, service_id in orphan_series_candidates
@@ -579,17 +576,19 @@ def prune_expired_telemetry(
             .order_by(TelemetryMetric.created_at, TelemetryMetric.id)
             .limit(batch_size)
         ).all()
-        metric_service_ids = {
-            service_id for _metric_id, service_id in orphan_metric_candidates
-        }
-        locked_metric_service_ids = set(
-            session.scalars(
-                select(Service.id)
-                .where(Service.id.in_(metric_service_ids))
-                .order_by(Service.id)
-                .with_for_update(skip_locked=True)
+        metric_service_ids = {service_id for _metric_id, service_id in orphan_metric_candidates}
+        locked_metric_service_ids = (
+            set(
+                session.scalars(
+                    select(Service.id)
+                    .where(Service.id.in_(metric_service_ids))
+                    .order_by(Service.id)
+                    .with_for_update(skip_locked=True)
+                )
             )
-        ) if metric_service_ids else set()
+            if metric_service_ids
+            else set()
+        )
         deletable_metric_ids = [
             metric_id
             for metric_id, service_id in orphan_metric_candidates
