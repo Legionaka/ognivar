@@ -321,6 +321,8 @@ POSTMORTEM_TEXT_LIMIT = 20_000
 
 
 class PostmortemCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     title: str = Field(min_length=1, max_length=160)
     summary: str | None = Field(default=None, max_length=POSTMORTEM_TEXT_LIMIT)
     impact: str | None = Field(default=None, max_length=POSTMORTEM_TEXT_LIMIT)
@@ -340,6 +342,8 @@ class PostmortemCreate(BaseModel):
 
 
 class PostmortemUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     title: str | None = Field(default=None, min_length=1, max_length=160)
     summary: str | None = Field(default=None, max_length=POSTMORTEM_TEXT_LIMIT)
     impact: str | None = Field(default=None, max_length=POSTMORTEM_TEXT_LIMIT)
@@ -361,6 +365,8 @@ class PostmortemUpdate(BaseModel):
 
 
 class PostmortemActionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     title: str = Field(min_length=1, max_length=160)
     description: str | None = Field(default=None, max_length=10_000)
     assignee_user_id: str | None = None
@@ -385,6 +391,8 @@ class PostmortemActionCreate(BaseModel):
 
 
 class PostmortemActionUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     title: str | None = Field(default=None, min_length=1, max_length=160)
     description: str | None = Field(default=None, max_length=10_000)
     assignee_user_id: str | None = None
@@ -423,6 +431,7 @@ class PostmortemActionOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
+    organization_id: str
     postmortem_id: str
     title: str
     description: str | None

@@ -773,6 +773,7 @@ def create_app() -> FastAPI:
         if status_filter is not None:
             statement = statement.where(IncidentPostmortem.status == status_filter)
         if service_id is not None:
+            _tenant_service(db, service_id, principal.organization_id)
             statement = statement.where(Incident.service_id == service_id)
         statement = statement.order_by(
             IncidentPostmortem.created_at.desc(),
@@ -999,6 +1000,13 @@ def create_app() -> FastAPI:
             action.completed_by_user_id = None
         action.updated_at = now
         action.updated_by_user_id = principal.user.id if principal.user is not None else None
+        audit_details = {
+            "postmortem_id": postmortem.id,
+            "changed_fields": sorted(updates),
+        }
+        if "status" in updates:
+            audit_details["previous_status"] = previous_status
+            audit_details["status"] = action.status
         record_audit_event(
             db,
             principal.organization_id,
@@ -1006,11 +1014,7 @@ def create_app() -> FastAPI:
             "postmortem_action",
             action.id,
             principal=principal,
-            details={
-                "postmortem_id": postmortem.id,
-                "changed_fields": sorted(updates),
-                "status": action.status,
-            },
+            details=audit_details,
         )
         db.commit()
         db.refresh(action)

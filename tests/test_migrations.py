@@ -5,7 +5,7 @@ from io import StringIO
 from pathlib import Path
 
 from alembic.config import Config
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
 
 from alembic import command
@@ -268,6 +268,68 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
         migration_engine = create_engine(isolated_database_url)
 
         command.upgrade(config, "head")
+        inspector = inspect(migration_engine)
+        postmortem_foreign_keys = {
+            (
+                "incident_postmortems",
+                tuple(foreign_key["constrained_columns"]),
+                foreign_key["referred_table"],
+                foreign_key["options"].get("ondelete"),
+            )
+            for foreign_key in inspector.get_foreign_keys("incident_postmortems")
+        }
+        action_foreign_keys = {
+            (
+                "postmortem_actions",
+                tuple(foreign_key["constrained_columns"]),
+                foreign_key["referred_table"],
+                foreign_key["options"].get("ondelete"),
+            )
+            for foreign_key in inspector.get_foreign_keys("postmortem_actions")
+        }
+        index_names = {
+            index["name"]
+            for table_name in ("incident_postmortems", "postmortem_actions")
+            for index in inspector.get_indexes(table_name)
+        }
+        constraint_names = {
+            constraint["name"]
+            for table_name in ("incident_postmortems", "postmortem_actions")
+            for constraint in inspector.get_check_constraints(table_name)
+        }
+        unique_names = {
+            constraint["name"]
+            for constraint in inspector.get_unique_constraints("incident_postmortems")
+        }
+        expected_postmortem_foreign_keys = {
+            ("incident_postmortems", ("organization_id",), "organizations", "CASCADE"),
+            ("incident_postmortems", ("incident_id",), "incidents", "CASCADE"),
+            ("incident_postmortems", ("created_by_user_id",), "users", "SET NULL"),
+            ("incident_postmortems", ("updated_by_user_id",), "users", "SET NULL"),
+            ("incident_postmortems", ("published_by_user_id",), "users", "SET NULL"),
+        }
+        expected_action_foreign_keys = {
+            ("postmortem_actions", ("organization_id",), "organizations", "CASCADE"),
+            ("postmortem_actions", ("postmortem_id",), "incident_postmortems", "CASCADE"),
+            ("postmortem_actions", ("assignee_user_id",), "users", "SET NULL"),
+            ("postmortem_actions", ("completed_by_user_id",), "users", "SET NULL"),
+            ("postmortem_actions", ("created_by_user_id",), "users", "SET NULL"),
+            ("postmortem_actions", ("updated_by_user_id",), "users", "SET NULL"),
+        }
+        expected_indexes = {
+            "ix_incident_postmortems_organization_status_created",
+            "ix_postmortem_actions_organization_postmortem_status",
+            "ix_postmortem_actions_organization_due",
+        }
+        assert postmortem_foreign_keys == expected_postmortem_foreign_keys
+        assert action_foreign_keys == expected_action_foreign_keys
+        assert expected_indexes <= index_names
+        assert constraint_names == {
+            "ck_incident_postmortems_status",
+            "ck_postmortem_actions_status",
+        }
+        assert unique_names == {"uq_incident_postmortems_incident"}
+
         with migration_engine.connect() as connection:
             postmortem_table = connection.execute(
                 text("SELECT to_regclass('incident_postmortems')")
@@ -275,16 +337,8 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
             action_table = connection.execute(
                 text("SELECT to_regclass('postmortem_actions')")
             ).scalar_one()
-            index_names = {
-                row[0]
-                for row in connection.execute(
-                    text("SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()")
-                )
-            }
         assert postmortem_table == "incident_postmortems"
         assert action_table == "postmortem_actions"
-        assert "uq_incident_postmortems_incident" in index_names
-        assert "ix_postmortem_actions_organization_due" in index_names
 
         command.downgrade(config, "0007_github_deployments")
         with migration_engine.connect() as connection:

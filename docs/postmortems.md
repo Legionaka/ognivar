@@ -54,6 +54,7 @@ Application invariants:
 - Creation rejects incidents that are not resolved with 409.
 - A concurrent second creation is translated from the unique-constraint conflict into 409.
 - Reads and writes always scope the postmortem by `organization_id`, not just by its ID.
+- A supplied `service_id` filter is validated within the caller's organisation; a foreign or missing service returns 404.
 
 ### 2.2 `postmortem_actions`
 
@@ -98,6 +99,8 @@ Reuse the existing organisation-scoped `audit_events` table. Record:
 - `postmortem.action_updated`
 
 Audit details contain identifiers, status transitions, and changed field names. Do not copy full narrative text, passwords, tokens, or other secrets into audit details. Use the existing `record_audit_event` helper so user and API-key actors are attributed consistently.
+
+Corrective-action status updates record both the previous and resulting status. All postmortem and action write schemas reject unknown fields, including attempts to supply server-managed lifecycle, tenant, or completion metadata.
 
 ## 3. API contract
 
@@ -185,6 +188,7 @@ Do not include secret-bearing or unrelated user fields. If the API later adds di
 | Postmortem already exists for incident | 409 |
 | Attempt to edit a published narrative | 409 |
 | Invalid lifecycle or status value / invalid field length | 422 |
+| Service filter is missing or belongs to another organisation | 404 |
 | Assignee is not an active member of caller's organisation | 404 |
 | Missing permission | 403 |
 | Missing or invalid authentication | Existing authentication response |

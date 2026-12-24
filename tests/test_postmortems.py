@@ -174,7 +174,7 @@ def test_postmortem_requires_resolved_incident_and_is_unique(client, session_fac
 
 
 def test_postmortems_are_tenant_scoped_for_reads_and_writes(client, session_factory):
-    incident_id, _ = _create_incident(client, session_factory)
+    incident_id, service_id = _create_incident(client, session_factory)
     created = client.post(
         f"/api/v1/incidents/{incident_id}/postmortem",
         json={"title": "Tenant-owned postmortem"},
@@ -189,6 +189,7 @@ def test_postmortems_are_tenant_scoped_for_reads_and_writes(client, session_fact
     client.headers["X-API-Key"] = tenant["api_key"]["key"]
 
     assert client.get("/api/v1/postmortems").json() == []
+    assert client.get(f"/api/v1/postmortems?service_id={service_id}").status_code == 404
     assert client.get(f"/api/v1/postmortems/{postmortem_id}").status_code == 404
     assert client.get(f"/api/v1/incidents/{incident_id}/postmortem").status_code == 404
     assert (
@@ -228,6 +229,7 @@ def test_postmortem_action_assignment_completion_and_post_publish_updates(client
     )
     assert action_response.status_code == 201
     action = action_response.json()
+    assert action["organization_id"] == DEFAULT_ORGANIZATION_ID
     assert action["assignee_user_id"] == member_id
     assert action["status"] == "open"
     stored_due_at = datetime.fromisoformat(action["due_at"])
@@ -309,10 +311,27 @@ def test_postmortem_action_assignment_completion_and_post_publish_updates(client
         )
         assert len(events) == 4
         assert all("description" not in event.details for event in events)
+        transition_events = [event for event in events if "status" in event.details]
+        assert [
+            (event.details["previous_status"], event.details["status"])
+            for event in transition_events
+        ] == [
+            ("open", "completed"),
+            ("completed", "in_progress"),
+            ("in_progress", "completed"),
+        ]
 
 
 def test_postmortem_read_permission_does_not_allow_mutation(client, session_factory):
     incident_id, _ = _create_incident(client, session_factory)
+    postmortem = client.post(
+        f"/api/v1/incidents/{incident_id}/postmortem",
+        json={"title": "Read-only action test"},
+    ).json()
+    action = client.post(
+        f"/api/v1/postmortems/{postmortem['id']}/actions",
+        json={"title": "A protected action"},
+    ).json()
     key = client.post(
         "/api/v1/api-keys",
         json={"name": "Postmortem reader", "scopes": ["monitor:read"]},
@@ -325,6 +344,11 @@ def test_postmortem_read_permission_does_not_allow_mutation(client, session_fact
         json={"title": "Should be denied"},
     )
     assert denied.status_code == 403
+    denied_action_update = client.patch(
+        f"/api/v1/postmortems/{postmortem['id']}/actions/{action['id']}",
+        json={"status": "completed"},
+    )
+    assert denied_action_update.status_code == 403
 
 
 def test_postmortem_list_filters_by_status_and_service(client, session_factory):
@@ -343,3 +367,50 @@ def test_postmortem_list_filters_by_status_and_service(client, session_factory):
     assert [
         item["id"] for item in client.get(f"/api/v1/postmortems?service_id={service_id}").json()
     ] == [postmortem_id]
+
+
+def test_postmortem_requests_reject_unknown_fields(client, session_factory):
+    incident_id, _ = _create_incident(client, session_factory)
+    rejected_create = client.post(
+        f"/api/v1/incidents/{incident_id}/postmortem",
+        json={"title": "Unknown field", "status": "published"},
+    )
+    assert rejected_create.status_code == 422
+
+    created = client.post(
+        f"/api/v1/incidents/{incident_id}/postmortem",
+        json={"title": "Strict request"},
+    )
+    postmortem_id = created.json()["id"]
+    rejected_update = client.patch(
+        f"/api/v1/postmortems/{postmortem_id}",
+        json={"summary": "Draft text", "organization_id": "another-tenant"},
+    )
+    assert rejected_update.status_code == 422
+
+    rejected_action_create = client.post(
+        f"/api/v1/postmortems/{postmortem_id}/actions",
+        json={"title": "Strict action", "completed_at": datetime.now(UTC).isoformat()},
+    )
+    assert rejected_action_create.status_code == 422
+
+    action = client.post(
+        f"/api/v1/postmortems/{postmortem_id}/actions",
+        json={"title": "Accepted action"},
+    ).json()
+    rejected_action_update = client.patch(
+        f"/api/v1/postmortems/{postmortem_id}/actions/{action['id']}",
+        json={"completed_by_user_id": "forged-user"},
+    )
+    assert rejected_action_update.status_code == 422
+
+    with session_factory() as session:
+        events = list(
+            session.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.action.in_({"postmortem.created", "postmortem.action_created"})
+                )
+            )
+        )
+    assert [event.action for event in events].count("postmortem.created") == 1
+    assert [event.action for event in events].count("postmortem.action_created") == 1
