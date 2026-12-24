@@ -299,12 +299,14 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
 
         command.upgrade(config, "head")
         with migration_engine.connect() as connection:
-            assert connection.execute(
+            postmortem_table = connection.execute(
                 text("SELECT to_regclass('incident_postmortems')")
-            ).scalar_one() == "incident_postmortems"
-            assert connection.execute(
+            ).scalar_one()
+            action_table = connection.execute(
                 text("SELECT to_regclass('postmortem_actions')")
-            ).scalar_one() == "postmortem_actions"
+            ).scalar_one()
+            assert postmortem_table == "incident_postmortems"
+            assert action_table == "postmortem_actions"
     finally:
         get_settings.cache_clear()
         if migration_engine is not None:
