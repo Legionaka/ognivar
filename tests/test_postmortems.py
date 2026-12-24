@@ -83,9 +83,7 @@ def _complete_postmortem(client, postmortem_id):
     return response.json()
 
 
-def test_postmortem_draft_publish_and_narrative_immutability(
-    client, session_factory
-):
+def test_postmortem_draft_publish_and_narrative_immutability(client, session_factory):
     incident_id, _ = _create_incident(client, session_factory)
     created = client.post(
         f"/api/v1/incidents/{incident_id}/postmortem",
@@ -152,9 +150,7 @@ def test_postmortem_draft_publish_and_narrative_immutability(
 
 
 def test_postmortem_requires_resolved_incident_and_is_unique(client, session_factory):
-    open_incident_id, _ = _create_incident(
-        client, session_factory, incident_status="open"
-    )
+    open_incident_id, _ = _create_incident(client, session_factory, incident_status="open")
     rejected = client.post(
         f"/api/v1/incidents/{open_incident_id}/postmortem",
         json={"title": "Premature postmortem"},
@@ -171,9 +167,7 @@ def test_postmortem_requires_resolved_incident_and_is_unique(client, session_fac
     with session_factory() as session:
         records = list(
             session.scalars(
-                select(IncidentPostmortem).where(
-                    IncidentPostmortem.incident_id == incident_id
-                )
+                select(IncidentPostmortem).where(IncidentPostmortem.incident_id == incident_id)
             )
         )
         assert len(records) == 1
@@ -196,22 +190,24 @@ def test_postmortems_are_tenant_scoped_for_reads_and_writes(client, session_fact
 
     assert client.get("/api/v1/postmortems").json() == []
     assert client.get(f"/api/v1/postmortems/{postmortem_id}").status_code == 404
-    assert client.get(
-        f"/api/v1/incidents/{incident_id}/postmortem"
-    ).status_code == 404
-    assert client.patch(
-        f"/api/v1/postmortems/{postmortem_id}",
-        json={"title": "Cross-tenant edit"},
-    ).status_code == 404
-    assert client.post(
-        f"/api/v1/postmortems/{postmortem_id}/actions",
-        json={"title": "Cross-tenant action"},
-    ).status_code == 404
+    assert client.get(f"/api/v1/incidents/{incident_id}/postmortem").status_code == 404
+    assert (
+        client.patch(
+            f"/api/v1/postmortems/{postmortem_id}",
+            json={"title": "Cross-tenant edit"},
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            f"/api/v1/postmortems/{postmortem_id}/actions",
+            json={"title": "Cross-tenant action"},
+        ).status_code
+        == 404
+    )
 
 
-def test_postmortem_action_assignment_completion_and_post_publish_updates(
-    client, session_factory
-):
+def test_postmortem_action_assignment_completion_and_post_publish_updates(client, session_factory):
     incident_id, _ = _create_incident(client, session_factory)
     created = client.post(
         f"/api/v1/incidents/{incident_id}/postmortem",
@@ -331,6 +327,5 @@ def test_postmortem_list_filters_by_status_and_service(client, session_factory):
     assert len(client.get("/api/v1/postmortems?status=draft").json()) == 1
     assert client.get("/api/v1/postmortems?status=published").json() == []
     assert [
-        item["id"]
-        for item in client.get(f"/api/v1/postmortems?service_id={service_id}").json()
+        item["id"] for item in client.get(f"/api/v1/postmortems?service_id={service_id}").json()
     ] == [postmortem_id]
