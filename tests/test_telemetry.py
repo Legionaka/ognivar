@@ -333,8 +333,8 @@ def test_telemetry_retention_prunes_only_expired_telemetry(session_factory, clie
             service_id=service_id,
             name="old.metric",
             metric_type="gauge",
-            created_at=expired_at,
-            updated_at=expired_at,
+            created_at=now,
+            updated_at=now,
         )
         new_metric = TelemetryMetric(
             organization_id=DEFAULT_ORGANIZATION_ID,
@@ -350,7 +350,7 @@ def test_telemetry_retention_prunes_only_expired_telemetry(session_factory, clie
             metric_id=old_metric.id,
             attributes={},
             attributes_hash="a" * 64,
-            created_at=expired_at,
+            created_at=now,
             last_seen_at=expired_at,
         )
         new_series = TelemetrySeries(
