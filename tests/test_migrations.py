@@ -1,9 +1,12 @@
 import json
+import os
+import uuid
 from io import StringIO
 from pathlib import Path
 
 from alembic.config import Config
 from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
 
 from alembic import command
 
@@ -214,15 +217,100 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
         )
         assert upgrade_marker in generated_sql
         assert "CREATE TABLE github_deployments" in generated_sql
+        assert "0007_github_deployments -> 0008_incident_postmortems" in generated_sql
+        assert "CREATE TABLE incident_postmortems" in generated_sql
+        assert "CREATE TABLE postmortem_actions" in generated_sql
+        assert "uq_incident_postmortems_incident" in generated_sql
+        assert "ck_postmortem_actions_status" in generated_sql
         assert "UPDATE api_keys" in generated_sql
         assert "notifications:manage" in generated_sql
         assert "deployments:manage" in generated_sql
 
         output.seek(0)
         output.truncate(0)
-        command.downgrade(config, "0007_github_deployments:0004_incidents", sql=True)
+        command.downgrade(config, "0008_incident_postmortems:0004_incidents", sql=True)
         generated_sql = output.getvalue()
         assert "jsonb_array_elements" in generated_sql
         assert "'\"deployments:manage\"'::jsonb" in generated_sql
     finally:
         get_settings.cache_clear()
+
+
+
+def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatch):
+    database_url = os.getenv("OGNIVAR_TEST_POSTGRES_URL")
+    if not database_url:
+        import pytest
+
+        pytest.skip("OGNIVAR_TEST_POSTGRES_URL is not configured.")
+
+    from app.config import get_settings
+
+    schema_name = f"ognivar_migration_test_{uuid.uuid4().hex}"
+    admin_engine = create_engine(database_url)
+    migration_engine = None
+    get_settings.cache_clear()
+
+    try:
+        with admin_engine.begin() as connection:
+            connection.execute(text(f'CREATE SCHEMA "{schema_name}"'))
+
+        isolated_url = make_url(database_url).update_query_dict(
+            {"options": f"-csearch_path={schema_name}"}
+        )
+        isolated_database_url = isolated_url.render_as_string(hide_password=False)
+        monkeypatch.setenv("DATABASE_URL", isolated_database_url)
+        monkeypatch.setenv("DATABASE_URL_UNPOOLED", isolated_database_url)
+        get_settings.cache_clear()
+
+        repository_root = Path(__file__).resolve().parents[1]
+        config = Config(str(repository_root / "alembic.ini"))
+        config.set_main_option("script_location", str(repository_root / "alembic"))
+        migration_engine = create_engine(isolated_database_url)
+
+        command.upgrade(config, "head")
+        with migration_engine.connect() as connection:
+            postmortem_table = connection.execute(
+                text("SELECT to_regclass('incident_postmortems')")
+            ).scalar_one()
+            action_table = connection.execute(
+                text("SELECT to_regclass('postmortem_actions')")
+            ).scalar_one()
+            index_names = {
+                row[0]
+                for row in connection.execute(
+                    text(
+                        "SELECT indexname FROM pg_indexes "
+                        "WHERE schemaname = current_schema()"
+                    )
+                )
+            }
+        assert postmortem_table == "incident_postmortems"
+        assert action_table == "postmortem_actions"
+        assert "uq_incident_postmortems_incident" in index_names
+        assert "ix_postmortem_actions_organization_due" in index_names
+
+        command.downgrade(config, "0007_github_deployments")
+        with migration_engine.connect() as connection:
+            assert connection.execute(
+                text("SELECT to_regclass('incident_postmortems')")
+            ).scalar_one() is None
+            assert connection.execute(
+                text("SELECT to_regclass('postmortem_actions')")
+            ).scalar_one() is None
+
+        command.upgrade(config, "head")
+        with migration_engine.connect() as connection:
+            assert connection.execute(
+                text("SELECT to_regclass('incident_postmortems')")
+            ).scalar_one() == "incident_postmortems"
+            assert connection.execute(
+                text("SELECT to_regclass('postmortem_actions')")
+            ).scalar_one() == "postmortem_actions"
+    finally:
+        get_settings.cache_clear()
+        if migration_engine is not None:
+            migration_engine.dispose()
+        with admin_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
+        admin_engine.dispose()
