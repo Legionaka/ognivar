@@ -3,7 +3,7 @@ import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import and_, delete, func, or_, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
@@ -14,8 +14,8 @@ from app.database import get_session
 from app.models import Service, TelemetryMetric, TelemetryPoint, TelemetrySeries
 from app.schemas import (
     TelemetryBatchCreate,
-    TelemetryPointCreate,
     TelemetryIngestOut,
+    TelemetryPointCreate,
     TelemetryMetricOut,
     TelemetryPointOut,
     TelemetryPointsOut,
@@ -493,36 +493,82 @@ def prune_expired_telemetry(
             )
             deleted = result.rowcount or 0
 
-        orphan_series = list(
+        # Ingestion locks the owning Service row. Lock those same rows before
+        # reclaiming empty series/metrics, then re-check emptiness in each DELETE.
+        orphan_series_candidates = session.execute(
+            select(TelemetrySeries.id, TelemetryMetric.service_id)
+            .join(TelemetryMetric, TelemetryMetric.id == TelemetrySeries.metric_id)
+            .where(
+                TelemetrySeries.created_at < cutoff,
+                TelemetrySeries.last_seen_at < cutoff,
+                ~select(TelemetryPoint.id)
+                .where(TelemetryPoint.series_id == TelemetrySeries.id)
+                .exists(),
+            )
+            .order_by(TelemetrySeries.created_at, TelemetrySeries.id)
+            .limit(batch_size)
+        ).all()
+        candidate_service_ids = {
+            service_id for _series_id, service_id in orphan_series_candidates
+        }
+        locked_service_ids = set(
             session.scalars(
-                select(TelemetrySeries.id)
-                .where(
+                select(Service.id)
+                .where(Service.id.in_(candidate_service_ids))
+                .order_by(Service.id)
+                .with_for_update(skip_locked=True)
+            )
+        ) if candidate_service_ids else set()
+        deletable_series_ids = [
+            series_id
+            for series_id, service_id in orphan_series_candidates
+            if service_id in locked_service_ids
+        ]
+        if deletable_series_ids:
+            session.execute(
+                delete(TelemetrySeries).where(
+                    TelemetrySeries.id.in_(deletable_series_ids),
                     ~select(TelemetryPoint.id)
                     .where(TelemetryPoint.series_id == TelemetrySeries.id)
-                    .exists()
+                    .exists(),
                 )
-                .limit(batch_size)
-            )
-        )
-        if orphan_series:
-            session.execute(
-                delete(TelemetrySeries).where(TelemetrySeries.id.in_(orphan_series))
             )
 
-        orphan_metrics = list(
+        orphan_metric_candidates = session.execute(
+            select(TelemetryMetric.id, TelemetryMetric.service_id)
+            .where(
+                TelemetryMetric.created_at < cutoff,
+                ~select(TelemetrySeries.id)
+                .where(TelemetrySeries.metric_id == TelemetryMetric.id)
+                .exists(),
+            )
+            .order_by(TelemetryMetric.created_at, TelemetryMetric.id)
+            .limit(batch_size)
+        ).all()
+        metric_service_ids = {
+            service_id for _metric_id, service_id in orphan_metric_candidates
+        }
+        locked_metric_service_ids = set(
             session.scalars(
-                select(TelemetryMetric.id)
-                .where(
+                select(Service.id)
+                .where(Service.id.in_(metric_service_ids))
+                .order_by(Service.id)
+                .with_for_update(skip_locked=True)
+            )
+        ) if metric_service_ids else set()
+        deletable_metric_ids = [
+            metric_id
+            for metric_id, service_id in orphan_metric_candidates
+            if service_id in locked_metric_service_ids
+        ]
+        if deletable_metric_ids:
+            session.execute(
+                delete(TelemetryMetric).where(
+                    TelemetryMetric.id.in_(deletable_metric_ids),
                     ~select(TelemetrySeries.id)
                     .where(TelemetrySeries.metric_id == TelemetryMetric.id)
-                    .exists()
+                    .exists(),
                 )
-                .limit(batch_size)
-            )
-        )
-        if orphan_metrics:
-            session.execute(
-                delete(TelemetryMetric).where(TelemetryMetric.id.in_(orphan_metrics))
             )
 
         session.commit()
