@@ -13,6 +13,8 @@ APIKeyScope = Literal[
     "notifications:manage",
     "deployments:read",
     "deployments:manage",
+    "telemetry:read",
+    "telemetry:write",
 ]
 OrganizationRole = Literal["owner", "admin", "member", "viewer"]
 
