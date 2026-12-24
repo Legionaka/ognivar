@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from app.models import CheckJob, Service, ServiceCheck
 from app.monitor import CheckResult
-from app.worker import process_one_job, run_forever, schedule_due_checks
+from app.worker import process_one_job, run_forever, run_once, schedule_due_checks
 
 TEST_ORGANIZATION_ID = "test-default-organization"
 
@@ -190,3 +190,40 @@ def test_continuous_worker_waits_when_idle_and_retries_cycle_errors(session_fact
 
     assert schedule_calls == 2
     assert stop_event.waits == [3.5, 3.5]
+
+
+def test_one_shot_worker_runs_one_bounded_telemetry_cleanup_batch(
+    session_factory, monkeypatch
+):
+    cleanup_calls = []
+
+    def cleanup(_session_factory, *, retention_days, batch_size):
+        cleanup_calls.append((retention_days, batch_size))
+        return 7
+
+    monkeypatch.setattr(
+        "app.worker.get_settings",
+        lambda: SimpleNamespace(
+            max_check_batch=50,
+            worker_lease_seconds=90,
+            telemetry_retention_days=45,
+        ),
+    )
+    monkeypatch.setattr("app.worker.prune_expired_telemetry", cleanup)
+    monkeypatch.setattr("app.worker.schedule_due_checks", lambda *_args: 0)
+    monkeypatch.setattr("app.worker.process_one_job", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(
+        "app.worker.process_one_notification",
+        lambda *_args, **_kwargs: False,
+    )
+
+    summary = run_once(
+        session_factory,
+        max_check_jobs=0,
+        max_notification_jobs=0,
+    )
+
+    assert cleanup_calls == [(45, 1000)]
+    assert summary.scheduled_checks == 0
+    assert summary.processed_check_jobs == 0
+    assert summary.processed_notifications == 0
