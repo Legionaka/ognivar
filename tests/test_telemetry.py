@@ -212,13 +212,14 @@ def test_telemetry_validation_rejects_bad_values_and_server_managed_fields(clien
     )
     assert future_time.status_code == 422
 
-    with pytest.raises(ValidationError):
-        TelemetryPointCreate(
-            name="requests.total",
-            type="gauge",
-            value=float("inf"),
-            observed_at=observed_at,
-        )
+    for invalid_value in (float("inf"), float("nan"), True, "3"):
+        with pytest.raises(ValidationError):
+            TelemetryPointCreate(
+                name="requests.total",
+                type="gauge",
+                value=invalid_value,
+                observed_at=observed_at,
+            )
 
 
 def test_telemetry_requires_dedicated_scopes_and_respects_tenant_boundaries(client):
@@ -372,6 +373,12 @@ def test_telemetry_retention_prunes_only_expired_telemetry(session_factory, clie
                     received_at=expired_at,
                 ),
                 TelemetryPoint(
+                    series_id=old_series.id,
+                    observed_at=expired_at - timedelta(days=1),
+                    value=0.5,
+                    received_at=expired_at - timedelta(days=1),
+                ),
+                TelemetryPoint(
                     series_id=new_series.id,
                     observed_at=now,
                     value=2,
@@ -383,13 +390,31 @@ def test_telemetry_retention_prunes_only_expired_telemetry(session_factory, clie
         old_metric_id = old_metric.id
         new_metric_id = new_metric.id
 
-    deleted = prune_expired_telemetry(
+    first_batch = prune_expired_telemetry(
         session_factory,
         retention_days=90,
-        batch_size=10,
+        batch_size=1,
         now=now,
     )
-    assert deleted == 1
+    assert first_batch == 1
+    with session_factory() as session:
+        assert session.get(TelemetryMetric, old_metric_id) is not None
+        assert session.scalar(select(func.count(TelemetryPoint.id))) == 2
+
+    second_batch = prune_expired_telemetry(
+        session_factory,
+        retention_days=90,
+        batch_size=1,
+        now=now,
+    )
+    assert second_batch == 1
+    third_batch = prune_expired_telemetry(
+        session_factory,
+        retention_days=90,
+        batch_size=1,
+        now=now,
+    )
+    assert third_batch == 0
     with session_factory() as session:
         assert session.get(TelemetryMetric, old_metric_id) is None
         assert session.get(TelemetryMetric, new_metric_id) is not None
