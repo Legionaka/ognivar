@@ -11,3 +11,4 @@ htmlcov/
 *.py[cod]
 *.db
 .DS_Store
+*.egg-info/
