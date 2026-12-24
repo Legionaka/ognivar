@@ -55,6 +55,12 @@ def _tenant_service(
     return service
 
 
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
 def _attributes_hash(attributes: dict[str, str]) -> str:
     canonical = json.dumps(attributes, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -314,7 +320,8 @@ def ingest_telemetry_batch(
 
         for series_id, observed_at in series_latest.items():
             series = series_by_id[series_id]
-            if series_id in new_series_ids or observed_at > series.last_seen_at:
+            last_seen_at = _as_utc(series.last_seen_at)
+            if series_id in new_series_ids or observed_at > last_seen_at:
                 series.last_seen_at = observed_at
 
         db.flush()
@@ -387,11 +394,11 @@ def list_service_telemetry_metrics(
             name=metric.name,
             type=metric.metric_type,
             unit=metric.unit,
-            created_at=metric.created_at,
-            updated_at=metric.updated_at,
+            created_at=_as_utc(metric.created_at),
+            updated_at=_as_utc(metric.updated_at),
             series_count=series_count,
-            first_sample_at=first_sample_at,
-            last_sample_at=last_sample_at,
+            first_sample_at=_as_utc(first_sample_at) if first_sample_at else None,
+            last_sample_at=_as_utc(last_sample_at) if last_sample_at else None,
         )
         for metric, series_count, first_sample_at, last_sample_at in rows
     ]
@@ -483,9 +490,9 @@ def query_service_telemetry_points(
                 type=metric.metric_type,
                 unit=metric.unit,
                 attributes=series.attributes,
-                observed_at=point.observed_at,
+                observed_at=_as_utc(point.observed_at),
                 value=point.value,
-                received_at=point.received_at,
+                received_at=_as_utc(point.received_at),
             )
             for point, series in page
         ],
