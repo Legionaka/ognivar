@@ -160,6 +160,14 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 | GET | `/api/v1/incidents` | List current-organisation incidents, optionally filtered by status |
 | GET | `/api/v1/incidents/{id}` | Read an incident and its event timeline |
 | POST | `/api/v1/incidents/{id}/acknowledge` | Acknowledge an active incident |
+| POST | `/api/v1/incidents/{id}/postmortem` | Create a draft postmortem for a resolved incident |
+| GET | `/api/v1/incidents/{id}/postmortem` | Read an incident's postmortem |
+| GET | `/api/v1/postmortems` | List organisation postmortems |
+| GET | `/api/v1/postmortems/{id}` | Read a postmortem, incident context and corrective actions |
+| PATCH | `/api/v1/postmortems/{id}` | Update a draft narrative |
+| POST | `/api/v1/postmortems/{id}/publish` | Publish a complete postmortem |
+| POST | `/api/v1/postmortems/{id}/actions` | Create a corrective action |
+| PATCH | `/api/v1/postmortems/{id}/actions/{action_id}` | Update a corrective action |
 | POST | `/api/v1/webhook-endpoints` | Create a signed incident webhook endpoint |
 | GET | `/api/v1/webhook-endpoints` | List organisation webhook endpoints |
 | PATCH | `/api/v1/webhook-endpoints/{id}` | Update endpoint events or enabled state |
