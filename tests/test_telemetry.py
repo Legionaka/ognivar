@@ -440,10 +440,7 @@ def test_telemetry_role_mapping_is_explicit():
 def test_telemetry_metric_limit_is_enforced(client, session_factory):
     service_id = _create_service(client, "Metric cardinality service")
     observed_at = datetime.now(UTC) - timedelta(seconds=1)
-    points = [
-        _point(f"metric.value_{index}", "gauge", index, observed_at)
-        for index in range(100)
-    ]
+    points = [_point(f"metric.value_{index}", "gauge", index, observed_at) for index in range(100)]
     accepted = client.post(
         f"/api/v1/services/{service_id}/telemetry",
         json={"points": points},
