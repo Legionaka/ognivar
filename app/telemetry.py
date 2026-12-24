@@ -2,6 +2,7 @@ import base64
 import hashlib
 import json
 from datetime import UTC, datetime, timedelta
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import and_, delete, func, or_, select, tuple_
@@ -15,13 +16,17 @@ from app.models import Service, TelemetryMetric, TelemetryPoint, TelemetrySeries
 from app.schemas import (
     TelemetryBatchCreate,
     TelemetryIngestOut,
-    TelemetryPointCreate,
     TelemetryMetricOut,
+    TelemetryPointCreate,
     TelemetryPointOut,
     TelemetryPointsOut,
 )
 
 router = APIRouter(prefix="/api/v1", tags=["telemetry"])
+
+TelemetryDBSession = Annotated[Session, Depends(get_session)]
+TelemetryWritePrincipal = Annotated[Principal, Depends(require_scope("telemetry:write"))]
+TelemetryReadPrincipal = Annotated[Principal, Depends(require_scope("telemetry:read"))]
 
 MAX_METRICS_PER_SERVICE = 100
 MAX_SERIES_PER_METRIC = 100
@@ -103,12 +108,18 @@ def ingest_telemetry_batch(
             if point.observed_at > now + MAX_FUTURE_SKEW:
                 raise HTTPException(
                     status_code=422,
-                    detail={"code": "future_timestamp", "message": "Observation time is too far in the future"},
+                    detail={
+                        "code": "future_timestamp",
+                        "message": "Observation time is too far in the future",
+                    },
                 )
             if point.observed_at < oldest_allowed:
                 raise HTTPException(
                     status_code=422,
-                    detail={"code": "sample_outside_retention", "message": "Observation time is older than telemetry retention"},
+                    detail={
+                        "code": "sample_outside_retention",
+                        "message": "Observation time is older than telemetry retention",
+                    },
                 )
             definition = (point.metric_type, point.unit)
             previous = definitions.setdefault(point.name, definition)
@@ -117,7 +128,9 @@ def ingest_telemetry_batch(
                     status_code=409,
                     detail={
                         "code": "metric_definition_conflict",
-                        "message": "A metric name has conflicting type or unit definitions in this batch",
+                        "message": (
+                            "A metric name has conflicting type or unit definitions in this batch"
+                        ),
                     },
                 )
 
@@ -149,7 +162,9 @@ def ingest_telemetry_batch(
                     status_code=409,
                     detail={
                         "code": "metric_limit_reached",
-                        "message": f"A service may define at most {MAX_METRICS_PER_SERVICE} metrics",
+                        "message": (
+                            f"A service may define at most {MAX_METRICS_PER_SERVICE} metrics"
+                        ),
                     },
                 )
 
@@ -175,7 +190,9 @@ def ingest_telemetry_batch(
                     status_code=409,
                     detail={
                         "code": "metric_definition_conflict",
-                        "message": f"Metric '{name}' is already registered with a different type or unit",
+                        "message": (
+                            f"Metric '{name}' is already registered with a different type or unit"
+                        ),
                     },
                 )
 
@@ -213,7 +230,9 @@ def ingest_telemetry_batch(
                     status_code=409,
                     detail={
                         "code": "series_limit_reached",
-                        "message": f"A metric may define at most {MAX_SERIES_PER_METRIC} attribute series",
+                        "message": (
+                            f"A metric may define at most {MAX_SERIES_PER_METRIC} attribute series"
+                        ),
                     },
                 )
 
@@ -248,7 +267,9 @@ def ingest_telemetry_batch(
                         status_code=409,
                         detail={
                             "code": "sample_conflict",
-                            "message": "The batch contains different values for one series timestamp",
+                            "message": (
+                                "The batch contains different values for one series timestamp"
+                            ),
                         },
                     )
                 duplicates += 1
@@ -261,7 +282,11 @@ def ingest_telemetry_batch(
         existing_points = list(
             db.scalars(
                 select(TelemetryPoint)
-                .where(tuple_(TelemetryPoint.series_id, TelemetryPoint.observed_at).in_(list(unique_points)))
+                .where(
+                    tuple_(TelemetryPoint.series_id, TelemetryPoint.observed_at).in_(
+                        list(unique_points)
+                    )
+                )
                 .with_for_update()
             )
         )
@@ -313,7 +338,10 @@ def ingest_telemetry_batch(
         db.rollback()
         raise HTTPException(
             status_code=409,
-            detail={"code": "telemetry_write_conflict", "message": "Telemetry batch conflicted with a concurrent write"},
+            detail={
+                "code": "telemetry_write_conflict",
+                "message": "Telemetry batch conflicted with a concurrent write",
+            },
         ) from exc
 
 
@@ -325,8 +353,8 @@ def ingest_telemetry_batch(
 def ingest_service_telemetry(
     service_id: str,
     payload: TelemetryBatchCreate,
-    db: Session = Depends(get_session),
-    principal: Principal = Depends(require_scope("telemetry:write")),
+    db: TelemetryDBSession,
+    principal: TelemetryWritePrincipal,
 ) -> TelemetryIngestOut:
     return ingest_telemetry_batch(db, principal.organization_id, service_id, payload)
 
@@ -338,8 +366,8 @@ def ingest_service_telemetry(
 )
 def list_service_telemetry_metrics(
     service_id: str,
-    db: Session = Depends(get_session),
-    principal: Principal = Depends(require_scope("telemetry:read")),
+    db: TelemetryDBSession,
+    principal: TelemetryReadPrincipal,
 ) -> list[TelemetryMetricOut]:
     _tenant_service(db, service_id, principal.organization_id)
     rows = db.execute(
@@ -381,13 +409,13 @@ def list_service_telemetry_metrics(
 )
 def query_service_telemetry_points(
     service_id: str,
-    metric_name: str = Query(min_length=1, max_length=128),
-    start: datetime = Query(),
-    end: datetime = Query(),
-    limit: int = Query(default=DEFAULT_QUERY_LIMIT, ge=1, le=MAX_QUERY_LIMIT),
-    cursor: str | None = Query(default=None, min_length=1, max_length=512),
-    db: Session = Depends(get_session),
-    principal: Principal = Depends(require_scope("telemetry:read")),
+    metric_name: Annotated[str, Query(min_length=1, max_length=128)],
+    start: Annotated[datetime, Query()],
+    end: Annotated[datetime, Query()],
+    limit: Annotated[int, Query(ge=1, le=MAX_QUERY_LIMIT)] = DEFAULT_QUERY_LIMIT,
+    cursor: Annotated[str | None, Query(min_length=1, max_length=512)] = None,
+    db: TelemetryDBSession,
+    principal: TelemetryReadPrincipal,
 ) -> TelemetryPointsOut:
     _tenant_service(db, service_id, principal.organization_id)
     now = datetime.now(UTC)
@@ -401,9 +429,15 @@ def query_service_telemetry_points(
     if start >= end:
         raise HTTPException(status_code=422, detail="Query start must precede query end")
     if end - start > MAX_QUERY_RANGE:
-        raise HTTPException(status_code=422, detail="Telemetry query range cannot exceed 31 days")
+        raise HTTPException(
+            status_code=422,
+            detail="Telemetry query range cannot exceed 31 days",
+        )
     if start < now - timedelta(days=retention_days) or end > now + MAX_FUTURE_SKEW:
-        raise HTTPException(status_code=422, detail="Telemetry query range is outside supported time bounds")
+        raise HTTPException(
+            status_code=422,
+            detail="Telemetry query range is outside supported time bounds",
+        )
 
     metric = db.scalar(
         select(TelemetryMetric).where(
