@@ -14,6 +14,7 @@ from app.database import get_session
 from app.models import Service, TelemetryMetric, TelemetryPoint, TelemetrySeries
 from app.schemas import (
     TelemetryBatchCreate,
+    TelemetryPointCreate,
     TelemetryIngestOut,
     TelemetryMetricOut,
     TelemetryPointOut,
@@ -30,15 +31,20 @@ DEFAULT_QUERY_LIMIT = 500
 MAX_QUERY_LIMIT = 1000
 
 
-def _tenant_service(db: Session, service_id: str, organization_id: str) -> Service:
-    service = db.scalar(
-        select(Service)
-        .where(
-            Service.id == service_id,
-            Service.organization_id == organization_id,
-        )
-        .with_for_update()
+def _tenant_service(
+    db: Session,
+    service_id: str,
+    organization_id: str,
+    *,
+    for_update: bool = False,
+) -> Service:
+    statement = select(Service).where(
+        Service.id == service_id,
+        Service.organization_id == organization_id,
     )
+    if for_update:
+        statement = statement.with_for_update()
+    service = db.scalar(statement)
     if service is None:
         raise HTTPException(status_code=404, detail="Service not found")
     return service
@@ -90,7 +96,7 @@ def ingest_telemetry_batch(
     oldest_allowed = now - timedelta(days=retention_days)
 
     try:
-        _tenant_service(db, service_id, organization_id)
+        _tenant_service(db, service_id, organization_id, for_update=True)
 
         definitions: dict[str, tuple[str, str | None]] = {}
         for point in payload.points:
@@ -223,6 +229,10 @@ def ingest_telemetry_batch(
             series_by_key[(metric_id, attributes_hash)] = series
         if new_series_keys:
             db.flush()
+        series_by_id = {series.id: series for series in series_by_key.values()}
+        new_series_ids = {
+            series_by_key[key].id for key in new_series_keys
+        }
 
         series_latest: dict[str, datetime] = {}
         unique_points: dict[tuple[str, datetime], tuple[float, TelemetryPointCreate]] = {}
@@ -283,10 +293,8 @@ def ingest_telemetry_batch(
             accepted += 1
 
         for series_id, observed_at in series_latest.items():
-            series = next(
-                item for item in series_by_key.values() if item.id == series_id
-            )
-            if observed_at > series.last_seen_at:
+            series = series_by_id[series_id]
+            if series_id in new_series_ids or observed_at > series.last_seen_at:
                 series.last_seen_at = observed_at
 
         db.flush()
