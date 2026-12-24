@@ -36,7 +36,6 @@ from app.models import (
     WebhookEndpoint,
 )
 from app.notifications import derive_signing_secret, enqueue_incident_event
-from app.telemetry import router as telemetry_router
 from app.schemas import (
     APIKeyCreate,
     APIKeyIssuedOut,
@@ -74,6 +73,7 @@ from app.schemas import (
     WebhookEndpointOut,
     WebhookEndpointUpdate,
 )
+from app.telemetry import router as telemetry_router
 
 FULL_SCOPES = sorted(API_KEY_SCOPES)
 MAX_MANUAL_NOTIFICATION_RETRIES = 3
