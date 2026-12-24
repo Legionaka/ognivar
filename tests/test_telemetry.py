@@ -56,6 +56,16 @@ def test_telemetry_batch_ingestion_is_idempotent_and_queryable(client):
         ),
         _point("worker.queue.depth", "gauge", 4, first_at, {"queue": "default"}, "{job}"),
     ]
+    points.append(
+        _point(
+            "http.server.request.count",
+            "counter",
+            25,
+            second_at,
+            {"method": "GET", "route": "/health"},
+            "{request}",
+        )
+    )
 
     created = client.post(
         f"/api/v1/services/{service_id}/telemetry",
@@ -63,7 +73,7 @@ def test_telemetry_batch_ingestion_is_idempotent_and_queryable(client):
     )
     assert created.status_code == 200
     assert created.json()["accepted"] == 3
-    assert created.json()["duplicates"] == 0
+    assert created.json()["duplicates"] == 1
     assert created.json()["metrics_created"] == 2
     assert created.json()["series_created"] == 2
 
@@ -73,7 +83,7 @@ def test_telemetry_batch_ingestion_is_idempotent_and_queryable(client):
     )
     assert repeated.status_code == 200
     assert repeated.json()["accepted"] == 0
-    assert repeated.json()["duplicates"] == 3
+    assert repeated.json()["duplicates"] == 4
     assert repeated.json()["metrics_created"] == 0
     assert repeated.json()["series_created"] == 0
 
@@ -425,3 +435,58 @@ def test_telemetry_role_mapping_is_explicit():
     assert {"telemetry:read", "telemetry:write"} <= ROLE_SCOPES["owner"]
     assert "telemetry:read" in ROLE_SCOPES["viewer"]
     assert "telemetry:write" not in ROLE_SCOPES["viewer"]
+
+
+def test_telemetry_metric_limit_is_enforced(client, session_factory):
+    service_id = _create_service(client, "Metric cardinality service")
+    observed_at = datetime.now(UTC) - timedelta(seconds=1)
+    points = [
+        _point(f"metric.value_{index}", "gauge", index, observed_at)
+        for index in range(100)
+    ]
+    accepted = client.post(
+        f"/api/v1/services/{service_id}/telemetry",
+        json={"points": points},
+    )
+    assert accepted.status_code == 200
+    assert accepted.json()["metrics_created"] == 100
+
+    rejected = client.post(
+        f"/api/v1/services/{service_id}/telemetry",
+        json={
+            "points": [
+                _point("metric.overflow", "gauge", 1, observed_at),
+            ]
+        },
+    )
+    assert rejected.status_code == 409
+    assert rejected.json()["detail"]["code"] == "metric_limit_reached"
+    with session_factory() as session:
+        assert (
+            session.scalar(
+                select(func.count(TelemetryMetric.id)).where(
+                    TelemetryMetric.service_id == service_id
+                )
+            )
+            == 100
+        )
+
+
+def test_telemetry_retention_configuration_is_bounded(monkeypatch):
+    from app.config import get_settings
+
+    try:
+        monkeypatch.setenv("TELEMETRY_RETENTION_DAYS", "7")
+        get_settings.cache_clear()
+        assert get_settings().telemetry_retention_days == 7
+
+        monkeypatch.setenv("TELEMETRY_RETENTION_DAYS", "365")
+        get_settings.cache_clear()
+        assert get_settings().telemetry_retention_days == 365
+
+        monkeypatch.setenv("TELEMETRY_RETENTION_DAYS", "6")
+        get_settings.cache_clear()
+        with pytest.raises(ValueError, match="between 7 and 365"):
+            get_settings()
+    finally:
+        get_settings.cache_clear()
