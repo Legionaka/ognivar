@@ -43,12 +43,11 @@ jobs:
           docker compose config --quiet
           docker compose --env-file .env.neon -f docker-compose.neon.yml config --quiet
           default_services="$(docker compose --env-file .env.neon -f docker-compose.neon.yml config --services)"
-          if printf '%s\n' "$default_services" | grep -qx worker; then
-            echo "The Neon worker must be opt-in, not part of the default stack." >&2
+          if ! printf '%s\n' "$default_services" | grep -qx worker; then
+            echo "The Neon worker must be part of the default stack." >&2
             exit 1
           fi
-          docker compose --profile jobs --env-file .env.neon -f docker-compose.neon.yml config --quiet
-          docker compose --profile jobs --env-file .env.neon -f docker-compose.neon.yml config --format json > /tmp/ognivar-neon-compose.json
+          docker compose --env-file .env.neon -f docker-compose.neon.yml config --format json > /tmp/ognivar-neon-compose.json
           python - <<'PY'
           import json
           from pathlib import Path
@@ -69,13 +68,18 @@ jobs:
           ]
           assert "-pooler." not in migration_environment["DATABASE_URL"]
           assert set(migration_environment) == {"DATABASE_URL", "DATABASE_URL_UNPOOLED"}
-          assert "jobs" in services["worker"]["profiles"]
           assert services["worker"]["command"] == [
               "python",
               "-m",
               "app.worker",
-              "--once",
           ]
+          assert "profiles" not in services["worker"]
+          assert services["worker"]["restart"] == "unless-stopped"
+          assert (
+              services["worker"]["depends_on"]["migrate"]["condition"]
+              == "service_completed_successfully"
+          )
+          assert "ports" not in services["worker"]
           PY
       - name: Build runtime image
         run: docker build --tag ognivar-monitor:ci .

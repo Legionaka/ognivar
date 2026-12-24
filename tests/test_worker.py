@@ -1,8 +1,10 @@
 from datetime import UTC, datetime, timedelta
+from threading import Event
+from types import SimpleNamespace
 
 from app.models import CheckJob, Service, ServiceCheck
 from app.monitor import CheckResult
-from app.worker import process_one_job, schedule_due_checks
+from app.worker import process_one_job, run_forever, schedule_due_checks
 
 TEST_ORGANIZATION_ID = "test-default-organization"
 
@@ -109,3 +111,80 @@ def test_scheduler_skips_paused_services(session_factory):
         session.commit()
 
     assert schedule_due_checks(session_factory) == 0
+
+
+def test_continuous_worker_repeats_scheduling_and_processes_both_queues(
+    session_factory, monkeypatch
+):
+    stop_event = Event()
+    calls = {"schedule": 0, "check": 0, "notification": 0}
+
+    def schedule(_session_factory, _batch_size):
+        calls["schedule"] += 1
+        return 0
+
+    def process_check(_session_factory, *, lease_seconds):
+        calls["check"] += 1
+        return True
+
+    def process_notification(_session_factory, *, lease_seconds):
+        calls["notification"] += 1
+        if calls["notification"] == 2:
+            stop_event.set()
+        return True
+
+    monkeypatch.setattr(
+        "app.worker.get_settings",
+        lambda: SimpleNamespace(
+            max_check_batch=50,
+            worker_lease_seconds=90,
+            worker_poll_seconds=2,
+        ),
+    )
+    monkeypatch.setattr("app.worker.schedule_due_checks", schedule)
+    monkeypatch.setattr("app.worker.process_one_job", process_check)
+    monkeypatch.setattr("app.worker.process_one_notification", process_notification)
+
+    run_forever(stop_event, session_factory)
+
+    assert calls == {"schedule": 2, "check": 2, "notification": 2}
+
+
+def test_continuous_worker_waits_when_idle_and_retries_cycle_errors(session_factory, monkeypatch):
+    class StopAfterTwoWaits:
+        def __init__(self):
+            self.waits = []
+
+        def is_set(self):
+            return len(self.waits) >= 2
+
+        def wait(self, timeout):
+            self.waits.append(timeout)
+            return self.is_set()
+
+    stop_event = StopAfterTwoWaits()
+    schedule_calls = 0
+
+    def schedule(_session_factory, _batch_size):
+        nonlocal schedule_calls
+        schedule_calls += 1
+        if schedule_calls == 1:
+            raise RuntimeError("temporary database connectivity failure")
+        return 0
+
+    monkeypatch.setattr(
+        "app.worker.get_settings",
+        lambda: SimpleNamespace(
+            max_check_batch=50,
+            worker_lease_seconds=90,
+            worker_poll_seconds=3.5,
+        ),
+    )
+    monkeypatch.setattr("app.worker.schedule_due_checks", schedule)
+    monkeypatch.setattr("app.worker.process_one_job", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr("app.worker.process_one_notification", lambda *_args, **_kwargs: False)
+
+    run_forever(stop_event, session_factory)
+
+    assert schedule_calls == 2
+    assert stop_event.waits == [3.5, 3.5]

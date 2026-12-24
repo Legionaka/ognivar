@@ -179,7 +179,7 @@ The normal monitoring API accepts either `X-API-Key` or `Authorization: Bearer`.
 
 ## One-shot worker execution
 
-The worker can run as a persistent process (the default Compose behavior) or as a bounded one-shot task for a scheduler. One-shot mode schedules due health checks, processes a bounded number of check jobs and webhook deliveries, then exits:
+The worker can run as a persistent process or as a bounded one-shot task for manual diagnostics or an external scheduler. One-shot mode schedules due health checks, processes a bounded number of check jobs and webhook deliveries, then exits:
 
 ```bash
 python -m app.worker --once
@@ -187,7 +187,7 @@ python -m app.worker --once
 
 The defaults are up to 10 check jobs, 10 notification deliveries and a 45-second soft runtime budget. Override these with `--max-check-jobs`, `--max-notification-jobs` and `--max-runtime-seconds`. Job state, leases and retries remain in PostgreSQL, so work left in the durable queues can be picked up by the next invocation. The runtime budget is checked between jobs and cannot interrupt an individual in-flight HTTP check or webhook request.
 
-One-shot mode does not configure a scheduler or guarantee a particular monitoring interval; the external scheduler's cadence determines how often due services are discovered. The default `docker compose up --build` worker continues to use persistent polling for local development.
+One-shot mode does not configure a scheduler or guarantee a particular monitoring interval; the external scheduler's cadence determines how often due services are discovered. The local `docker compose up --build` worker continues to use persistent polling for development.
 
 ## Neon PostgreSQL connection settings
 
@@ -228,22 +228,42 @@ Validate the configuration before starting containers:
 docker compose --env-file .env.neon -f docker-compose.neon.yml config --quiet
 ```
 
-Start the Neon-backed API and run migrations:
+Start the Neon-backed API and continuously running worker; the worker starts after migrations complete:
 
 ```powershell
-docker compose --env-file .env.neon -f docker-compose.neon.yml up --build -d
-docker compose --env-file .env.neon -f docker-compose.neon.yml ps
+docker compose --env-file .env.neon -f docker-compose.neon.yml up -d api worker
 ```
 
-The migration service must complete successfully before the API starts. This Compose project has a separate project name and no `db` service. Stop the local Compose stack first if it is using host port 8000; `docker compose down` preserves the local database volume unless `-v` is supplied.
+Compose runs the migration service as a dependency before starting the API and worker. The worker uses Neon's pooled URL, clears `DATABASE_URL_UNPOOLED`, and restarts after unexpected exits. Docker's normal stop operation sends SIGTERM; the worker finishes its current operation and exits, with its durable job lease allowing recovery if Docker must eventually force-stop it. An explicit Compose stop remains stopped despite the `unless-stopped` restart policy.
 
-The Neon worker is deliberately excluded from the default `up` command. Run one bounded batch when your scheduler invokes it:
+Check worker state:
 
 ```powershell
-docker compose --env-file .env.neon -f docker-compose.neon.yml --profile jobs run --rm worker
+docker compose --env-file .env.neon -f docker-compose.neon.yml ps worker
 ```
 
-That service runs `python -m app.worker --once` and exits. Configure an external scheduler to invoke the command at the cadence your monitoring requirements need. This PR does not create a scheduler or deploy any cloud resources. Do not use the persistent polling worker for a Neon Free deployment: frequent polling can prevent the database compute from becoming idle.
+View worker logs:
+
+```powershell
+docker compose --env-file .env.neon -f docker-compose.neon.yml logs -f worker
+```
+
+Stop and later restart the worker:
+
+```powershell
+docker compose --env-file .env.neon -f docker-compose.neon.yml stop worker
+docker compose --env-file .env.neon -f docker-compose.neon.yml restart worker
+```
+
+For a bounded one-shot diagnostic run while the persistent service is stopped, explicitly override the Compose command with the module and `--once` options:
+
+```powershell
+docker compose --env-file .env.neon -f docker-compose.neon.yml run --rm --no-deps worker python -m app.worker --once --max-check-jobs 10 --max-notification-jobs 10 --max-runtime-seconds 45
+```
+
+The one-shot mode remains available as `python -m app.worker --once` inside a running application environment. It uses the same durable queue and lease handling, then exits. The continuous worker polls at `WORKER_POLL_SECONDS` when there is no work, so it will keep Neon compute active while deployed; account for this in your Neon plan and compute-idle requirements.
+
+If the source has changed and the deployment uses a locally built image, add `--build` before `-d` when bringing up the API and worker.
 
 ## Run tests locally
 

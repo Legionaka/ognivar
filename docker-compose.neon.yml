@@ -24,15 +24,15 @@ services:
     restart: unless-stopped
 
   worker:
-    profiles: ["jobs"]
     build: .
     env_file: .env.neon
     environment:
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env.neon to Neon's pooled URL}
       DATABASE_URL_UNPOOLED: ""
       OGNIVAR_BOOTSTRAP_KEY: ""
-    command: ["python", "-m", "app.worker", "--once"]
+    command: ["python", "-m", "app.worker"]
     depends_on:
       migrate:
         condition: service_completed_successfully
-    restart: "no"
+    restart: unless-stopped
+    stop_grace_period: 30s
