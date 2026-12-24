@@ -1,8 +1,0 @@
-alembic<2,>=1.18
-argon2-cffi<26,>=23
-email-validator<3,>=2.2
-fastapi<1,>=0.128
-httpx<1,>=0.28
-psycopg[binary]<4,>=3.2
-sqlalchemy<3,>=2.0
-uvicorn[standard]<1,>=0.40
