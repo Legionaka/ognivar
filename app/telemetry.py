@@ -293,7 +293,9 @@ def ingest_telemetry_batch(
                 .with_for_update()
             )
         )
-        existing_by_key = {(point.series_id, point.observed_at): point for point in existing_points}
+        existing_by_key = {
+            (point.series_id, _as_utc(point.observed_at)): point for point in existing_points
+        }
         accepted = 0
         for key, (value, _source) in unique_points.items():
             existing = existing_by_key.get(key)
