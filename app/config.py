@@ -60,6 +60,14 @@ class Settings:
     ognivar_webhook_signing_key: str = ""
     ognivar_github_integration_key: str = ""
     webhook_timeout_seconds: float = 8.0
+    telemetry_retention_days: int = 90
+
+
+def _telemetry_retention_days() -> int:
+    value = int(os.getenv("TELEMETRY_RETENTION_DAYS", "90"))
+    if not 7 <= value <= 365:
+        raise ValueError("TELEMETRY_RETENTION_DAYS must be between 7 and 365")
+    return value
 
 
 @lru_cache
@@ -81,4 +89,5 @@ def get_settings() -> Settings:
         ognivar_webhook_signing_key=os.getenv("OGNIVAR_WEBHOOK_SIGNING_KEY", ""),
         ognivar_github_integration_key=os.getenv("OGNIVAR_GITHUB_INTEGRATION_KEY", ""),
         webhook_timeout_seconds=float(os.getenv("WEBHOOK_TIMEOUT_SECONDS", "8")),
+        telemetry_retention_days=_telemetry_retention_days(),
     )
