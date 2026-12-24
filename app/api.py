@@ -36,6 +36,7 @@ from app.models import (
     WebhookEndpoint,
 )
 from app.notifications import derive_signing_secret, enqueue_incident_event
+from app.telemetry import router as telemetry_router
 from app.schemas import (
     APIKeyCreate,
     APIKeyIssuedOut,
@@ -188,6 +189,7 @@ def create_app() -> FastAPI:
         description="Multi-tenant application health monitoring and reliability API.",
     )
     application.include_router(identity_router)
+    application.include_router(telemetry_router)
 
     @application.get("/health", tags=["system"])
     def health() -> dict[str, str]:
