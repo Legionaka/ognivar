@@ -236,7 +236,6 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
         get_settings.cache_clear()
 
 
-
 def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatch):
     database_url = os.getenv("OGNIVAR_TEST_POSTGRES_URL")
     if not database_url:
@@ -279,10 +278,7 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
             index_names = {
                 row[0]
                 for row in connection.execute(
-                    text(
-                        "SELECT indexname FROM pg_indexes "
-                        "WHERE schemaname = current_schema()"
-                    )
+                    text("SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()")
                 )
             }
         assert postmortem_table == "incident_postmortems"
