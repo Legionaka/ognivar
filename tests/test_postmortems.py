@@ -234,7 +234,10 @@ def test_postmortem_action_assignment_completion_and_post_publish_updates(
     action = action_response.json()
     assert action["assignee_user_id"] == member_id
     assert action["status"] == "open"
-    assert action["due_at"].endswith("+00:00")
+    stored_due_at = datetime.fromisoformat(action["due_at"])
+    if stored_due_at.tzinfo is None:
+        stored_due_at = stored_due_at.replace(tzinfo=UTC)
+    assert stored_due_at == datetime.fromisoformat(due_at)
 
     other_user = User(
         id="unaffiliated-postmortem-user",
