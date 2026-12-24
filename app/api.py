@@ -825,9 +825,7 @@ def create_app() -> FastAPI:
             setattr(postmortem, field, value)
         now = datetime.now(UTC)
         postmortem.updated_at = now
-        postmortem.updated_by_user_id = (
-            principal.user.id if principal.user is not None else None
-        )
+        postmortem.updated_by_user_id = principal.user.id if principal.user is not None else None
         record_audit_event(
             db,
             principal.organization_id,
@@ -880,9 +878,7 @@ def create_app() -> FastAPI:
         now = datetime.now(UTC)
         postmortem.status = "published"
         postmortem.published_at = now
-        postmortem.published_by_user_id = (
-            principal.user.id if principal.user is not None else None
-        )
+        postmortem.published_by_user_id = principal.user.id if principal.user is not None else None
         postmortem.updated_by_user_id = postmortem.published_by_user_id
         postmortem.updated_at = now
         record_audit_event(
@@ -997,9 +993,7 @@ def create_app() -> FastAPI:
             previous_status != "completed" or action.completed_at is None
         ):
             action.completed_at = now
-            action.completed_by_user_id = (
-                principal.user.id if principal.user is not None else None
-            )
+            action.completed_by_user_id = principal.user.id if principal.user is not None else None
         elif previous_status == "completed" and action.status != "completed":
             action.completed_at = None
             action.completed_by_user_id = None
