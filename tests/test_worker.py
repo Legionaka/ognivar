@@ -139,6 +139,7 @@ def test_continuous_worker_repeats_scheduling_and_processes_both_queues(
             max_check_batch=50,
             worker_lease_seconds=90,
             worker_poll_seconds=2,
+            telemetry_retention_days=90,
         ),
     )
     monkeypatch.setattr("app.worker.schedule_due_checks", schedule)
@@ -178,6 +179,7 @@ def test_continuous_worker_waits_when_idle_and_retries_cycle_errors(session_fact
             max_check_batch=50,
             worker_lease_seconds=90,
             worker_poll_seconds=3.5,
+            telemetry_retention_days=90,
         ),
     )
     monkeypatch.setattr("app.worker.schedule_due_checks", schedule)
