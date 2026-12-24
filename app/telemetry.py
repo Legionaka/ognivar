@@ -528,8 +528,6 @@ def prune_expired_telemetry(
             select(TelemetrySeries.id, TelemetryMetric.service_id)
             .join(TelemetryMetric, TelemetryMetric.id == TelemetrySeries.metric_id)
             .where(
-                TelemetrySeries.created_at < cutoff,
-                TelemetrySeries.last_seen_at < cutoff,
                 ~select(TelemetryPoint.id)
                 .where(TelemetryPoint.series_id == TelemetrySeries.id)
                 .exists(),
@@ -568,7 +566,6 @@ def prune_expired_telemetry(
         orphan_metric_candidates = session.execute(
             select(TelemetryMetric.id, TelemetryMetric.service_id)
             .where(
-                TelemetryMetric.created_at < cutoff,
                 ~select(TelemetrySeries.id)
                 .where(TelemetrySeries.metric_id == TelemetryMetric.id)
                 .exists(),
