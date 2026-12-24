@@ -29,9 +29,7 @@ API_KEY_SCOPES = frozenset(
 ROLE_SCOPES = {
     "owner": API_KEY_SCOPES,
     "admin": API_KEY_SCOPES,
-    "member": frozenset(
-        {"monitor:read", "monitor:write", "telemetry:read", "telemetry:write"}
-    ),
+    "member": frozenset({"monitor:read", "monitor:write", "telemetry:read", "telemetry:write"}),
     "viewer": frozenset({"monitor:read", "telemetry:read"}),
 }
 
