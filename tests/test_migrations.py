@@ -288,12 +288,14 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
 
         command.downgrade(config, "0007_github_deployments")
         with migration_engine.connect() as connection:
-            assert connection.execute(
+            postmortem_table = connection.execute(
                 text("SELECT to_regclass('incident_postmortems')")
-            ).scalar_one() is None
-            assert connection.execute(
+            ).scalar_one()
+            action_table = connection.execute(
                 text("SELECT to_regclass('postmortem_actions')")
-            ).scalar_one() is None
+            ).scalar_one()
+            assert postmortem_table is None
+            assert action_table is None
 
         command.upgrade(config, "head")
         with migration_engine.connect() as connection:
