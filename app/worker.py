@@ -1,9 +1,11 @@
 import argparse
 import logging
+import signal
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from threading import Event
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import sessionmaker
@@ -300,17 +302,41 @@ def run_once(
     )
 
 
-def run_forever() -> None:
+def run_forever(
+    stop_event: Event | None = None,
+    session_factory: sessionmaker = SessionLocal,
+) -> None:
+    """Poll and process durable work until a shutdown signal is requested."""
     settings = get_settings()
+    stop_event = stop_event or Event()
     logger.info("OGNIVAR Monitor worker started")
-    while True:
-        scheduled = schedule_due_checks(SessionLocal, settings.max_check_batch)
-        processed = process_one_job(SessionLocal, lease_seconds=settings.worker_lease_seconds)
-        notification_processed = process_one_notification(
-            SessionLocal, lease_seconds=settings.worker_lease_seconds
-        )
+    while not stop_event.is_set():
+        try:
+            scheduled = schedule_due_checks(session_factory, settings.max_check_batch)
+            if stop_event.is_set():
+                break
+            processed = process_one_job(
+                session_factory, lease_seconds=settings.worker_lease_seconds
+            )
+            if stop_event.is_set():
+                break
+            notification_processed = process_one_notification(
+                session_factory, lease_seconds=settings.worker_lease_seconds
+            )
+        except Exception as exc:
+            # Keep polling after temporary database failures without logging connection details.
+            logger.warning(
+                "Worker cycle failed (%s); retrying in %.1f seconds",
+                type(exc).__name__,
+                settings.worker_poll_seconds,
+            )
+            stop_event.wait(settings.worker_poll_seconds)
+            continue
+
         if not scheduled and not processed and not notification_processed:
-            time.sleep(settings.worker_poll_seconds)
+            stop_event.wait(settings.worker_poll_seconds)
+
+    logger.info("OGNIVAR Monitor worker stopped")
 
 
 def main() -> None:
@@ -326,7 +352,19 @@ def main() -> None:
     args = parser.parse_args()
 
     if not args.once:
-        run_forever()
+        stop_event = Event()
+
+        def request_shutdown(signum: int, _frame: object) -> None:
+            logger.info("Received signal %s; finishing the current worker operation", signum)
+            stop_event.set()
+
+        previous_sigint = signal.signal(signal.SIGINT, request_shutdown)
+        previous_sigterm = signal.signal(signal.SIGTERM, request_shutdown)
+        try:
+            run_forever(stop_event)
+        finally:
+            signal.signal(signal.SIGINT, previous_sigint)
+            signal.signal(signal.SIGTERM, previous_sigterm)
         return
 
     summary = run_once(
