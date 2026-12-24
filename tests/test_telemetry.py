@@ -269,7 +269,9 @@ def test_telemetry_requires_dedicated_scopes_and_respects_tenant_boundaries(clie
     assert tenant.status_code == 201
     client.headers["X-API-Key"] = tenant.json()["api_key"]["key"]
 
-    assert client.get(f"/api/v1/services/{service_id}/telemetry/metrics").status_code == 404
+    assert (
+        client.get(f"/api/v1/services/{service_id}/telemetry/metrics").status_code == 404
+    )
     foreign_write = client.post(
         f"/api/v1/services/{service_id}/telemetry",
         json={
