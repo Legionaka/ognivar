@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 from sqlalchemy import select
 
@@ -41,7 +42,7 @@ def _create_incident(client, session_factory, *, incident_status="resolved"):
 
 
 def _create_member(session_factory, *, organization_id=DEFAULT_ORGANIZATION_ID):
-    user_id = "postmortem-test-member-" + organization_id
+    user_id = str(uuid4())
     with session_factory() as session:
         session.add(
             User(
@@ -54,7 +55,6 @@ def _create_member(session_factory, *, organization_id=DEFAULT_ORGANIZATION_ID):
         )
         session.add(
             OrganizationMembership(
-                id="membership-" + user_id,
                 organization_id=organization_id,
                 user_id=user_id,
                 role="member",
