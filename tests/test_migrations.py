@@ -346,8 +346,7 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
             for constraint in inspector.get_unique_constraints(table_name)
         }
         telemetry_index_names = {
-            index["name"]
-            for index in inspector.get_indexes("telemetry_points")
+            index["name"] for index in inspector.get_indexes("telemetry_points")
         }
         assert telemetry_metric_foreign_keys == {
             (("organization_id",), "organizations", "CASCADE"),
@@ -418,10 +417,13 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
             assert postmortem_table is None
             assert action_table is None
             for table_name in ("telemetry_metrics", "telemetry_series", "telemetry_points"):
-                assert connection.execute(
-                    text("SELECT to_regclass(:table_name)"),
-                    {"table_name": table_name},
-                ).scalar_one() is None
+                assert (
+                    connection.execute(
+                        text("SELECT to_regclass(:table_name)"),
+                        {"table_name": table_name},
+                    ).scalar_one()
+                    is None
+                )
 
         command.upgrade(config, "head")
         with migration_engine.connect() as connection:
@@ -434,10 +436,13 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
             assert postmortem_table == "incident_postmortems"
             assert action_table == "postmortem_actions"
             for table_name in ("telemetry_metrics", "telemetry_series", "telemetry_points"):
-                assert connection.execute(
-                    text("SELECT to_regclass(:table_name)"),
-                    {"table_name": table_name},
-                ).scalar_one() == table_name
+                assert (
+                    connection.execute(
+                        text("SELECT to_regclass(:table_name)"),
+                        {"table_name": table_name},
+                    ).scalar_one()
+                    == table_name
+                )
     finally:
         get_settings.cache_clear()
         if migration_engine is not None:
