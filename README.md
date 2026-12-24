@@ -2,7 +2,7 @@
 
 **An OGNIVAR Systems product.** OGNIVAR Monitor is an application reliability foundation for engineering teams. It registers HTTP/HTTPS services, schedules health checks, records availability history and processes monitoring work through a durable background queue.
 
-> **Current milestone: notifications and postmortems (in progress).** OGNIVAR Monitor now includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, deduplication, acknowledgement, recovery and incident history. Notifications, telemetry ingestion, deployment correlation, dashboards and public status pages remain planned.
+> **Current milestone: telemetry and SLO foundations (next).** OGNIVAR Monitor now includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook notifications, GitHub deployment event ingestion, and tenant-scoped incident postmortems with tracked corrective actions. Telemetry ingestion, SLO analytics, deployment-to-incident correlation, dashboards and public status pages remain planned.
 
 ## Identity
 
@@ -23,6 +23,7 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 - Deduplicate continuing failures, track consecutive failure counts and resolve incidents on recovery.
 - Record incident opening, acknowledgement and resolution in an incident timeline and organisation audit history.
 - Expose tenant-scoped incident list, detail, status filtering and acknowledgement endpoints.
+- Create one postmortem per resolved incident, publish immutable narratives and track corrective actions with organisation-scoped assignees and due dates.
 - Configure organisation-scoped HTTPS webhook endpoints for incident lifecycle events.
 - Queue signed webhook deliveries transactionally through a durable outbox with leases, idempotency keys, bounded retries and delivery history.
 - Inspect delivery details and tenant-scoped queue summaries; manually retry dead deliveries with audited, bounded recovery controls.
@@ -274,7 +275,7 @@ uv run ruff format --check app tests alembic
 uv run pytest --cov=app --cov-report=term-missing
 ```
 
-Tests use an isolated in-memory SQLite database. Production and Compose use PostgreSQL.
+Most API tests use isolated SQLite databases. Migration coverage also generates PostgreSQL offline SQL and runs the full online upgrade/downgrade cycle in an isolated schema on PostgreSQL 17 CI. Production and Compose use PostgreSQL.
 
 ## Repository layout
 
@@ -299,10 +300,10 @@ The API does not yet provide email delivery, email verification, password reset,
 1. Service monitoring foundation
 2. Organisation ownership, scoped API keys and DNS-pinned outbound checks
 3. User accounts, invitations, member roles and audit events
-4. Incident detection, deduplication, state transitions and history (current)
-5. Notifications and postmortems (in progress)
-6. GitHub deployment integration, telemetry ingestion and SLOs
-7. Web dashboard and production deployment
+4. Incident detection, deduplication, state transitions and history
+5. Signed webhook notifications, GitHub deployment ingestion and incident postmortems
+6. Telemetry ingestion, SLO analytics and deployment-to-incident correlation (next)
+7. Web dashboard, public status pages and production deployment
 
 
 ### Webhook notifications
