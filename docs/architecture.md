@@ -5,13 +5,13 @@
 
 ## Scope
 
-This document describes the current backend architecture: organisation identity and access control, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion and incident postmortems. API-key authentication remains supported alongside organisation-scoped user sessions. Telemetry ingestion, SLO analytics, deployment-to-incident correlation, dashboard integration and public status pages remain future work.
+This document describes the current backend architecture: organisation identity and access control, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion, incident postmortems and first-party telemetry ingestion. API-key authentication remains supported alongside organisation-scoped user sessions. SLO analytics, deployment-to-incident correlation, dashboard integration and public status pages remain future work.
 
 ## Runtime components
 
 - **FastAPI API:** authenticates either organisation API keys or user sessions and enforces scopes or membership roles.
-- **PostgreSQL:** stores organisations, users, memberships, sessions, invitations, audit events, API-key metadata, services, jobs and immutable check results.
-- **Worker:** claims due jobs with row locks, executes bounded HTTP checks and persists results.
+- **PostgreSQL:** stores organisations, users, memberships, sessions, invitations, audit events, API-key metadata, services, jobs, immutable check results, and tenant-scoped telemetry metric definitions, attribute series and timestamped samples.
+- **Worker:** claims due jobs with row locks, executes bounded HTTP checks, persists results, and performs periodic bounded telemetry retention cleanup.
 - **Alembic:** owns schema evolution; API startup does not mutate the schema.
 
 The worker claims jobs with `SELECT ... FOR UPDATE SKIP LOCKED`, allowing additional worker replicas without intentionally claiming the same queued row. A lease timestamp makes a job eligible for reclaim if a worker dies after claiming it.
@@ -108,6 +108,30 @@ A corrective-action assignee must be an active member of the same organisation. 
 
 Postmortem reads require `monitor:read`; creation, editing, publishing and action management require `monitor:write`.
 
+
+## Telemetry ingestion
+
+Telemetry is attached to a monitored service and is tenant-scoped through the service's organisation. Ingestion and query paths resolve the service using both its ID and the authenticated organisation; clients cannot submit an organisation ID, service ID, metric ID or series ID in the sample body.
+
+The first release stores numeric gauges and cumulative counters. Each service has stable metric definitions keyed by metric name; a metric's type and unit cannot be changed by a later ingestion request. A metric is divided into attribute series using a deterministic SHA-256 hash of canonical, key-sorted JSON attributes. Attribute values are strings and are intended for bounded dimensions, not arbitrary metadata or personal/request identifiers. Each sample is unique for its series and observation timestamp. Identical retries are idempotent; a conflicting value at an existing timestamp rejects the batch.
+
+Ingestion is atomic per request and bounded to 500 points. A service can define at most 100 metrics, and each metric can define at most 100 attribute series. Samples use UTC timestamps and are restricted by a small future-skew allowance and the configured retention window. Counter values are cumulative and non-negative; a decrease is preserved as a reset for downstream calculations rather than rewritten as a delta.
+
+API-key permissions are separate from monitor permissions: `telemetry:write` is required for ingestion and `telemetry:read` for metric catalog and raw sample queries. Owner/Admin/Member user roles receive both permissions; Viewer receives read-only access. The migration upgrades existing broad full-access API keys but leaves deliberately narrow keys unchanged.
+
+Raw queries require an exact metric name and a bounded time range, return ordered samples with series attributes, and use keyset pagination. The API does not aggregate, interpolate or downsample samples. Histograms, distributions, OTLP/Prometheus remote-write compatibility, alert rules and SLO calculations are future work.
+
+The worker deletes expired samples in bounded batches using the `observed_at` index. Empty series and metric definitions are reclaimed so cardinality limits can be reused. Cleanup takes the owning service row lock used by ingestion and re-checks emptiness before removing metadata, avoiding deletion of a series while a concurrent ingestion is creating a new sample. The default retention is 90 days and `TELEMETRY_RETENTION_DAYS` may be set from 7 to 365 days. One-shot worker execution performs one bounded cleanup batch; the continuous worker runs cleanup periodically.
+
+API routes:
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | `/api/v1/services/{id}/telemetry` | Ingest a bounded telemetry batch |
+| GET | `/api/v1/services/{id}/telemetry/metrics` | List service metric definitions and sample coverage |
+| GET | `/api/v1/services/{id}/telemetry/points` | Query raw samples by metric and time range |
+
+Alembic revision `0009_telemetry_ingestion` follows `0008_incident_postmortems`. It creates the three telemetry tables, constraints and lookup/retention indexes, and adds the dedicated scopes to existing broad API keys.
+
 | Method | Endpoint | Purpose |
 |---|---|---|
 | POST | `/api/v1/incidents/{id}/postmortem` | Create a draft for a resolved incident |
@@ -139,6 +163,9 @@ Alembic revision `0008_incident_postmortems` follows `0007_github_deployments` a
 - `notification_deliveries`: durable outbox rows with immutable payloads, idempotency keys, leases, automatic and manual retry counts, response metadata and retry scheduling.
 - `incident_postmortems`: one organisation-scoped draft or published review for each resolved incident, including narrative fields, publication metadata and user attribution.
 - `postmortem_actions`: corrective actions linked to a postmortem, with same-organisation assignees, optional due dates, progress status and completion metadata.
+- `telemetry_metrics`: organisation/service-scoped metric definitions with immutable gauge/counter type and unit.
+- `telemetry_series`: canonical attribute sets per metric, identified by a deterministic attribute hash.
+- `telemetry_points`: append-only numeric samples with UTC observation and server receipt timestamps.
 
 The latest status on `services` is a fast read projection; `service_checks` remains the historical record.
 
@@ -148,7 +175,7 @@ The latest status on `services` is a fast read projection; `service_checks` rema
 2. Add browser cookie sessions with CSRF protection when a web dashboard is introduced.
 3. Enforce external network egress policy in production infrastructure.
 4. Add configurable failure thresholds and flapping protection before incident creation.
-5. Add telemetry ingestion, SLO analytics and deployment-to-incident correlation; integrate postmortem workflows into the dashboard.
+5. Complete telemetry ingestion hardening, then add SLO analytics, deployment-to-incident correlation and postmortem dashboard integration.
 
 
 ## Deployment security requirements
