@@ -147,7 +147,7 @@ def test_alert_resolves_after_both_windows_fall_below_threshold(session_factory)
     state = _read_state(session_factory, policy_id)
     events = _read_events(session_factory, policy_id)
     assert state.status == "normal"
-    assert state.resolved_at == NOW + timedelta(seconds=61)
+    assert state.resolved_at.replace(tzinfo=UTC) == NOW + timedelta(seconds=61)
     assert [event.event_type for event in events] == ["firing", "resolved"]
     assert events[-1].details["reason"] == "burn_rate_thresholds_cleared"
 
