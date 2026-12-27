@@ -1812,7 +1812,7 @@ def create_app() -> FastAPI:
             pattern="^(queued|delivering|delivered|dead|cancelled)$",
         ),
         event_type: str | None = Query(
-            default=None, pattern="^slo\\\\.alert\\\\.(firing|resolved)$"
+            default=None, pattern="^slo[.]alert[.](firing|resolved)$"
         ),
         endpoint_id: str | None = Query(default=None, min_length=1, max_length=36),
         limit: int = Query(default=50, ge=1, le=200),
@@ -1830,7 +1830,9 @@ def create_app() -> FastAPI:
             filters.append(NotificationDelivery.event_type == event_type)
         if endpoint_id is not None:
             filters.append(NotificationDelivery.endpoint_id == endpoint_id)
-        total = db.scalar(select(func.count()).select_from(NotificationDelivery).where(*filters)) or 0
+        total = (
+            db.scalar(select(func.count()).select_from(NotificationDelivery).where(*filters)) or 0
+        )
         statement = (
             select(NotificationDelivery)
             .where(*filters)
