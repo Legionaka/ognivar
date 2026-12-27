@@ -2,7 +2,7 @@
 
 **An OGNIVAR Systems product.** OGNIVAR Monitor is an application reliability foundation for engineering teams. It registers HTTP/HTTPS services, schedules health checks, records availability history and processes monitoring work through a durable background queue.
 
-> **Telemetry ingestion and the first SLI calculation engine are complete; next: SLO reporting and error-budget analytics.** OGNIVAR Monitor includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, tenant-scoped telemetry ingestion/query APIs and probe-based availability/latency SLI calculations. Error budgets, burn rates, reporting endpoints, dashboards and public status pages remain future work, as does deployment-to-incident correlation.
+> **Telemetry ingestion, SLI calculations and tenant-scoped SLO APIs are implemented; next: error-budget analytics.** OGNIVAR Monitor includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, tenant-scoped telemetry ingestion/query APIs and probe-based availability/latency SLI calculations. Error budgets, burn rates, dashboards and public status pages remain future work, as does deployment-to-incident correlation.
 
 ## Identity
 
@@ -26,6 +26,7 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 - Create one postmortem per resolved incident, publish immutable narratives and track corrective actions with organisation-scoped assignees and due dates.
 - Ingest bounded batches of gauge and cumulative-counter telemetry, with tenant-scoped metric catalogs, time-range queries, idempotent samples and configurable retention.
 - Calculate rolling probe-based availability and latency SLIs from historical service checks, with explicit insufficient-data results.
+- Manage per-service SLOs through tenant-scoped create, list, retrieve, update and delete endpoints; retrieve on-demand SLI results through a read-scoped reporting endpoint.
 - Configure organisation-scoped HTTPS webhook endpoints for incident lifecycle events.
 - Queue signed webhook deliveries transactionally through a durable outbox with leases, idempotency keys, bounded retries and delivery history.
 - Inspect delivery details and tenant-scoped queue summaries; manually retry dead deliveries with audited, bounded recovery controls.

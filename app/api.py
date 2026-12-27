@@ -32,6 +32,7 @@ from app.models import (
     PostmortemAction,
     Service,
     ServiceCheck,
+    ServiceLevelObjective,
     User,
     WebhookEndpoint,
 )
@@ -66,13 +67,18 @@ from app.schemas import (
     PostmortemOut,
     PostmortemUpdate,
     ServiceCreate,
+    ServiceLevelObjectiveCreate,
+    ServiceLevelObjectiveOut,
+    ServiceLevelObjectiveUpdate,
     ServiceOut,
     ServiceUpdate,
+    SLIResultOut,
     WebhookEndpointCreate,
     WebhookEndpointIssuedOut,
     WebhookEndpointOut,
     WebhookEndpointUpdate,
 )
+from app.sli import calculate_sli
 from app.telemetry import router as telemetry_router
 
 FULL_SCOPES = sorted(API_KEY_SCOPES)
@@ -89,6 +95,24 @@ def _tenant_service(db: Session, service_id: str, organization_id: str) -> Servi
     if service is None:
         raise HTTPException(status_code=404, detail="Service not found")
     return service
+
+
+def _tenant_slo(
+    db: Session,
+    service_id: str,
+    slo_id: str,
+    organization_id: str,
+) -> ServiceLevelObjective:
+    objective = db.scalar(
+        select(ServiceLevelObjective).where(
+            ServiceLevelObjective.id == slo_id,
+            ServiceLevelObjective.service_id == service_id,
+            ServiceLevelObjective.organization_id == organization_id,
+        )
+    )
+    if objective is None:
+        raise HTTPException(status_code=404, detail="SLO not found")
+    return objective
 
 
 def _tenant_postmortem(
@@ -490,6 +514,175 @@ def create_app() -> FastAPI:
         db.commit()
         db.refresh(service)
         return service
+
+    @application.post(
+        "/api/v1/services/{service_id}/slos",
+        response_model=ServiceLevelObjectiveOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["slos"],
+    )
+    def create_slo(
+        service_id: str,
+        payload: ServiceLevelObjectiveCreate,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("slos:write")),
+    ) -> ServiceLevelObjective:
+        service = _tenant_service(db, service_id, principal.organization_id)
+        now = datetime.now(UTC)
+        objective = ServiceLevelObjective(
+            organization_id=principal.organization_id,
+            service_id=service.id,
+            **payload.model_dump(),
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(objective)
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An SLO with this name already exists for the service",
+            ) from exc
+        record_audit_event(
+            db,
+            principal.organization_id,
+            "slo.created",
+            "service_level_objective",
+            objective.id,
+            principal=principal,
+            details={"service_id": service.id, "name": objective.name},
+        )
+        db.commit()
+        db.refresh(objective)
+        return objective
+
+    @application.get(
+        "/api/v1/services/{service_id}/slos",
+        response_model=list[ServiceLevelObjectiveOut],
+        tags=["slos"],
+    )
+    def list_slos(
+        service_id: str,
+        limit: int = Query(default=50, ge=1, le=200),
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("slos:read")),
+    ) -> list[ServiceLevelObjective]:
+        service = _tenant_service(db, service_id, principal.organization_id)
+        return list(
+            db.scalars(
+                select(ServiceLevelObjective)
+                .where(
+                    ServiceLevelObjective.organization_id == principal.organization_id,
+                    ServiceLevelObjective.service_id == service.id,
+                )
+                .order_by(ServiceLevelObjective.created_at.desc(), ServiceLevelObjective.id)
+                .limit(limit)
+            )
+        )
+
+    @application.get(
+        "/api/v1/services/{service_id}/slos/{slo_id}",
+        response_model=ServiceLevelObjectiveOut,
+        tags=["slos"],
+    )
+    def get_slo(
+        service_id: str,
+        slo_id: str,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("slos:read")),
+    ) -> ServiceLevelObjective:
+        _tenant_service(db, service_id, principal.organization_id)
+        return _tenant_slo(db, service_id, slo_id, principal.organization_id)
+
+    @application.patch(
+        "/api/v1/services/{service_id}/slos/{slo_id}",
+        response_model=ServiceLevelObjectiveOut,
+        tags=["slos"],
+    )
+    def update_slo(
+        service_id: str,
+        slo_id: str,
+        payload: ServiceLevelObjectiveUpdate,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("slos:write")),
+    ) -> ServiceLevelObjective:
+        _tenant_service(db, service_id, principal.organization_id)
+        objective = _tenant_slo(db, service_id, slo_id, principal.organization_id)
+        changes = payload.model_dump(exclude_unset=True)
+        for field, value in changes.items():
+            setattr(objective, field, value)
+        objective.updated_at = datetime.now(UTC)
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An SLO with this name already exists for the service",
+            ) from exc
+        record_audit_event(
+            db,
+            principal.organization_id,
+            "slo.updated",
+            "service_level_objective",
+            objective.id,
+            principal=principal,
+            details={"service_id": service_id, "fields": sorted(changes)},
+        )
+        db.commit()
+        db.refresh(objective)
+        return objective
+
+    @application.delete(
+        "/api/v1/services/{service_id}/slos/{slo_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        tags=["slos"],
+    )
+    def delete_slo(
+        service_id: str,
+        slo_id: str,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("slos:write")),
+    ) -> Response:
+        _tenant_service(db, service_id, principal.organization_id)
+        objective = _tenant_slo(db, service_id, slo_id, principal.organization_id)
+        record_audit_event(
+            db,
+            principal.organization_id,
+            "slo.deleted",
+            "service_level_objective",
+            objective.id,
+            principal=principal,
+            details={"service_id": service_id, "name": objective.name},
+        )
+        db.delete(objective)
+        db.commit()
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @application.get(
+        "/api/v1/services/{service_id}/slos/{slo_id}/sli",
+        response_model=SLIResultOut,
+        tags=["slos"],
+    )
+    def get_slo_sli(
+        service_id: str,
+        slo_id: str,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("slos:read")),
+    ) -> SLIResultOut:
+        _tenant_service(db, service_id, principal.organization_id)
+        objective = _tenant_slo(db, service_id, slo_id, principal.organization_id)
+        if not objective.is_enabled:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A disabled SLO cannot be evaluated",
+            )
+        return SLIResultOut.model_validate(
+            calculate_sli(db, objective),
+            from_attributes=True,
+        )
 
     @application.post(
         "/api/v1/services/{service_id}/checks",

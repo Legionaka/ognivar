@@ -926,3 +926,18 @@ class GitHubWebhookAcceptedOut(BaseModel):
     accepted: bool
     duplicate: bool
     ignored: bool
+
+
+class SLIResultOut(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    objective_id: str
+    indicator_type: SLOIndicatorType
+    window_start: datetime
+    window_end: datetime
+    total_checks: int = Field(ge=0)
+    good_checks: int = Field(ge=0)
+    sli_percentage: Decimal | None
+    target_percentage: Decimal
+    status: Literal["calculated", "insufficient_data"]
+    meets_target: bool | None
