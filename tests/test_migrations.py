@@ -1036,9 +1036,7 @@ def test_postgresql_17_slo_alert_policy_migration_upgrade_downgrade_and_reupgrad
             )
             for foreign_key in inspector.get_foreign_keys("slo_alert_states")
         }
-        assert state_foreign_keys == {
-            (("policy_id",), "slo_alert_policies", ("id",), "CASCADE")
-        }
+        assert state_foreign_keys == {(("policy_id",), "slo_alert_policies", ("id",), "CASCADE")}
         event_foreign_keys = {
             (
                 tuple(foreign_key["constrained_columns"]),
@@ -1048,20 +1046,16 @@ def test_postgresql_17_slo_alert_policy_migration_upgrade_downgrade_and_reupgrad
             )
             for foreign_key in inspector.get_foreign_keys("slo_alert_events")
         }
-        assert event_foreign_keys == {
-            (("alert_state_id",), "slo_alert_states", ("id",), "CASCADE")
-        }
+        assert event_foreign_keys == {(("alert_state_id",), "slo_alert_states", ("id",), "CASCADE")}
         assert {
-            constraint["name"]
-            for constraint in inspector.get_check_constraints("slo_alert_states")
+            constraint["name"] for constraint in inspector.get_check_constraints("slo_alert_states")
         } == {
             "ck_slo_alert_states_status",
             "ck_slo_alert_states_check_counts",
             "ck_slo_alert_states_transition_count",
         }
         assert {
-            constraint["name"]
-            for constraint in inspector.get_check_constraints("slo_alert_events")
+            constraint["name"] for constraint in inspector.get_check_constraints("slo_alert_events")
         } == {
             "ck_slo_alert_events_type",
             "ck_slo_alert_events_transition_number",
@@ -1282,12 +1276,12 @@ def test_postgresql_17_slo_alert_policy_migration_upgrade_downgrade_and_reupgrad
             ).scalar_one()
         assert remaining == 0
         with migration_engine.connect() as connection:
-            assert connection.execute(
-                text("SELECT COUNT(*) FROM slo_alert_states")
-            ).scalar_one() == 0
-            assert connection.execute(
-                text("SELECT COUNT(*) FROM slo_alert_events")
-            ).scalar_one() == 0
+            assert (
+                connection.execute(text("SELECT COUNT(*) FROM slo_alert_states")).scalar_one() == 0
+            )
+            assert (
+                connection.execute(text("SELECT COUNT(*) FROM slo_alert_events")).scalar_one() == 0
+            )
 
         command.downgrade(config, "0010_service_level_objectives")
         inspector = inspect(migration_engine)

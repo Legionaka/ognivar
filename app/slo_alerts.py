@@ -179,10 +179,9 @@ def evaluate_due_slo_alerts(
             ):
                 continue
 
-            thresholds_met = (
-                short_window.burn_rate >= Decimal(policy.short_burn_rate_threshold)
-                and long_window.burn_rate >= Decimal(policy.long_burn_rate_threshold)
-            )
+            thresholds_met = short_window.burn_rate >= Decimal(
+                policy.short_burn_rate_threshold
+            ) and long_window.burn_rate >= Decimal(policy.long_burn_rate_threshold)
             details = {
                 "policy_id": policy.id,
                 "policy_name": policy.name,

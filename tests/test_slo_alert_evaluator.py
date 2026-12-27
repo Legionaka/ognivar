@@ -79,16 +79,12 @@ def _add_checks(session_factory, service_id, rows):
 
 def _read_state(session_factory, policy_id):
     with session_factory() as session:
-        return session.scalar(
-            select(SLOAlertState).where(SLOAlertState.policy_id == policy_id)
-        )
+        return session.scalar(select(SLOAlertState).where(SLOAlertState.policy_id == policy_id))
 
 
 def _read_events(session_factory, policy_id):
     with session_factory() as session:
-        state = session.scalar(
-            select(SLOAlertState).where(SLOAlertState.policy_id == policy_id)
-        )
+        state = session.scalar(select(SLOAlertState).where(SLOAlertState.policy_id == policy_id))
         if state is None:
             return []
         return list(
@@ -101,10 +97,7 @@ def _read_events(session_factory, policy_id):
 
 
 def _failing_checks():
-    return [
-        ("down", NOW - timedelta(seconds=20 + index))
-        for index in range(4)
-    ]
+    return [("down", NOW - timedelta(seconds=20 + index)) for index in range(4)]
 
 
 def test_due_policy_fires_once_when_both_burn_rate_thresholds_are_met(session_factory):
@@ -141,10 +134,7 @@ def test_alert_resolves_after_both_windows_fall_below_threshold(session_factory)
     _add_checks(
         session_factory,
         service_id,
-        [
-            ("up", NOW + timedelta(seconds=index))
-            for index in range(60)
-        ],
+        [("up", NOW + timedelta(seconds=index)) for index in range(60)],
     )
     assert (
         evaluate_due_slo_alerts(
