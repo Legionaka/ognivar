@@ -61,6 +61,7 @@ from app.schemas import (
     JobOut,
     NotificationDeliveryDetailOut,
     NotificationDeliveryOut,
+    NotificationDeliveryPageOut,
     NotificationDeliverySummaryOut,
     OrganizationCreate,
     OrganizationOut,
@@ -1798,6 +1799,48 @@ def create_app() -> FastAPI:
             statement = statement.where(NotificationDelivery.status == status_filter)
         statement = statement.order_by(NotificationDelivery.created_at.desc()).limit(limit)
         return list(db.scalars(statement))
+
+    @application.get(
+        "/api/v1/slo-notification-deliveries",
+        response_model=NotificationDeliveryPageOut,
+        tags=["notifications"],
+    )
+    def list_slo_notification_deliveries(
+        status_filter: str | None = Query(
+            default=None,
+            alias="status",
+            pattern="^(queued|delivering|delivered|dead|cancelled)$",
+        ),
+        event_type: str | None = Query(default=None, pattern="^slo[.]alert[.](firing|resolved)$"),
+        endpoint_id: str | None = Query(default=None, min_length=1, max_length=36),
+        limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("notifications:read")),
+    ) -> NotificationDeliveryPageOut:
+        filters = [
+            NotificationDelivery.organization_id == principal.organization_id,
+            NotificationDelivery.slo_alert_event_id.is_not(None),
+        ]
+        if status_filter is not None:
+            filters.append(NotificationDelivery.status == status_filter)
+        if event_type is not None:
+            filters.append(NotificationDelivery.event_type == event_type)
+        if endpoint_id is not None:
+            filters.append(NotificationDelivery.endpoint_id == endpoint_id)
+        total = (
+            db.scalar(select(func.count()).select_from(NotificationDelivery).where(*filters)) or 0
+        )
+        statement = (
+            select(NotificationDelivery)
+            .where(*filters)
+            .order_by(NotificationDelivery.created_at.desc(), NotificationDelivery.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+        return NotificationDeliveryPageOut(
+            items=list(db.scalars(statement)), total=total, limit=limit, offset=offset
+        )
 
     @application.get(
         "/api/v1/notification-deliveries/summary",
