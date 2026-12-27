@@ -98,7 +98,9 @@ def get_settings() -> Settings:
         database_url=normalize_database_url(raw_database_url),
         database_url_unpooled=normalize_database_url(raw_database_url_unpooled),
         ognivar_bootstrap_key=os.getenv("OGNIVAR_BOOTSTRAP_KEY", ""),
-        bootstrap_enabled=_env_bool("OGNIVAR_BOOTSTRAP_ENABLED", app_env.lower() not in {"production", "prod"}),
+        bootstrap_enabled=_env_bool(
+            "OGNIVAR_BOOTSTRAP_ENABLED", app_env.lower() not in {"production", "prod"}
+        ),
         ognivar_rate_limit_hash_key=(
             os.getenv("OGNIVAR_RATE_LIMIT_HASH_KEY") or os.getenv("OGNIVAR_BOOTSTRAP_KEY", "")
         ),
