@@ -1155,3 +1155,66 @@ class BurnRateResultOut(BaseModel):
     target_percentage: Decimal
     evaluated_at: datetime
     windows: list[BurnRateWindowOut]
+
+
+class ReliabilityServiceSummaryOut(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    total: int
+    enabled: int
+    disabled: int
+    up: int
+    down: int
+    unknown: int
+
+
+class ReliabilityIncidentSummaryOut(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    open: int
+    acknowledged: int
+    active_total: int
+    resolved_last_7_days: int
+
+
+class ReliabilitySLOSummaryOut(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    total: int
+    enabled: int
+    disabled: int
+    meeting_target: int
+    breaching_target: int
+    insufficient_data: int
+
+
+class ReliabilitySLOAlertSummaryOut(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    firing: int
+    warning: int
+    critical: int
+
+
+class ReliabilityActiveIncidentOut(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    id: str
+    service_id: str
+    service_name: str
+    status: Literal["open", "acknowledged"]
+    failure_count: int
+    started_at: datetime
+    last_failure_at: datetime
+    acknowledged_at: datetime | None
+
+
+class ReliabilityOverviewOut(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    generated_at: datetime
+    services: ReliabilityServiceSummaryOut
+    incidents: ReliabilityIncidentSummaryOut
+    slos: ReliabilitySLOSummaryOut
+    slo_alerts: ReliabilitySLOAlertSummaryOut
+    active_incidents: list[ReliabilityActiveIncidentOut]

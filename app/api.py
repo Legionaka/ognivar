@@ -42,6 +42,7 @@ from app.models import (
     WebhookEndpoint,
 )
 from app.notifications import derive_signing_secret, enqueue_incident_event
+from app.reliability import build_reliability_overview
 from app.schemas import (
     APIKeyCreate,
     APIKeyIssuedOut,
@@ -63,6 +64,7 @@ from app.schemas import (
     NotificationDeliveryOut,
     NotificationDeliveryPageOut,
     NotificationDeliverySummaryOut,
+    ReliabilityOverviewOut,
     OrganizationCreate,
     OrganizationOut,
     OrganizationProvisionedOut,
@@ -97,6 +99,18 @@ from app.telemetry import router as telemetry_router
 
 FULL_SCOPES = sorted(API_KEY_SCOPES)
 MAX_MANUAL_NOTIFICATION_RETRIES = 3
+
+
+def require_reliability_read(
+    principal: Principal = Depends(require_scope("monitor:read")),
+) -> Principal:
+    """Require both service and SLO read permissions for the combined dashboard."""
+    if "slos:read" not in principal.scopes:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Credential does not have the required permission: slos:read",
+        )
+    return principal
 
 
 def _tenant_service(db: Session, service_id: str, organization_id: str) -> Service:
@@ -519,6 +533,18 @@ def create_app() -> FastAPI:
             .limit(limit)
         )
         return list(db.scalars(statement))
+
+    @application.get(
+        "/api/v1/reliability/overview",
+        response_model=ReliabilityOverviewOut,
+        tags=["reliability"],
+    )
+    def get_reliability_overview(
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_reliability_read),
+    ) -> ReliabilityOverviewOut:
+        """Return tenant-wide health aggregates and a bounded active-incident preview."""
+        return build_reliability_overview(db, principal.organization_id)
 
     @application.get(
         "/api/v1/services/{service_id}",

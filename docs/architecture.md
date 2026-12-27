@@ -5,7 +5,7 @@
 
 ## Scope
 
-This document describes the current backend architecture: organisation identity and access control, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, first-party telemetry ingestion, tenant-scoped SLO configuration and management/reporting APIs, an internal probe-based SLI service, on-demand error-budget and multi-window burn-rate engines, and tenant-safe SLO alert-policy configuration with scoped CRUD endpoints. API-key authentication remains supported alongside organisation-scoped user sessions. Scheduled alert evaluation, alert-state/history handling, SLO notification integration, deployment-to-incident correlation, dashboard integration and public status pages remain future work.
+This document describes the current backend architecture: organisation identity and access control, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, first-party telemetry ingestion, tenant-scoped SLO configuration and management/reporting APIs, an internal probe-based SLI service, on-demand error-budget and multi-window burn-rate engines, tenant-safe SLO alert-policy configuration, scheduled alert evaluation and lifecycle history, SLO webhook delivery analytics, and the tenant-scoped reliability dashboard overview API. API-key authentication remains supported alongside organisation-scoped user sessions. The browser dashboard, deployment-to-incident correlation and public status pages remain future work.
 
 ## Runtime components
 
@@ -204,3 +204,18 @@ Incident-opened, acknowledged and resolved transitions enqueue matching deliveri
 Webhook delivery reuses the public-target validation boundary: each attempt resolves DNS once, rejects any non-public address in the answer, connects to a pinned IP and retains TLS verification for the configured hostname. Redirects and proxies are disabled. Endpoint deactivation prevents subsequent queued attempts; a request already in flight may finish. Delivery history remains tenant-scoped and records status, automatic attempts, manual retry count, timestamps and sanitized failure details. The API exposes an aggregate status summary and a detail view containing the immutable event payload. Only dead deliveries can be manually retried, and only while the endpoint remains enabled and subscribed to the event. Manual retries are capped at three per delivery, retain the original idempotency key and attempt count, and create an audit event. A manual retry schedules one additional attempt; if that attempt fails, the delivery returns to dead rather than silently entering an unbounded retry cycle.
 
 The deployment signing key is not included in database backups. Store it in the deployment secret manager and back it up independently. A missing or weak key prevents webhook endpoint creation and delivery signing but does not affect monitor checks or API readiness.
+
+
+## Reliability dashboard overview API
+
+`GET /api/v1/reliability/overview` returns a read-only tenant snapshot. It requires both `monitor:read` and `slos:read`; the combined permission prevents a service-only API key from reading SLO information. Every aggregate and preview query is constrained to the authenticated organisation.
+
+The response contains:
+
+- Service counts: total, enabled/disabled and current up/down/unknown status. Status counts include paused services; enabled/disabled is reported separately.
+- Incident counts: open, acknowledged, active total and incidents resolved during the preceding seven days.
+- SLO counts: total and enabled/disabled objectives, plus enabled objectives meeting target, breaching target or lacking observations. SLI classification uses the same recorded-probe and five-decimal rounding rules as the SLI endpoint. Disabled objectives are not evaluated.
+- Firing SLO alert counts, split by warning and critical policy severity. Disabled policies and disabled objectives are excluded from the firing summary.
+- A preview of at most the 10 most recently started active incidents, including the service name and lifecycle timestamps. Use the incident and SLO APIs for full detail and pagination.
+
+The endpoint calculates one generated-at timestamp per response. SLO calculations use up to three grouped database aggregates, one for each supported 7-, 30- and 90-day window, rather than issuing one query per objective. No dashboard-specific tables, migrations, caches or scheduled aggregates are introduced.
