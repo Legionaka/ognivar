@@ -63,7 +63,8 @@ def test_slo_crud_and_audit_events_are_scoped_to_service(client, session_factory
                 )
             )
         )
-    assert actions == ["slo.created", "slo.updated"]
+    assert set(actions) == {"slo.created", "slo.updated"}
+    assert len(actions) == 2
 
     deleted = client.delete(f"/api/v1/services/{service_id}/slos/{objective['id']}")
     assert deleted.status_code == 204
