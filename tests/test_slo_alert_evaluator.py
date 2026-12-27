@@ -444,6 +444,7 @@ def test_slo_delivery_analytics_counts_current_outbox_state(client, session_fact
     ).json()
     headers = {"X-API-Key": tenant["api_key"]["key"]}
     assert client.get(path, headers=headers).json() == empty.json()
-    assert (
-        client.get(path, headers=headers, params={"endpoint_id": endpoint_id}).json() == empty.json()
+    filtered_tenant = client.get(
+        path, headers=headers, params={"endpoint_id": endpoint_id}
     )
+    assert filtered_tenant.json() == empty.json()
