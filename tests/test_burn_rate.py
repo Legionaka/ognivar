@@ -67,10 +67,7 @@ def test_multiple_windows_compare_short_and_long_term_burn_rates(session_factory
     objective = _objective(session_factory)
     rows = [("up", 10.0, NOW - timedelta(minutes=index)) for index in range(9)]
     rows.append(("down", None, NOW - timedelta(minutes=10)))
-    rows.extend(
-        ("up", 10.0, NOW - timedelta(hours=2, minutes=index))
-        for index in range(10)
-    )
+    rows.extend(("up", 10.0, NOW - timedelta(hours=2, minutes=index)) for index in range(10))
     _add_checks(session_factory, objective.service_id, rows)
 
     result = _calculate(
@@ -95,10 +92,7 @@ def test_sustained_high_error_rate_produces_high_burn_rate(session_factory):
     _add_checks(
         session_factory,
         objective.service_id,
-        [
-            ("down", None, NOW - timedelta(minutes=index))
-            for index in range(4)
-        ],
+        [("down", None, NOW - timedelta(minutes=index)) for index in range(4)],
     )
 
     result = _calculate(
@@ -115,10 +109,7 @@ def test_no_errors_produces_zero_burn_rate(session_factory):
     _add_checks(
         session_factory,
         objective.service_id,
-        [
-            ("up", 10.0, NOW - timedelta(minutes=index))
-            for index in range(4)
-        ],
+        [("up", 10.0, NOW - timedelta(minutes=index)) for index in range(4)],
     )
 
     result = _calculate(
