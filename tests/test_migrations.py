@@ -932,7 +932,6 @@ def test_postgresql_17_slo_migration_upgrade_downgrade_and_reupgrade(monkeypatch
         admin_engine.dispose()
 
 
-
 def test_postgresql_17_slo_alert_policy_migration_upgrade_downgrade_and_reupgrade(monkeypatch):
     database_url = os.getenv("OGNIVAR_TEST_POSTGRES_URL")
     if not database_url:
