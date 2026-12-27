@@ -13,6 +13,7 @@ from app.models import (
     SLOAlertPolicy,
     SLOAlertState,
 )
+from app.notifications import enqueue_slo_alert_event
 
 DEFAULT_EVALUATION_INTERVAL_SECONDS = 60
 
@@ -24,17 +25,26 @@ def _record_transition(
     event_type: str,
     details: dict,
     occurred_at: datetime,
+    policy: SLOAlertPolicy,
+    objective: ServiceLevelObjective,
 ) -> None:
-    """Persist exactly one event for a state transition while its policy row is locked."""
+    """Persist a transition and enqueue its webhook deliveries atomically."""
     state.transition_count += 1
-    session.add(
-        SLOAlertEvent(
-            alert_state_id=state.id,
-            transition_number=state.transition_count,
-            event_type=event_type,
-            details=details,
-            created_at=occurred_at,
-        )
+    alert_event = SLOAlertEvent(
+        alert_state_id=state.id,
+        transition_number=state.transition_count,
+        event_type=event_type,
+        details=details,
+        created_at=occurred_at,
+    )
+    session.add(alert_event)
+    session.flush()
+    enqueue_slo_alert_event(
+        session,
+        policy=policy,
+        objective=objective,
+        alert_event=alert_event,
+        occurred_at=occurred_at,
     )
 
 
@@ -149,6 +159,8 @@ def evaluate_due_slo_alerts(
                             "severity": policy.severity,
                         },
                         occurred_at=evaluated_at,
+                        policy=policy,
+                        objective=objective,
                     )
                 continue
 
@@ -206,6 +218,8 @@ def evaluate_due_slo_alerts(
                     event_type="firing",
                     details=details | {"reason": "burn_rate_thresholds_exceeded"},
                     occurred_at=evaluated_at,
+                    policy=policy,
+                    objective=objective,
                 )
             elif not thresholds_met and state.status == "firing":
                 state.status = "normal"
