@@ -98,8 +98,8 @@ from app.schemas import (
     WebhookEndpointUpdate,
 )
 from app.sli import calculate_sli
-from app.telemetry import router as telemetry_router
 from app.status_pages import router as status_pages_router
+from app.telemetry import router as telemetry_router
 
 FULL_SCOPES = sorted(API_KEY_SCOPES)
 MAX_MANUAL_NOTIFICATION_RETRIES = 3
