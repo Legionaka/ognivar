@@ -1,5 +1,6 @@
 import uuid
 from datetime import UTC, datetime
+from decimal import Decimal
 
 from sqlalchemy import (
     JSON,
@@ -8,8 +9,10 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -39,6 +42,11 @@ class Organization(Base):
     )
     api_keys: Mapped[list["APIKey"]] = relationship(
         back_populates="organization", cascade="all, delete-orphan"
+    )
+    service_level_objectives: Mapped[list["ServiceLevelObjective"]] = relationship(
+        back_populates="organization",
+        cascade="all, delete-orphan",
+        foreign_keys="ServiceLevelObjective.organization_id",
     )
 
 
@@ -190,6 +198,12 @@ class APIKey(Base):
 class Service(Base):
     __tablename__ = "services"
     __table_args__ = (
+        Index(
+            "uq_services_organization_service",
+            "organization_id",
+            "id",
+            unique=True,
+        ),
         Index("ix_services_monitor_due", "monitor_enabled", "next_check_at"),
         Index("ix_services_organization_created", "organization_id", "created_at"),
     )
@@ -223,6 +237,79 @@ class Service(Base):
     )
     jobs: Mapped[list["CheckJob"]] = relationship(
         back_populates="service", cascade="all, delete-orphan"
+    )
+    service_level_objectives: Mapped[list["ServiceLevelObjective"]] = relationship(
+        back_populates="service",
+        cascade="all, delete-orphan",
+        foreign_keys="ServiceLevelObjective.service_id",
+    )
+
+
+class ServiceLevelObjective(Base):
+    __tablename__ = "service_level_objectives"
+    __table_args__ = (
+        CheckConstraint(
+            "indicator_type IN ('availability', 'latency')",
+            name="ck_service_level_objectives_indicator_type",
+        ),
+        CheckConstraint(
+            "target_percentage > 0 AND target_percentage < 100",
+            name="ck_service_level_objectives_target_percentage",
+        ),
+        CheckConstraint(
+            "window_days IN (7, 30, 90)",
+            name="ck_service_level_objectives_window_days",
+        ),
+        CheckConstraint(
+            "(indicator_type = 'availability' AND latency_threshold_ms IS NULL) OR "
+            "(indicator_type = 'latency' AND latency_threshold_ms IS NOT NULL "
+            "AND latency_threshold_ms > 0)",
+            name="ck_service_level_objectives_latency_threshold",
+        ),
+        UniqueConstraint(
+            "organization_id",
+            "service_id",
+            "name",
+            name="uq_service_level_objectives_organization_service_name",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "service_id"],
+            ["services.organization_id", "services.id"],
+            ondelete="CASCADE",
+            name="fk_service_level_objectives_service_tenant",
+        ),
+        Index(
+            "ix_slos_organization_service_enabled",
+            "organization_id",
+            "service_id",
+            "is_enabled",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    service_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    indicator_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    target_percentage: Mapped[Decimal] = mapped_column(Numeric(7, 5), nullable=False)
+    window_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    latency_threshold_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    organization: Mapped[Organization] = relationship(
+        back_populates="service_level_objectives", foreign_keys=[organization_id]
+    )
+    service: Mapped[Service] = relationship(
+        back_populates="service_level_objectives", foreign_keys=[service_id]
     )
 
 

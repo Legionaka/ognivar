@@ -24,13 +24,24 @@ API_KEY_SCOPES = frozenset(
         "deployments:manage",
         "telemetry:read",
         "telemetry:write",
+        "slos:read",
+        "slos:write",
     }
 )
 ROLE_SCOPES = {
     "owner": API_KEY_SCOPES,
     "admin": API_KEY_SCOPES,
-    "member": frozenset({"monitor:read", "monitor:write", "telemetry:read", "telemetry:write"}),
-    "viewer": frozenset({"monitor:read", "telemetry:read"}),
+    "member": frozenset(
+        {
+            "monitor:read",
+            "monitor:write",
+            "telemetry:read",
+            "telemetry:write",
+            "slos:read",
+            "slos:write",
+        }
+    ),
+    "viewer": frozenset({"monitor:read", "telemetry:read", "slos:read"}),
 }
 
 

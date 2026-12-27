@@ -49,6 +49,8 @@ def session_factory():
                     "deployments:manage",
                     "telemetry:read",
                     "telemetry:write",
+                    "slos:read",
+                    "slos:write",
                 ],
                 created_at=datetime.now(UTC),
             )

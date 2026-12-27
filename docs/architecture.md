@@ -5,12 +5,12 @@
 
 ## Scope
 
-This document describes the current backend architecture: organisation identity and access control, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion, incident postmortems and first-party telemetry ingestion. API-key authentication remains supported alongside organisation-scoped user sessions. SLO analytics, deployment-to-incident correlation, dashboard integration and public status pages remain future work.
+This document describes the current backend architecture: organisation identity and access control, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, first-party telemetry ingestion and the persistent SLO configuration foundation. API-key authentication remains supported alongside organisation-scoped user sessions. SLI calculations, error budgets, burn rates, deployment-to-incident correlation, dashboard integration and public status pages remain future work.
 
 ## Runtime components
 
 - **FastAPI API:** authenticates either organisation API keys or user sessions and enforces scopes or membership roles.
-- **PostgreSQL:** stores organisations, users, memberships, sessions, invitations, audit events, API-key metadata, services, jobs, immutable check results, and tenant-scoped telemetry metric definitions, attribute series and timestamped samples.
+- **PostgreSQL:** stores organisations, users, memberships, sessions, invitations, audit events, API-key metadata, services, SLO definitions, jobs, immutable check results, and tenant-scoped telemetry metric definitions, attribute series and timestamped samples.
 - **Worker:** claims due jobs with row locks, executes bounded HTTP checks, persists results, and performs periodic bounded telemetry retention cleanup.
 - **Alembic:** owns schema evolution; API startup does not mutate the schema.
 
@@ -121,6 +121,14 @@ API-key permissions are separate from monitor permissions: `telemetry:write` is 
 
 Raw queries require an exact metric name and a bounded time range, return ordered samples with series attributes, and use keyset pagination. The API does not aggregate, interpolate or downsample samples. Histograms, distributions, OTLP/Prometheus remote-write compatibility, alert rules and SLO calculations are future work.
 
+## SLO data model foundation
+
+The service-level objective foundation stores tenant-owned SLO configuration against an existing monitored service. Its database ownership constraint pairs the objective's organisation and service IDs against that service's organisation/service key, preventing cross-organisation service references even if application code is bypassed. Objective names are unique within an organisation and service. The model stores indicator type, decimal target percentage, supported rolling-window length, optional latency threshold, enabled state and UTC creation/update timestamps.
+
+Supported indicators are availability and latency. Targets must be greater than 0 and less than 100 percent; rolling windows are 7, 30 or 90 days. Availability objectives require a null latency threshold. Latency objectives require a positive threshold in milliseconds. Dedicated `slos:read` and `slos:write` API-key scopes are registered; Owner/Admin/Member user roles receive both, while Viewer receives read only. Full-access legacy API keys are backfilled during migration and narrow keys retain their existing scope lists.
+
+This release is a persistence and validation foundation, not an analytics implementation. It does not expose objective-management API routes and does not calculate SLIs, compliance, error budgets or burn rates. See [docs/slo.md](slo.md) for the scope and field rules.
+
 The worker deletes expired samples in bounded batches using the `observed_at` index. Empty series and metric definitions are reclaimed so cardinality limits can be reused. Cleanup takes the owning service row lock used by ingestion and re-checks emptiness before removing metadata, avoiding deletion of a series while a concurrent ingestion is creating a new sample. The default retention is 90 days and `TELEMETRY_RETENTION_DAYS` may be set from 7 to 365 days. One-shot worker execution performs one bounded cleanup batch; the continuous worker runs cleanup periodically.
 
 API routes:
@@ -131,6 +139,8 @@ API routes:
 | GET | `/api/v1/services/{id}/telemetry/points` | Query raw samples by metric and time range |
 
 Alembic revision `0009_telemetry_ingestion` follows `0008_incident_postmortems`. It creates the three telemetry tables, constraints and lookup/retention indexes, and adds the dedicated scopes to existing broad API keys.
+
+Alembic revision `0010_service_level_objectives` follows `0009_telemetry_ingestion`. It adds the tenant-scoped SLO configuration table and integrity constraints, and backfills SLO scopes onto broad API keys only.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
@@ -166,6 +176,7 @@ Alembic revision `0008_incident_postmortems` follows `0007_github_deployments` a
 - `telemetry_metrics`: organisation/service-scoped metric definitions with immutable gauge/counter type and unit.
 - `telemetry_series`: canonical attribute sets per metric, identified by a deterministic attribute hash.
 - `telemetry_points`: append-only numeric samples with UTC observation and server receipt timestamps.
+- `service_level_objectives`: organisation/service-owned objective configuration with exact-decimal targets, supported rolling windows and indicator-specific threshold validation.
 
 The latest status on `services` is a fast read projection; `service_checks` remains the historical record.
 
@@ -175,7 +186,7 @@ The latest status on `services` is a fast read projection; `service_checks` rema
 2. Add browser cookie sessions with CSRF protection when a web dashboard is introduced.
 3. Enforce external network egress policy in production infrastructure.
 4. Add configurable failure thresholds and flapping protection before incident creation.
-5. Complete telemetry ingestion hardening, then add SLO analytics, deployment-to-incident correlation and postmortem dashboard integration.
+5. Add SLI calculations, error-budget and burn-rate analytics on top of the SLO foundation, then implement deployment-to-incident correlation and postmortem dashboard integration.
 
 
 ## Deployment security requirements
