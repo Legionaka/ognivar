@@ -52,10 +52,12 @@ Example Nginx policy fragment (illustrative; adapt and test in the correct http/
 
     server {
         location = /api/v1/auth/login {
+            limit_req zone=ognivar_general burst=40 nodelay;
             limit_req zone=ognivar_login burst=5 nodelay;
             proxy_pass http://127.0.0.1:8000;
         }
         location = /api/v1/auth/bootstrap-owner {
+            limit_req zone=ognivar_general burst=40 nodelay;
             limit_req zone=ognivar_bootstrap burst=2 nodelay;
             proxy_pass http://127.0.0.1:8000;
         }
@@ -73,7 +75,7 @@ Example Nginx policy fragment (illustrative; adapt and test in the correct http/
         }
     }
 
-This fragment is not a complete virtual host: production configuration must also define TLS, upstream health, timeouts, forwarding headers and access logging. Add a separate limit for the invitation-acceptance route after confirming the exact route path in the deployed API. IP limits alone do not prevent distributed abuse; add account/organisation controls at a gateway or dedicated rate-limit service. If multiple ingress instances are used, use shared counters rather than independent local buckets.
+This fragment is not a complete virtual host: production configuration must also define TLS, upstream health, timeouts, forwarding headers and access logging. The example applies a stricter limit to the invitation-acceptance route as well. IP limits alone do not prevent distributed abuse; add account/organisation controls at a gateway or dedicated rate-limit service. If multiple ingress instances are used, use shared counters rather than independent local buckets.
 
 Do not enable proxy-header trust for arbitrary client networks. Uvicorn must trust only the actual proxy address(es); never use an unrestricted trusted-host setting on a publicly reachable listener.
 
