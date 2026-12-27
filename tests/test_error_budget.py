@@ -1,8 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-import pytest
-
 from app.error_budget import calculate_error_budget
 from app.models import Service, ServiceCheck, ServiceLevelObjective
 
