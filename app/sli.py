@@ -1,12 +1,11 @@
 """Calculate probe-based service-level indicators from historical checks."""
 
-import math
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Literal
 
-from sqlalchemy import select
+from sqlalchemy import and_, case, func, select
 from sqlalchemy.orm import Session
 
 from app.models import ServiceCheck, ServiceLevelObjective
@@ -41,6 +40,7 @@ def calculate_sli(
 
     Only recorded probes are observations: missing or missed probes are not
     synthesized as downtime. An empty window is explicitly insufficient data.
+    Counts are aggregated in the database to avoid loading unbounded history.
     """
     window_end = now or datetime.now(UTC)
     if window_end.tzinfo is None or window_end.utcoffset() is None:
@@ -57,28 +57,29 @@ def calculate_sli(
         raise ValueError("Latency objectives require a positive threshold")
 
     window_start = window_end - timedelta(days=objective.window_days)
-    checks = list(
-        db.scalars(
-            select(ServiceCheck).where(
-                ServiceCheck.service_id == objective.service_id,
-                ServiceCheck.created_at >= window_start,
-                ServiceCheck.created_at <= window_end,
-            )
-        )
-    )
-
-    total_checks = len(checks)
     if objective.indicator_type == "availability":
-        good_checks = sum(check.status == "up" for check in checks)
+        is_good = ServiceCheck.status == "up"
     else:
         threshold = objective.latency_threshold_ms
-        good_checks = sum(
-            check.status == "up"
-            and check.latency_ms is not None
-            and math.isfinite(check.latency_ms)
-            and 0 <= check.latency_ms <= threshold
-            for check in checks
+        is_good = and_(
+            ServiceCheck.status == "up",
+            ServiceCheck.latency_ms.is_not(None),
+            ServiceCheck.latency_ms >= 0,
+            ServiceCheck.latency_ms <= threshold,
         )
+
+    total_checks, good_checks = db.execute(
+        select(
+            func.count(ServiceCheck.id),
+            func.coalesce(func.sum(case((is_good, 1), else_=0)), 0),
+        ).where(
+            ServiceCheck.service_id == objective.service_id,
+            ServiceCheck.created_at >= window_start,
+            ServiceCheck.created_at <= window_end,
+        )
+    ).one()
+    total_checks = int(total_checks)
+    good_checks = int(good_checks)
 
     if total_checks == 0:
         return SLIResult(
