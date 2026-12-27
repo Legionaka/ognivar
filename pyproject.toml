@@ -46,6 +46,7 @@ known-first-party = ["app"]
 "app/api.py" = ["B008"]
 "app/auth.py" = ["B008"]
 "app/identity.py" = ["B008"]
+"app/status_pages.py" = ["B008"]
 
 [tool.ruff.format]
 quote-style = "double"
