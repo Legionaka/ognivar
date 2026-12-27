@@ -391,6 +391,100 @@ class SLOAlertPolicy(Base):
     )
 
     slo: Mapped[ServiceLevelObjective] = relationship(back_populates="alert_policies")
+    alert_state: Mapped["SLOAlertState | None"] = relationship(
+        back_populates="policy",
+        cascade="all, delete-orphan",
+        uselist=False,
+    )
+
+
+class SLOAlertState(Base):
+    __tablename__ = "slo_alert_states"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('normal', 'firing')",
+            name="ck_slo_alert_states_status",
+        ),
+        CheckConstraint(
+            "short_total_checks >= 0 AND long_total_checks >= 0",
+            name="ck_slo_alert_states_check_counts",
+        ),
+        CheckConstraint(
+            "transition_count >= 0",
+            name="ck_slo_alert_states_transition_count",
+        ),
+        UniqueConstraint("policy_id", name="uq_slo_alert_states_policy"),
+        Index("ix_slo_alert_states_due", "next_evaluation_at", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    policy_id: Mapped[str] = mapped_column(
+        ForeignKey("slo_alert_policies.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="normal")
+    short_burn_rate: Mapped[Decimal | None] = mapped_column(Numeric(14, 5), nullable=True)
+    long_burn_rate: Mapped[Decimal | None] = mapped_column(Numeric(14, 5), nullable=True)
+    short_total_checks: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
+    long_total_checks: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
+    last_evaluated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    next_evaluation_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    fired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    transition_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    policy: Mapped[SLOAlertPolicy] = relationship(back_populates="alert_state")
+    events: Mapped[list["SLOAlertEvent"]] = relationship(
+        back_populates="alert_state",
+        cascade="all, delete-orphan",
+        order_by="SLOAlertEvent.transition_number",
+    )
+
+
+class SLOAlertEvent(Base):
+    __tablename__ = "slo_alert_events"
+    __table_args__ = (
+        CheckConstraint(
+            "event_type IN ('firing', 'resolved')",
+            name="ck_slo_alert_events_type",
+        ),
+        CheckConstraint(
+            "transition_number > 0",
+            name="ck_slo_alert_events_transition_number",
+        ),
+        UniqueConstraint(
+            "alert_state_id",
+            "transition_number",
+            name="uq_slo_alert_events_state_transition",
+        ),
+        Index("ix_slo_alert_events_state_created", "alert_state_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    alert_state_id: Mapped[str] = mapped_column(
+        ForeignKey("slo_alert_states.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    transition_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    event_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    details: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+    alert_state: Mapped[SLOAlertState] = relationship(back_populates="events")
 
 
 class ServiceCheck(Base):

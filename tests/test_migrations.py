@@ -1024,6 +1024,62 @@ def test_postgresql_17_slo_alert_policy_migration_upgrade_downgrade_and_reupgrad
         command.upgrade(config, "head")
         inspector = inspect(migration_engine)
         assert inspector.has_table("slo_alert_policies")
+        assert inspector.has_table("slo_alert_states")
+        assert inspector.has_table("slo_alert_events")
+
+        state_foreign_keys = {
+            (
+                tuple(foreign_key["constrained_columns"]),
+                foreign_key["referred_table"],
+                tuple(foreign_key["referred_columns"]),
+                foreign_key["options"].get("ondelete"),
+            )
+            for foreign_key in inspector.get_foreign_keys("slo_alert_states")
+        }
+        assert state_foreign_keys == {
+            (("policy_id",), "slo_alert_policies", ("id",), "CASCADE")
+        }
+        event_foreign_keys = {
+            (
+                tuple(foreign_key["constrained_columns"]),
+                foreign_key["referred_table"],
+                tuple(foreign_key["referred_columns"]),
+                foreign_key["options"].get("ondelete"),
+            )
+            for foreign_key in inspector.get_foreign_keys("slo_alert_events")
+        }
+        assert event_foreign_keys == {
+            (("alert_state_id",), "slo_alert_states", ("id",), "CASCADE")
+        }
+        assert {
+            constraint["name"]
+            for constraint in inspector.get_check_constraints("slo_alert_states")
+        } == {
+            "ck_slo_alert_states_status",
+            "ck_slo_alert_states_check_counts",
+            "ck_slo_alert_states_transition_count",
+        }
+        assert {
+            constraint["name"]
+            for constraint in inspector.get_check_constraints("slo_alert_events")
+        } == {
+            "ck_slo_alert_events_type",
+            "ck_slo_alert_events_transition_number",
+        }
+        assert "uq_slo_alert_states_policy" in {
+            constraint["name"]
+            for constraint in inspector.get_unique_constraints("slo_alert_states")
+        }
+        assert "uq_slo_alert_events_state_transition" in {
+            constraint["name"]
+            for constraint in inspector.get_unique_constraints("slo_alert_events")
+        }
+        assert "ix_slo_alert_states_due" in {
+            index["name"] for index in inspector.get_indexes("slo_alert_states")
+        }
+        assert "ix_slo_alert_events_state_created" in {
+            index["name"] for index in inspector.get_indexes("slo_alert_events")
+        }
 
         columns = {column["name"]: column for column in inspector.get_columns("slo_alert_policies")}
         for column_name in ("short_burn_rate_threshold", "long_burn_rate_threshold"):
@@ -1106,6 +1162,89 @@ def test_postgresql_17_slo_alert_policy_migration_upgrade_downgrade_and_reupgrad
             ).scalar_one()
         assert str(saved_threshold) == "14.4000"
 
+        state_id = str(uuid.uuid4())
+        event_id = str(uuid.uuid4())
+        with migration_engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO slo_alert_states (
+                        id, policy_id, status, short_burn_rate, long_burn_rate,
+                        short_total_checks, long_total_checks, last_evaluated_at,
+                        next_evaluation_at, fired_at, resolved_at, transition_count,
+                        created_at, updated_at
+                    ) VALUES (
+                        :id, :policy_id, 'firing', 12.50000, 7.25000,
+                        12, 24, :now, :next_at, :now, NULL, 1, :now, :now
+                    )
+                    """
+                ),
+                {
+                    "id": state_id,
+                    "policy_id": valid_policy["id"],
+                    "now": now,
+                    "next_at": now + timedelta(minutes=1),
+                },
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO slo_alert_events (
+                        id, alert_state_id, transition_number, event_type, details, created_at
+                    ) VALUES (
+                        :id, :state_id, 1, 'firing',
+                        '{"reason":"burn_rate_thresholds_exceeded"}', :now
+                    )
+                    """
+                ),
+                {"id": event_id, "state_id": state_id, "now": now},
+            )
+            saved_state = connection.execute(
+                text("SELECT status, transition_count FROM slo_alert_states WHERE id = :id"),
+                {"id": state_id},
+            ).one()
+        assert tuple(saved_state) == ("firing", 1)
+
+        with pytest.raises(IntegrityError):
+            with migration_engine.begin() as connection:
+                connection.execute(
+                    text(
+                        """
+                        INSERT INTO slo_alert_states (
+                            id, policy_id, status, short_total_checks, long_total_checks,
+                            last_evaluated_at, next_evaluation_at, transition_count,
+                            created_at, updated_at
+                        ) VALUES (
+                            :id, :policy_id, 'normal', 0, 0, :now, :now, 0, :now, :now
+                        )
+                        """
+                    ),
+                    {
+                        "id": str(uuid.uuid4()),
+                        "policy_id": valid_policy["id"],
+                        "now": now,
+                    },
+                )
+
+        with pytest.raises(IntegrityError):
+            with migration_engine.begin() as connection:
+                connection.execute(
+                    text(
+                        """
+                        INSERT INTO slo_alert_events (
+                            id, alert_state_id, transition_number, event_type, details, created_at
+                        ) VALUES (
+                            :id, :state_id, 1, 'resolved', '{}', :now
+                        )
+                        """
+                    ),
+                    {
+                        "id": str(uuid.uuid4()),
+                        "state_id": state_id,
+                        "now": now,
+                    },
+                )
+
         invalid_policies = [
             {"severity": "info", "name": "Bad severity"},
             {"short_window_seconds": 0, "name": "Bad short window"},
@@ -1142,16 +1281,29 @@ def test_postgresql_17_slo_alert_policy_migration_upgrade_downgrade_and_reupgrad
                 text("SELECT COUNT(*) FROM slo_alert_policies")
             ).scalar_one()
         assert remaining == 0
+        with migration_engine.connect() as connection:
+            assert connection.execute(
+                text("SELECT COUNT(*) FROM slo_alert_states")
+            ).scalar_one() == 0
+            assert connection.execute(
+                text("SELECT COUNT(*) FROM slo_alert_events")
+            ).scalar_one() == 0
 
         command.downgrade(config, "0010_service_level_objectives")
-        assert not inspect(migration_engine).has_table("slo_alert_policies")
+        inspector = inspect(migration_engine)
+        assert not inspector.has_table("slo_alert_events")
+        assert not inspector.has_table("slo_alert_states")
+        assert not inspector.has_table("slo_alert_policies")
         assert "uq_slos_id_organization_service" not in {
             index["name"]
             for index in inspect(migration_engine).get_indexes("service_level_objectives")
         }
 
         command.upgrade(config, "head")
-        assert inspect(migration_engine).has_table("slo_alert_policies")
+        inspector = inspect(migration_engine)
+        assert inspector.has_table("slo_alert_policies")
+        assert inspector.has_table("slo_alert_states")
+        assert inspector.has_table("slo_alert_events")
     finally:
         get_settings.cache_clear()
         if migration_engine is not None:
