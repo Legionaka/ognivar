@@ -8,7 +8,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.auth import API_KEY_SCOPES, Principal, issue_api_key, require_bootstrap_key, require_scope
+from app.burn_rate import calculate_burn_rate
 from app.database import get_session
+from app.error_budget import calculate_error_budget
 from app.github import (
     MAX_GITHUB_WEBHOOK_BYTES,
     derive_github_webhook_secret,
@@ -88,8 +90,6 @@ from app.schemas import (
     WebhookEndpointOut,
     WebhookEndpointUpdate,
 )
-from app.burn_rate import calculate_burn_rate
-from app.error_budget import calculate_error_budget
 from app.sli import calculate_sli
 from app.telemetry import router as telemetry_router
 
