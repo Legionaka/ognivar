@@ -359,6 +359,8 @@ class ServiceLevelObjectiveUpdate(BaseModel):
 
     @model_validator(mode="after")
     def validate_indicator_threshold(self):
+        if not self.model_fields_set:
+            raise ValueError("An SLO update must include at least one field")
         non_nullable_fields = {
             "name",
             "indicator_type",
@@ -371,20 +373,21 @@ class ServiceLevelObjectiveUpdate(BaseModel):
             for field in non_nullable_fields
         ):
             raise ValueError("Non-nullable SLO fields cannot be cleared")
+        if (
+            "latency_threshold_ms" in self.model_fields_set
+            and "indicator_type" not in self.model_fields_set
+        ):
+            raise ValueError("Changing the latency threshold requires an explicit indicator type")
         if self.indicator_type is not None:
             if "latency_threshold_ms" not in self.model_fields_set:
-                raise ValueError("Changing the indicator requires an explicit latency threshold")
+                raise ValueError("Setting an indicator requires an explicit latency threshold")
             if self.indicator_type == "availability" and self.latency_threshold_ms is not None:
                 raise ValueError("Availability objectives cannot specify a latency threshold")
             if self.indicator_type == "latency" and self.latency_threshold_ms is None:
                 raise ValueError("Latency objectives require a positive latency threshold")
-        elif (
-            "latency_threshold_ms" in self.model_fields_set
-            and self.latency_threshold_ms is None
-        ):
+        elif "latency_threshold_ms" in self.model_fields_set and self.latency_threshold_ms is None:
             raise ValueError("Only availability objectives may clear the latency threshold")
         return self
-
 
 class ServiceLevelObjectiveOut(BaseModel):
     model_config = ConfigDict(from_attributes=True, extra="forbid", strict=True)
