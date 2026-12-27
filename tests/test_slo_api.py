@@ -317,8 +317,8 @@ def test_error_budget_endpoint_reports_insufficient_and_exhausted_budget(client,
     assert payload["status"] == "calculated"
     assert payload["total_checks"] == 2
     assert payload["bad_checks"] == 1
-    assert payload["allowed_bad_checks"] == "0.002"
-    assert payload["remaining_bad_checks"] == "-0.998"
+    assert payload["allowed_bad_checks"] == "0.00200"
+    assert payload["remaining_bad_checks"] == "-0.99800"
     assert payload["budget_remaining_percentage"] == "-49900.00000"
 
 
