@@ -278,3 +278,122 @@ def test_slo_routes_do_not_expose_another_tenants_service(client):
 
     assert client.get(f"/api/v1/services/{service['id']}/slos").status_code == 404
     assert _create_availability_slo(client, service["id"]).status_code == 404
+
+
+def test_error_budget_endpoint_reports_insufficient_and_exhausted_budget(client, session_factory):
+    service_id = _create_service(client)["id"]
+    objective = _create_availability_slo(client, service_id).json()
+    path = f"/api/v1/services/{service_id}/slos/{objective['id']}/error-budget"
+
+    empty = client.get(path)
+    assert empty.status_code == 200
+    assert empty.json()["status"] == "insufficient_data"
+    assert empty.json()["allowed_bad_checks"] is None
+    assert empty.json()["budget_remaining_percentage"] is None
+
+    now = datetime.now(UTC)
+    with session_factory() as session:
+        session.add_all(
+            [
+                ServiceCheck(
+                    service_id=service_id,
+                    status="up",
+                    latency_ms=20.0,
+                    created_at=now - timedelta(minutes=2),
+                ),
+                ServiceCheck(
+                    service_id=service_id,
+                    status="down",
+                    latency_ms=None,
+                    created_at=now - timedelta(minutes=1),
+                ),
+            ]
+        )
+        session.commit()
+
+    result = client.get(path)
+    assert result.status_code == 200
+    payload = result.json()
+    assert payload["status"] == "calculated"
+    assert payload["total_checks"] == 2
+    assert payload["bad_checks"] == 1
+    assert payload["allowed_bad_checks"] == "0.00200"
+    assert payload["remaining_bad_checks"] == "-0.99800"
+    assert payload["budget_remaining_percentage"] == "-49900.00000"
+
+
+def test_burn_rate_endpoint_returns_default_windows_and_probe_rates(client, session_factory):
+    service_id = _create_service(client)["id"]
+    objective = _create_availability_slo(client, service_id).json()
+    path = f"/api/v1/services/{service_id}/slos/{objective['id']}/burn-rate"
+
+    empty = client.get(path)
+    assert empty.status_code == 200
+    assert len(empty.json()["windows"]) == 4
+    assert all(window["status"] == "insufficient_data" for window in empty.json()["windows"])
+
+    now = datetime.now(UTC)
+    with session_factory() as session:
+        session.add_all(
+            [
+                ServiceCheck(
+                    service_id=service_id,
+                    status="up",
+                    latency_ms=20.0,
+                    created_at=now - timedelta(minutes=2),
+                ),
+                ServiceCheck(
+                    service_id=service_id,
+                    status="down",
+                    latency_ms=None,
+                    created_at=now - timedelta(minutes=1),
+                ),
+            ]
+        )
+        session.commit()
+
+    result = client.get(path)
+    assert result.status_code == 200
+    payload = result.json()
+    assert payload["objective_id"] == objective["id"]
+    assert [window["window_seconds"] for window in payload["windows"]] == [
+        3600,
+        21600,
+        86400,
+        259200,
+    ]
+    assert payload["windows"][0]["total_checks"] == 2
+    assert payload["windows"][0]["error_rate_percentage"] == "50.00000"
+    assert payload["windows"][0]["burn_rate"] == "500.00000"
+
+
+def test_slo_reporting_routes_require_read_scope(client):
+    service_id = _create_service(client)["id"]
+    objective = _create_availability_slo(client, service_id).json()
+    paths = [
+        f"/api/v1/services/{service_id}/slos/{objective['id']}/error-budget",
+        f"/api/v1/services/{service_id}/slos/{objective['id']}/burn-rate",
+    ]
+    write_key = client.post(
+        "/api/v1/api-keys",
+        json={"name": "SLO reporting writer", "scopes": ["slos:write"]},
+    ).json()
+
+    for path in paths:
+        assert client.get(path).status_code == 200
+        assert client.get(path, headers={"X-API-Key": write_key["key"]}).status_code == 403
+
+
+def test_slo_reporting_routes_hide_cross_tenant_objectives(client):
+    service = _create_service(client)
+    provisioned = client.post(
+        "/api/v1/organizations",
+        headers={"X-OGNIVAR-Bootstrap-Key": "test-bootstrap-secret"},
+        json={"name": "Reporting Tenant", "slug": "reporting-tenant"},
+    )
+    assert provisioned.status_code == 201
+    client.headers["X-API-Key"] = provisioned.json()["api_key"]["key"]
+
+    for suffix in ("error-budget", "burn-rate"):
+        path = f"/api/v1/services/{service['id']}/slos/not-owned/{suffix}"
+        assert client.get(path).status_code == 404

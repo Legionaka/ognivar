@@ -8,7 +8,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.auth import API_KEY_SCOPES, Principal, issue_api_key, require_bootstrap_key, require_scope
+from app.burn_rate import calculate_burn_rate
 from app.database import get_session
+from app.error_budget import calculate_error_budget
 from app.github import (
     MAX_GITHUB_WEBHOOK_BYTES,
     derive_github_webhook_secret,
@@ -44,7 +46,9 @@ from app.schemas import (
     APIKeyCreate,
     APIKeyIssuedOut,
     APIKeyOut,
+    BurnRateResultOut,
     CheckOut,
+    ErrorBudgetResultOut,
     GitHubDeploymentDetailOut,
     GitHubDeploymentOut,
     GitHubIntegrationCreate,
@@ -734,6 +738,70 @@ def create_app() -> FastAPI:
         return SLIResultOut.model_validate(
             calculate_sli(db, objective),
             from_attributes=True,
+        )
+
+    @application.get(
+        "/api/v1/services/{service_id}/slos/{slo_id}/error-budget",
+        response_model=ErrorBudgetResultOut,
+        tags=["slos"],
+    )
+    def get_slo_error_budget(
+        service_id: str,
+        slo_id: str,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("slos:read")),
+    ) -> ErrorBudgetResultOut:
+        _tenant_service(db, service_id, principal.organization_id)
+        objective = _tenant_slo(db, service_id, slo_id, principal.organization_id)
+        if not objective.is_enabled:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A disabled SLO cannot be evaluated",
+            )
+        return ErrorBudgetResultOut.model_validate(
+            calculate_error_budget(db, objective),
+            from_attributes=True,
+        )
+
+    @application.get(
+        "/api/v1/services/{service_id}/slos/{slo_id}/burn-rate",
+        response_model=BurnRateResultOut,
+        tags=["slos"],
+    )
+    def get_slo_burn_rate(
+        service_id: str,
+        slo_id: str,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("slos:read")),
+    ) -> BurnRateResultOut:
+        _tenant_service(db, service_id, principal.organization_id)
+        objective = _tenant_slo(db, service_id, slo_id, principal.organization_id)
+        if not objective.is_enabled:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A disabled SLO cannot be evaluated",
+            )
+        result = calculate_burn_rate(db, objective)
+        return BurnRateResultOut(
+            objective_id=result.objective_id,
+            indicator_type=result.indicator_type,
+            target_percentage=result.target_percentage,
+            evaluated_at=result.evaluated_at,
+            windows=[
+                {
+                    "window_seconds": int(window.window.total_seconds()),
+                    "window_start": window.window_start,
+                    "window_end": window.window_end,
+                    "total_checks": window.total_checks,
+                    "good_checks": window.good_checks,
+                    "bad_checks": window.bad_checks,
+                    "error_rate_percentage": window.error_rate_percentage,
+                    "allowed_error_rate_percentage": window.allowed_error_rate_percentage,
+                    "burn_rate": window.burn_rate,
+                    "status": window.status,
+                }
+                for window in result.windows
+            ],
         )
 
     @application.post(

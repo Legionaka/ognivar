@@ -1090,3 +1090,47 @@ class SLIResultOut(BaseModel):
     target_percentage: Decimal
     status: Literal["calculated", "insufficient_data"]
     meets_target: bool | None
+
+
+class ErrorBudgetResultOut(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    objective_id: str
+    indicator_type: SLOIndicatorType
+    window_start: datetime
+    window_end: datetime
+    total_checks: int = Field(ge=0)
+    good_checks: int = Field(ge=0)
+    bad_checks: int = Field(ge=0)
+    sli_percentage: Decimal | None
+    target_percentage: Decimal
+    allowed_bad_checks: Decimal | None
+    consumed_bad_checks: int = Field(ge=0)
+    remaining_bad_checks: Decimal | None
+    budget_remaining_percentage: Decimal | None
+    status: Literal["calculated", "insufficient_data"]
+
+
+class BurnRateWindowOut(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    window_seconds: int = Field(gt=0)
+    window_start: datetime
+    window_end: datetime
+    total_checks: int = Field(ge=0)
+    good_checks: int = Field(ge=0)
+    bad_checks: int = Field(ge=0)
+    error_rate_percentage: Decimal | None
+    allowed_error_rate_percentage: Decimal
+    burn_rate: Decimal | None
+    status: Literal["calculated", "insufficient_data", "zero_budget"]
+
+
+class BurnRateResultOut(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    objective_id: str
+    indicator_type: SLOIndicatorType
+    target_percentage: Decimal
+    evaluated_at: datetime
+    windows: list[BurnRateWindowOut]
