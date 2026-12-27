@@ -95,9 +95,9 @@ def calculate_sli(
             meets_target=None,
         )
 
-    percentage = (
-        Decimal(good_checks) * Decimal("100") / Decimal(total_checks)
-    ).quantize(_PERCENTAGE_QUANTUM, rounding=ROUND_HALF_UP)
+    percentage = (Decimal(good_checks) * Decimal("100") / Decimal(total_checks)).quantize(
+        _PERCENTAGE_QUANTUM, rounding=ROUND_HALF_UP
+    )
     return SLIResult(
         objective_id=objective.id,
         indicator_type=objective.indicator_type,
