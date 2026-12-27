@@ -268,6 +268,7 @@ def test_user_sessions_are_bound_to_one_organisation(client):
     assert client.get("/api/v1/services").json() == []
     assert client.get(f"/api/v1/services/{service['id']}").status_code == 404
 
+
 def test_production_disables_bootstrap_routes_by_default(client, monkeypatch, session_factory):
     from app.config import get_settings
 
