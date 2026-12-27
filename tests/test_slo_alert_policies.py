@@ -184,6 +184,4 @@ def test_deleting_slo_cascades_to_alert_policies(db_session):
     db_session.delete(objective)
     db_session.commit()
 
-    assert db_session.scalar(
-        select(SLOAlertPolicy).where(SLOAlertPolicy.id == policy_id)
-    ) is None
+    assert db_session.scalar(select(SLOAlertPolicy).where(SLOAlertPolicy.id == policy_id)) is None
