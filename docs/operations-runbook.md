@@ -1,0 +1,143 @@
+
+# Operations runbook
+
+**Status:** Initial operator runbook for the first deployment. Adapt host-specific commands, alert destinations and on-call ownership before production use.
+
+## Service topology
+
+Expected production topology:
+
+1. Public HTTPS ingress/reverse proxy.
+2. FastAPI API container, reachable only from the ingress and private application network.
+3. Background worker container, with outbound monitoring and webhook access but no public listener.
+4. PostgreSQL/Neon database, reachable only from API, worker and the controlled migration job.
+5. Secret manager, centralised logs and backup/PITR service.
+
+The repository Compose files are development and deployment building blocks, not a complete production network perimeter. The Neon Compose API port is published on the host; firewall it to the ingress or change the bind for the selected topology before exposure.
+
+## Routine health checks
+
+- GET /health: process liveness only. A 200 response does not prove database connectivity or worker progress.
+- GET /ready: API readiness and a database SELECT 1. A 503 indicates the API cannot use its database.
+- Worker: confirm the container is running, has not entered a restart loop and is processing due work. A running process alone does not prove queue progress.
+- Dashboard: /dashboard should load over HTTPS and authenticate with an organisation user session.
+- Public status pages: check a known enabled page and verify disabled pages remain unavailable.
+
+Do not expose internal exception text, connection strings, secrets or raw database diagnostics through public health endpoints.
+
+## Deploy a release
+
+1. Review the pull request, migration and release notes. Confirm CI is green on the exact merge commit.
+2. Review configuration and secret changes. Confirm the target environment uses secret-manager values rather than example placeholders.
+3. Take a provider snapshot/backup and verify completion before a schema change.
+4. Confirm the migration job has the direct database URL and API/worker have only the pooled runtime URL.
+5. Deploy the image by immutable commit/tag digest. Do not rely on a mutable latest tag for rollback.
+6. Run Alembic migrations once as a controlled release step; inspect the resulting revision.
+7. Start or roll out API and worker instances. Confirm /health, /ready, logs and worker progress.
+8. Run a small synthetic service check against an approved public test endpoint and verify the expected result and incident lifecycle.
+9. Verify webhook delivery with a controlled receiver and validate signature and idempotency behaviour.
+10. Verify the public status page exposes only the intended service summaries.
+11. Record release SHA, migration revision, backup reference, operator and verification results.
+
+Do not use this runbook to deploy now; the production launch gate in production-readiness.md must be satisfied first.
+
+## Database backup and restore
+
+Use provider-managed point-in-time recovery/snapshots as the primary recovery mechanism where available. Add encrypted logical backups for portability and independent recovery. Keep backups outside the database account/project and restrict access.
+
+Example logical backup using the direct connection string supplied through the protected environment:
+
+    pg_dump --format=custom --no-owner --no-acl \
+      --file="ognivar-$(date -u +%Y%m%dT%H%M%SZ).dump" \
+      "$DATABASE_URL_UNPOOLED"
+
+Protect the output with encryption at rest and in transit, verify the dump exit code, record its size and checksum, and upload it to an access-controlled backup location. Do not print the connection string or put it in shell history.
+
+Restore drills must use a new isolated database, never the live production database:
+
+    createdb ognivar_restore_drill
+    pg_restore --no-owner --no-acl \
+      --dbname="$RESTORE_DATABASE_URL" \
+      ognivar-backup.dump
+
+After restore, verify the Alembic revision, key table counts, tenant ownership relationships, recent service checks, incidents, SLOs, telemetry retention and webhook delivery history. Run read-only API smoke tests against the restored environment. Record backup timestamp, restore duration, observed data-loss window, errors and operator. Drop the isolated drill database only after evidence is retained.
+
+For provider PITR, restore to a new branch/database first. Validate it before any controlled cutover. Never test restore procedures by overwriting production.
+
+## Incident response
+
+### API unavailable
+
+1. Check ingress health, certificate status and upstream connectivity.
+2. Check container state and recent deployment/restart events.
+3. Query /health and /ready from the private network.
+4. Inspect application logs for startup, database connection and migration errors.
+5. If caused by a new release, follow rollback below. Do not run migrations backwards automatically.
+
+### Database unavailable or saturated
+
+1. Check provider status, compute state, connection limits, storage and recent failover events.
+2. Confirm pooled and direct URLs are not swapped; API/worker use pooled, migration uses direct.
+3. Check for unexpected connection growth or long-running queries.
+4. Do not restart every workload repeatedly; that can amplify connection pressure.
+5. Restore service using provider recovery guidance and verify /ready before resuming traffic.
+
+### Worker stopped or queue not progressing
+
+1. Check worker container state, restart count and logs.
+2. Confirm the worker has the pooled database URL and no migration-only credential.
+3. Check database availability and queue age/lease state using authorised tenant/admin APIs or controlled database inspection.
+4. Restart one worker after the cause is understood. Durable jobs and leases allow abandoned work to be reclaimed.
+5. Check for a stuck outbound destination, network egress block or repeated webhook failure.
+6. Verify new checks and delivery attempts are progressing after recovery.
+
+### Suspected credential exposure
+
+1. Restrict access to the affected ingress/secret immediately.
+2. Rotate the exposed secret in the secret manager and deploy the replacement.
+3. Revoke affected API keys/sessions where applicable; rotate database credentials if exposed.
+4. For webhook/GitHub signing keys, coordinate receiver secret replacement and test signature verification.
+5. Review audit events and centralised logs without copying secret values into the incident record.
+6. Record exposure window, affected tenants/resources and corrective action.
+
+### Suspected outbound request abuse
+
+1. Apply the egress firewall deny policy immediately.
+2. Disable affected service checks or webhook endpoints using authorised controls.
+3. Review worker logs and audit records; avoid logging sensitive request bodies.
+4. Verify private, loopback, link-local and metadata destinations are blocked at the network layer.
+5. Re-enable only after ingress, application validation and network controls are confirmed.
+
+## Rollback
+
+- Prefer rolling back the application image to the previous immutable digest when the database schema remains backward-compatible.
+- Check migration compatibility before rolling back application code.
+- Do not run alembic downgrade as an automatic rollback. A migration may have removed or transformed data.
+- If the schema change is not backward-compatible, use the migration-specific recovery plan and a verified backup/PITR restore to a new database.
+- Record old/new image digests, schema revisions, restore point and operator.
+
+## Monitoring and alert ownership
+
+Configure alerts in the hosting/observability platform for:
+
+- API liveness/readiness failures and elevated 5xx/429 rates.
+- TLS certificate expiry and ingress upstream failures.
+- API/worker container restarts and crash loops.
+- Database availability, connection saturation, storage pressure and backup/PITR failures.
+- Oldest queued check and notification-delivery age, repeated dead deliveries and worker lease churn.
+- Sudden changes in monitored service count, check failure rate or telemetry ingestion volume.
+- Public status-page availability and unexpected changes to published service selection.
+
+Assign an owner, severity, notification route and response target to every alert before launch. The repository does not currently ship a hosted metrics/alerting backend or define universal thresholds; set thresholds from observed baseline load and agreed SLOs.
+
+## Operator record
+
+For each release or restore drill, record:
+
+- UTC start/end time and operator.
+- Repository commit/image digest and Alembic revision.
+- Environment and region (never credentials).
+- Backup/PITR reference and restore verification.
+- Ingress/rate-limit/egress verification results.
+- Health/readiness and synthetic-check results.
+- Incidents, follow-up actions and approval to proceed.

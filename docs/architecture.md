@@ -5,7 +5,7 @@
 
 ## Scope
 
-This document describes the current backend architecture: organisation identity and access control, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, first-party telemetry ingestion, tenant-scoped SLO configuration and management/reporting APIs, an internal probe-based SLI service, on-demand error-budget and multi-window burn-rate engines, tenant-safe SLO alert-policy configuration, scheduled alert evaluation and lifecycle history, SLO webhook delivery analytics, and the tenant-scoped reliability dashboard overview API. API-key authentication remains supported alongside organisation-scoped user sessions. The browser dashboard, deployment-to-incident correlation and public status pages remain future work.
+This document describes the current backend architecture: organisation identity and access control, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, first-party telemetry ingestion, tenant-scoped SLO configuration and management/reporting APIs, an internal probe-based SLI service, on-demand error-budget and multi-window burn-rate engines, tenant-safe SLO alert-policy configuration, scheduled alert evaluation and lifecycle history, SLO webhook delivery analytics, and the tenant-scoped reliability dashboard overview API. API-key authentication remains supported alongside organisation-scoped user sessions. The browser reliability dashboard and opt-in public status pages are implemented. Deployment-to-incident correlation remains future work.
 
 ## Runtime components
 
@@ -184,15 +184,16 @@ The latest status on `services` is a fast read projection; `service_checks` rema
 ## Remaining security and product work
 
 1. Add email delivery/verification, password reset and MFA before broad public rollout.
-2. Add browser cookie sessions with CSRF protection when a web dashboard is introduced.
-3. Enforce external network egress policy in production infrastructure.
-4. Add configurable failure thresholds and flapping protection before incident creation.
-5. Implement deployment-to-incident correlation, browser dashboard integration and public status pages.
+2. Enforce external network egress policy in production infrastructure.
+3. Deploy trusted-ingress rate limiting for authentication, invitation acceptance and bootstrap routes; the application currently has no built-in distributed rate limiter.
+4. Establish and test encrypted backups, restore procedures and operational alerting.
+5. Add configurable failure thresholds and flapping protection before incident creation.
+6. Implement deployment-to-incident correlation.
 
 
 ## Deployment security requirements
 
-This milestone does not include a distributed rate limiter or automated abuse detection. Before internet exposure, place the API behind an ingress/API gateway that applies per-IP and per-account or organisation throttling to login, invitation acceptance and bootstrap routes. Restrict bootstrap routes to trusted administrative networks where practical. Configure TLS, secret management and database backups before deployment. The application-layer session and permission checks do not replace those controls.
+This milestone does not add an application-level distributed rate limiter or automated abuse detection. Before internet exposure, place the API behind a trusted ingress/API gateway that applies global and route-specific per-IP throttling to login, invitation acceptance and bootstrap routes, with additional account/organisation controls where supported. Restrict bootstrap routes to trusted administrative networks where practical. Configure TLS, trusted-proxy handling, security headers, secret management, network egress controls and tested database backups before deployment. The application-layer session and permission checks do not replace those controls. See [the production-readiness checklist](production-readiness.md) and [operations runbook](operations-runbook.md).
 
 
 ## Milestone 5.1 — signed webhook outbox

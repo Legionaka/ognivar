@@ -76,7 +76,7 @@ Then run:
 docker compose up --build
 ```
 
-The API is available at `http://localhost:8000`. Process liveness is available at `/health`, database readiness at `/ready`, and OpenAPI documentation at `http://localhost:8000/docs`.
+The API is available at `http://localhost:8000`. Process liveness is available at `/health`, database readiness at `/ready`, and OpenAPI documentation at `http://localhost:8000/docs`. These local-development instructions are not a production deployment recipe; complete the [production-readiness checklist](docs/production-readiness.md) before internet exposure.
 
 ## First-time provisioning
 
@@ -200,7 +200,7 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 
 The normal monitoring API accepts either `X-API-Key` or `Authorization: Bearer`. API keys retain their scope restrictions; user sessions receive permissions from their current organisation role. Telemetry uses dedicated `telemetry:read` and `telemetry:write` scopes: Owner/Admin/Member roles receive both and Viewer receives read-only access. Supply only one credential type per request.
 
-Telemetry accepts gauges and cumulative counters. A metric's type and unit cannot change after registration. Samples are grouped into attribute series and are unique by series and observation timestamp; identical retries are idempotent and conflicting values return 409. Each service may register up to 100 metrics, each metric up to 100 series, and each batch up to 500 points. Query ranges are limited to 31 days and use keyset pagination. The worker removes expired samples in bounded batches using the configured `TELEMETRY_RETENTION_DAYS` value (default 90 days, allowed range 7–365). Telemetry ingestion is JSON API only in this release; OTLP/Prometheus remote-write and histograms remain future work. The internal SLI engine calculates probe-based availability and latency against persisted SLO objectives. SLO management/reporting, error-budget and multi-window burn-rate calculations, alert-policy management, scheduled evaluation, alert-state history, SLO webhook delivery and delivery analytics are implemented. The reliability overview API aggregates tenant-scoped service health, incidents, SLO compliance and currently firing alerts; the browser dashboard remains future work.
+Telemetry accepts gauges and cumulative counters. A metric's type and unit cannot change after registration. Samples are grouped into attribute series and are unique by series and observation timestamp; identical retries are idempotent and conflicting values return 409. Each service may register up to 100 metrics, each metric up to 100 series, and each batch up to 500 points. Query ranges are limited to 31 days and use keyset pagination. The worker removes expired samples in bounded batches using the configured `TELEMETRY_RETENTION_DAYS` value (default 90 days, allowed range 7–365). Telemetry ingestion is JSON API only in this release; OTLP/Prometheus remote-write and histograms remain future work. The internal SLI engine calculates probe-based availability and latency against persisted SLO objectives. SLO management/reporting, error-budget and multi-window burn-rate calculations, alert-policy management, scheduled evaluation, alert-state history, SLO webhook delivery and delivery analytics are implemented. The reliability overview API aggregates tenant-scoped service health, incidents, SLO compliance and currently firing alerts; the browser reliability dashboard and opt-in public status pages are implemented.
 
 ## One-shot worker execution
 
@@ -327,7 +327,7 @@ The API does not yet provide email delivery, email verification, password reset,
 4. Incident detection, deduplication, state transitions and history
 5. Signed webhook notifications, GitHub deployment ingestion and incident postmortems
 6. Telemetry ingestion, SLO analytics and reliability dashboard overview API (complete)
-7. Browser dashboard, public status pages and production deployment
+7. Browser dashboard and public status pages (implemented); production readiness and deployment controls are tracked in [docs/production-readiness.md](docs/production-readiness.md) and [docs/operations-runbook.md](docs/operations-runbook.md).
 
 
 ### Webhook notifications

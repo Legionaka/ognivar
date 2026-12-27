@@ -1,0 +1,132 @@
+
+# Production readiness and security checklist
+
+**Status:** Engineering review and deployment requirements documented. This document does not certify a deployed environment or authorise public exposure.
+
+## Scope and current assessment
+
+Milestone 7.1 reviews the repository's current controls and records the infrastructure work required before a first public deployment. The application already provides tenant-scoped API keys and sessions, role-derived permissions, Argon2id password hashing, hashed session/invitation/API-key tokens, audit events, DNS-pinned outbound HTTP checks, signed webhook delivery, restrictive browser-page policies and PostgreSQL-backed durable queues.
+
+The following controls are not supplied automatically by the application and must be implemented and verified in the chosen hosting environment:
+
+| Control | Current repository position | Required before public exposure |
+|---|---|---|
+| HTTPS and HSTS | TLS terminates outside FastAPI | Use a managed certificate at the trusted ingress; redirect HTTP to HTTPS; add HSTS only after HTTPS is confirmed for the entire hostname scope. |
+| Request throttling | No built-in distributed rate limiter | Apply global and route-specific per-IP limits at a trusted reverse proxy/API gateway. Include login, owner bootstrap, default-key bootstrap and invitation acceptance. |
+| Trusted proxy headers | No trusted proxy middleware is configured | The ingress must overwrite forwarded headers. Configure Uvicorn to trust only actual ingress addresses. |
+| Network egress | Application DNS pinning is not a network boundary | Enforce an independent egress firewall for API and worker workloads. Deny private, loopback, link-local, metadata and other non-public destinations. |
+| Database security | Neon TLS verification is enforced by connection normalisation | Use least-privilege app and migration roles, restrict network access, keep direct migration credentials out of API/worker containers and rotate credentials. |
+| Backups and recovery | Provider backup/PITR is external to this repository | Configure retention and recovery objectives, perform encrypted logical backups where appropriate, and rehearse restore to an isolated database. |
+| Secrets | Environment variables are used; example files contain placeholders | Use the hosting platform's secret manager. Never deploy example values or commit real credentials. Define rotation procedures. |
+| Observability | Health/readiness routes and application/worker logs exist | Centralise logs and alert on restarts, readiness failures, queue age/depth, repeated delivery failures, database capacity and backup failures. |
+| Browser protections | Dashboard and public status documents set CSP and related headers | Add transport security at ingress and verify headers end-to-end. Keep public and authenticated routes on HTTPS. |
+
+## Findings from the repository review
+
+1. **Rate limiting is external.** Identity routes perform Argon2id verification on login and expose bootstrap and invitation-acceptance operations, but no application-level request throttler is configured. A trusted edge must enforce limits before traffic reaches FastAPI.
+2. **The Neon Compose port is broadly published by default.** The Compose configuration maps host port 8000 without a loopback-only bind. Treat this as an application port, not a public listener: firewall it so only the reverse proxy can reach it, or adapt the binding to the selected proxy topology.
+3. **Outbound destination validation is not a firewall.** DNS pinning rejects non-public targets at the application layer, but production network policy must independently deny internal and metadata ranges. Apply the policy to every process that can initiate user-influenced outbound requests, especially the worker.
+4. **No restore rehearsal is encoded in CI.** CI validates Compose, builds the runtime image, runs tests and smoke-tests imports; it does not prove that a production backup can be restored. The operator must run and record a restore drill.
+5. **The dashboard uses tab-scoped bearer storage.** The browser dashboard stores its session token in sessionStorage, not an HttpOnly cookie. Use it only over HTTPS on trusted devices, sign out when finished, and do not treat this as equivalent to an HttpOnly-cookie/CSRF design.
+
+## Required ingress controls
+
+Put FastAPI behind a maintained reverse proxy or API gateway. The ingress must:
+
+- Terminate modern TLS, renew certificates automatically and redirect HTTP to HTTPS.
+- Set forwarded protocol, client address and host headers itself; discard untrusted incoming forwarded headers.
+- Permit access to the API listener only from the ingress.
+- Apply a global request limit and stricter per-IP limits to expensive or sensitive routes.
+- Return HTTP 429 when a limit is exceeded and avoid logging request bodies or credentials.
+- Set HSTS only after the hostname is HTTPS-only and all relevant subdomains are ready for the selected includeSubDomains policy.
+- Preserve webhook request bodies exactly; signature verification depends on the raw body.
+- Set request-body and request-time limits appropriate to bounded telemetry and webhook payloads.
+
+Example Nginx policy fragment (illustrative; adapt and test in the correct http/server contexts):
+
+    # Inside http {}. Starting values only; tune to observed legitimate traffic.
+    limit_req_zone $binary_remote_addr zone=ognivar_general:10m rate=20r/s;
+    limit_req_zone $binary_remote_addr zone=ognivar_login:10m rate=5r/m;
+    limit_req_zone $binary_remote_addr zone=ognivar_bootstrap:10m rate=2r/m;
+    limit_req_status 429;
+
+    server {
+        location = /api/v1/auth/login {
+            limit_req zone=ognivar_general burst=40 nodelay;
+            limit_req zone=ognivar_login burst=5 nodelay;
+            proxy_pass http://127.0.0.1:8000;
+        }
+        location = /api/v1/auth/bootstrap-owner {
+            limit_req zone=ognivar_general burst=40 nodelay;
+            limit_req zone=ognivar_bootstrap burst=2 nodelay;
+            proxy_pass http://127.0.0.1:8000;
+        }
+        location = /api/v1/bootstrap/default-key {
+            limit_req zone=ognivar_bootstrap burst=2 nodelay;
+            proxy_pass http://127.0.0.1:8000;
+        }
+        location = /api/v1/organizations {
+            limit_req zone=ognivar_bootstrap burst=2 nodelay;
+            proxy_pass http://127.0.0.1:8000;
+        }
+        location / {
+            limit_req zone=ognivar_general burst=40 nodelay;
+            proxy_pass http://127.0.0.1:8000;
+        }
+    }
+
+This fragment is not a complete virtual host: production configuration must also define TLS, upstream health, timeouts, forwarding headers and access logging. The example applies a stricter limit to the invitation-acceptance route as well. IP limits alone do not prevent distributed abuse; add account/organisation controls at a gateway or dedicated rate-limit service. If multiple ingress instances are used, use shared counters rather than independent local buckets.
+
+Do not enable proxy-header trust for arbitrary client networks. Uvicorn must trust only the actual proxy address(es); never use an unrestricted trusted-host setting on a publicly reachable listener.
+
+## Network and workload isolation
+
+- Keep the API and worker in private application networks. Expose only the ingress.
+- Permit API egress only to the database and explicitly approved dependencies.
+- Permit worker egress to the database, DNS resolver and required public HTTP/HTTPS destinations. Apply an independent deny policy for private, loopback, link-local, IPv6 unique-local, IPv4-mapped private, multicast, reserved and cloud metadata destinations.
+- Enforce destination restrictions at the network layer; do not assume application DNS checks are sufficient.
+- Restrict database ingress to application and migration workloads. Do not expose PostgreSQL publicly.
+- Run API and worker as non-root users, use read-only filesystems where practical, drop unnecessary Linux capabilities and keep images patched.
+- Keep migration credentials separate from runtime credentials. API and worker receive only the pooled application URL; the migration job alone receives the direct URL.
+
+## Secret management and rotation
+
+Required secrets include DATABASE_URL, DATABASE_URL_UNPOOLED for migrations only, OGNIVAR_BOOTSTRAP_KEY, OGNIVAR_WEBHOOK_SIGNING_KEY and OGNIVAR_GITHUB_INTEGRATION_KEY.
+
+- Generate secrets with a cryptographically secure generator; do not use example placeholders.
+- Inject secrets from the deployment secret manager, not source control, image layers, command-line arguments or public build logs.
+- Restrict secret read access to the smallest set of workloads and operators.
+- Assign an owner and rotation procedure for every secret.
+- Treat signing-key rotation as coordinated: existing derived webhook secrets depend on the configured signing key, so coordinate receiver updates and verify deliveries after rotation.
+- Rotate database credentials and revoke old credentials after confirming the new credentials work.
+- Restrict bootstrap endpoints at the network edge. Keep the bootstrap secret out of the worker environment; after provisioning, rotate it according to the deployment policy and confirm no future provisioning action depends on the old value.
+- Never paste production secrets into issues, pull requests, logs or chat.
+
+## Database and migration safeguards
+
+- Use separate least-privilege database roles for runtime and schema migration. Runtime should not own the schema or have DDL privileges unless explicitly required.
+- Keep the migration URL direct (not Neon pooler) and available only to the migration job/operator.
+- Take a recoverable backup or provider snapshot before every production schema migration.
+- Review generated migration SQL and test upgrade/downgrade behaviour on a disposable PostgreSQL database. Do not assume every production data migration is safely reversible.
+- Run migrations as a controlled, single deployment step before rolling out compatible application instances.
+- Do not run destructive migrations or restore operations against production as part of an ordinary application restart.
+- Define recovery point objective (RPO) and recovery time objective (RTO) before accepting customer data.
+
+## Public launch gate
+
+Do not mark the service production-ready until an operator has checked every item below in the target hosting environment:
+
+- [ ] HTTPS is enforced and certificate renewal is monitored.
+- [ ] Ingress is the only public network entry point; direct API listener access is blocked.
+- [ ] Forwarded headers are overwritten by the trusted proxy and only trusted proxy addresses are accepted.
+- [ ] Global and route-specific throttles return 429 under controlled tests.
+- [ ] Bootstrap routes are network-restricted and bootstrap secrets are rotated after provisioning.
+- [ ] API and worker egress restrictions are tested against private and metadata destinations.
+- [ ] Runtime and migration database credentials are separate and least-privilege.
+- [ ] Production secrets are stored in a secret manager and rotation ownership is assigned.
+- [ ] Automated backup/PITR retention is configured and a restore drill has succeeded.
+- [ ] Logs, readiness, worker health, queue delays, delivery failures and backup failures alert an operator.
+- [ ] Incident response, rollback and recovery contacts/runbooks are available.
+- [ ] A final security review is completed against the actual deployed configuration.
+
+A green GitHub Actions run validates repository checks; it does not satisfy these infrastructure gates.
