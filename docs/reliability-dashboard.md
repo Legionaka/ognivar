@@ -1,6 +1,6 @@
 # Reliability dashboard overview API
 
-**Status:** Milestone 6.4 — implemented on the API branch.
+**Status:** Implemented.
 
 ## Endpoint
 

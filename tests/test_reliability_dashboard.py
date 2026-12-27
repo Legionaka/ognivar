@@ -181,10 +181,10 @@ def test_reliability_overview_returns_tenant_health_aggregates(client, session_f
     }
     assert payload["slo_alerts"] == {"firing": 1, "warning": 1, "critical": 0}
     assert [item["id"] for item in payload["active_incidents"]] == [
-        "overview-open-incident",
         "overview-ack-incident",
+        "overview-open-incident",
     ]
-    assert payload["active_incidents"][0]["service_name"] == "Overview up"
+    assert payload["active_incidents"][1]["service_name"] == "Overview up"
     assert payload["generated_at"]
     assert len({
         compliant["id"], breached["id"], insufficient["id"], disabled["id"], latency["id"]
