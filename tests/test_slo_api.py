@@ -209,6 +209,8 @@ def test_sli_endpoint_applies_latency_threshold_and_rejects_disabled_slo(client,
 
 def test_slo_routes_enforce_scopes(client):
     service_id = _create_service(client)["id"]
+    objective = _create_availability_slo(client, service_id).json()
+    sli_path = f"/api/v1/services/{service_id}/slos/{objective['id']}/sli"
     read_key = client.post(
         "/api/v1/api-keys",
         json={"name": "SLO reader", "scopes": ["slos:read"]},
@@ -222,6 +224,14 @@ def test_slo_routes_enforce_scopes(client):
         f"/api/v1/services/{service_id}/slos",
         headers={"X-API-Key": read_key["key"]},
     ).status_code == 200
+    assert client.get(
+        sli_path,
+        headers={"X-API-Key": read_key["key"]},
+    ).status_code == 200
+    assert client.get(
+        sli_path,
+        headers={"X-API-Key": write_key["key"]},
+    ).status_code == 403
     assert client.post(
         f"/api/v1/services/{service_id}/slos",
         headers={"X-API-Key": read_key["key"]},
