@@ -14,9 +14,7 @@ def _create_service(client, name, *, enabled=True):
     assert response.status_code == 201
     service = response.json()
     if not enabled:
-        paused = client.patch(
-            f"/api/v1/services/{service['id']}", json={"monitor_enabled": False}
-        )
+        paused = client.patch(f"/api/v1/services/{service['id']}", json={"monitor_enabled": False})
         assert paused.status_code == 200
         service = paused.json()
     return service
@@ -186,9 +184,10 @@ def test_reliability_overview_returns_tenant_health_aggregates(client, session_f
     ]
     assert payload["active_incidents"][1]["service_name"] == "Overview up"
     assert payload["generated_at"]
-    assert len({
-        compliant["id"], breached["id"], insufficient["id"], disabled["id"], latency["id"]
-    }) == 5
+    assert (
+        len({compliant["id"], breached["id"], insufficient["id"], disabled["id"], latency["id"]})
+        == 5
+    )
 
 
 def test_reliability_overview_empty_tenant_has_zero_counts(client):

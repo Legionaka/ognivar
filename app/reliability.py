@@ -146,9 +146,9 @@ def build_reliability_overview(
             if total_checks == 0:
                 slo_insufficient += 1
                 continue
-            percentage = (
-                Decimal(good_checks) * Decimal("100") / Decimal(total_checks)
-            ).quantize(_PERCENTAGE_QUANTUM, rounding=ROUND_HALF_UP)
+            percentage = (Decimal(good_checks) * Decimal("100") / Decimal(total_checks)).quantize(
+                _PERCENTAGE_QUANTUM, rounding=ROUND_HALF_UP
+            )
             if percentage >= target:
                 slo_compliant += 1
             else:
@@ -157,12 +157,8 @@ def build_reliability_overview(
     alert_row = db.execute(
         select(
             func.count(SLOAlertState.id),
-            func.coalesce(
-                func.sum(case((SLOAlertPolicy.severity == "warning", 1), else_=0)), 0
-            ),
-            func.coalesce(
-                func.sum(case((SLOAlertPolicy.severity == "critical", 1), else_=0)), 0
-            ),
+            func.coalesce(func.sum(case((SLOAlertPolicy.severity == "warning", 1), else_=0)), 0),
+            func.coalesce(func.sum(case((SLOAlertPolicy.severity == "critical", 1), else_=0)), 0),
         )
         .select_from(SLOAlertState)
         .join(SLOAlertPolicy, SLOAlertPolicy.id == SLOAlertState.policy_id)
