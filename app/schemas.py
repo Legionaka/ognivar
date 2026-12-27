@@ -389,6 +389,7 @@ class ServiceLevelObjectiveUpdate(BaseModel):
             raise ValueError("Only availability objectives may clear the latency threshold")
         return self
 
+
 class ServiceLevelObjectiveOut(BaseModel):
     model_config = ConfigDict(from_attributes=True, extra="forbid", strict=True)
 
