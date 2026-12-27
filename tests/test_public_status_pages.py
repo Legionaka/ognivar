@@ -92,6 +92,7 @@ def test_public_status_page_is_opt_in_tenant_safe_and_privacy_limited(
         )
         session.commit()
 
+    client.headers.pop("X-API-Key")
     created = client.post(
         "/api/v1/status-pages",
         headers=owner,
@@ -163,6 +164,7 @@ def test_public_status_page_management_requires_owner_and_rejects_cross_tenant_s
 
 def test_disabled_status_page_is_not_publicly_discoverable(client, session_factory):
     owner = _owner_headers(session_factory)
+    client.headers.pop("X-API-Key")
     created = client.post(
         "/api/v1/status-pages",
         headers=owner,
