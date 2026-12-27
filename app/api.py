@@ -1811,9 +1811,7 @@ def create_app() -> FastAPI:
             alias="status",
             pattern="^(queued|delivering|delivered|dead|cancelled)$",
         ),
-        event_type: str | None = Query(
-            default=None, pattern="^slo[.]alert[.](firing|resolved)$"
-        ),
+        event_type: str | None = Query(default=None, pattern="^slo[.]alert[.](firing|resolved)$"),
         endpoint_id: str | None = Query(default=None, min_length=1, max_length=36),
         limit: int = Query(default=50, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
