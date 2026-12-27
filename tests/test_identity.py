@@ -267,3 +267,71 @@ def test_user_sessions_are_bound_to_one_organisation(client):
     _use_session(client, second_owner.json()["token"])
     assert client.get("/api/v1/services").json() == []
     assert client.get(f"/api/v1/services/{service['id']}").status_code == 404
+
+
+def test_production_disables_bootstrap_routes_by_default(client, monkeypatch, session_factory):
+    from app.config import get_settings
+
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.delenv("OGNIVAR_BOOTSTRAP_ENABLED", raising=False)
+    get_settings.cache_clear()
+    try:
+        headers = {"X-OGNIVAR-Bootstrap-Key": "test-bootstrap-secret"}
+        owner = client.post(
+            "/api/v1/auth/bootstrap-owner",
+            headers=headers,
+            json={
+                "organization_slug": "default",
+                "email": "blocked@example.com",
+                "display_name": "Blocked Owner",
+                "password": "a-secure-test-passphrase",
+            },
+        )
+        organization = client.post(
+            "/api/v1/organizations",
+            headers=headers,
+            json={"name": "Blocked Tenant", "slug": "blocked-tenant"},
+        )
+        default_key = client.post(
+            "/api/v1/bootstrap/default-key",
+            headers=headers,
+        )
+
+        assert owner.status_code == 403
+        assert organization.status_code == 403
+        assert default_key.status_code == 403
+        assert owner.json()["detail"] == "Bootstrap provisioning is disabled"
+        with session_factory() as session:
+            assert session.scalar(select(User).where(User.email == "blocked@example.com")) is None
+    finally:
+        get_settings.cache_clear()
+
+
+def test_production_bootstrap_can_be_explicitly_enabled_for_controlled_provisioning(
+    client, monkeypatch
+):
+    from app.config import get_settings
+
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("OGNIVAR_BOOTSTRAP_ENABLED", "true")
+    get_settings.cache_clear()
+    try:
+        response = _bootstrap_owner(client, email="temporary-owner@example.com")
+        assert response.status_code == 201
+    finally:
+        get_settings.cache_clear()
+
+
+def test_bootstrap_enabled_rejects_invalid_boolean_configuration(monkeypatch):
+    import pytest
+
+    from app.config import get_settings
+
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("OGNIVAR_BOOTSTRAP_ENABLED", "sometimes")
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(ValueError, match="OGNIVAR_BOOTSTRAP_ENABLED must be a boolean"):
+            get_settings()
+    finally:
+        get_settings.cache_clear()
