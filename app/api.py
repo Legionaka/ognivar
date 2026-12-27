@@ -63,7 +63,6 @@ from app.schemas import (
     NotificationDeliveryOut,
     NotificationDeliveryPageOut,
     NotificationDeliverySummaryOut,
-    SLODeliveryAnalyticsOut,
     OrganizationCreate,
     OrganizationOut,
     OrganizationProvisionedOut,
@@ -87,6 +86,7 @@ from app.schemas import (
     SLOAlertPolicyOut,
     SLOAlertPolicyUpdate,
     SLOAlertStateOut,
+    SLODeliveryAnalyticsOut,
     WebhookEndpointCreate,
     WebhookEndpointIssuedOut,
     WebhookEndpointOut,
@@ -1877,7 +1877,10 @@ def create_app() -> FastAPI:
                 func.sum(case((NotificationDelivery.attempt_count > 1, 1), else_=0)),
                 func.sum(
                     case(
-                        (NotificationDelivery.attempt_count > 1, NotificationDelivery.attempt_count - 1),
+                        (
+                            NotificationDelivery.attempt_count > 1,
+                            NotificationDelivery.attempt_count - 1,
+                        ),
                         else_=0,
                     )
                 ),
