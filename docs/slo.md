@@ -31,7 +31,7 @@ For an objective's rolling window, only recorded probes are observations. The wi
 - **Latency:** `up` checks with a finite, non-negative `latency_ms` at or below the configured threshold, divided by all recorded checks, multiplied by 100. Failed checks and checks with missing or unusable latency count as bad observations.
 - **Insufficient data:** a window with no recorded checks returns `status=insufficient_data`, with no percentage and no target result. It must never be represented as 100% reliability.
 
-Calculated percentages are rounded to five decimal places using decimal arithmetic before comparison with the objective's exact-decimal target. This is a probe-based indicator, not end-user request availability or a latency percentile. Histogram/percentile semantics, burn rates, scheduled evaluation, dashboards and public status pages remain separate future work.
+Calculated percentages are rounded to five decimal places using decimal arithmetic before comparison with the objective's exact-decimal target. This is a probe-based indicator, not end-user request availability or a latency percentile. Histogram/percentile semantics, scheduled evaluation, dashboards and public status pages remain separate future work.
 
 The SLI endpoint returns the calculation timestamp/window, total and good observation counts, calculated percentage, configured target, status and whether the target is met. Results are calculated on demand and are not persisted.
 
