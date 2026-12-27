@@ -17,6 +17,7 @@ from sqlalchemy.orm import sessionmaker
 from alembic import command
 from app.config import get_settings
 from app.models import Organization, Service, TelemetryMetric, TelemetryPoint, TelemetrySeries
+from app.rate_limiting import consume_rate_limit
 from app.schemas import TelemetryBatchCreate, TelemetryPointCreate
 from app.telemetry import ingest_telemetry_batch, prune_expired_telemetry
 
@@ -464,3 +465,29 @@ def test_concurrent_series_limit_requests_rollback_entire_losing_batch(postgres_
             )
             == 2
         )
+
+
+
+def test_concurrent_rate_limit_requests_are_atomic(postgres_factory):
+    session_factory, _engine = postgres_factory
+    now = datetime.now(UTC)
+    start = threading.Barrier(12)
+
+    def consume():
+        start.wait(timeout=10)
+        return consume_rate_limit(
+            session_factory,
+            bucket_name="concurrent-login",
+            client_address="198.51.100.42",
+            limit=5,
+            window_seconds=60,
+            hash_key="postgres-concurrency-test-key",
+            now=now,
+        )
+
+    with ThreadPoolExecutor(max_workers=12) as executor:
+        decisions = list(executor.map(lambda _index: consume(), range(12)))
+
+    assert sum(decision.allowed for decision in decisions) == 5
+    assert sum(not decision.allowed for decision in decisions) == 7
+    assert sum(decision.remaining for decision in decisions) == 0

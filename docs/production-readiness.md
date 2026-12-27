@@ -12,7 +12,7 @@ The following controls are not supplied automatically by the application and mus
 | Control | Current repository position | Required before public exposure |
 |---|---|---|
 | HTTPS and HSTS | TLS terminates outside FastAPI | Use a managed certificate at the trusted ingress; redirect HTTP to HTTPS; add HSTS only after HTTPS is confirmed for the entire hostname scope. |
-| Request throttling | No built-in distributed rate limiter | Apply global and route-specific per-IP limits at a trusted reverse proxy/API gateway. Include login, owner bootstrap, default-key bootstrap and invitation acceptance. |
+| Request throttling | PostgreSQL-backed fixed-window limits protect login, bootstrap and invitation acceptance; the limiter uses the direct transport peer | Keep global and per-client limits at a trusted reverse proxy/API gateway. Add account-level abuse controls where needed; the app limiter does not replace ingress protection. |
 | Trusted proxy headers | No trusted proxy middleware is configured | The ingress must overwrite forwarded headers. Configure Uvicorn to trust only actual ingress addresses. |
 | Network egress | Application DNS pinning is not a network boundary | Enforce an independent egress firewall for API and worker workloads. Deny private, loopback, link-local, metadata and other non-public destinations. |
 | Database security | Neon TLS verification is enforced by connection normalisation | Use least-privilege app and migration roles, restrict network access, keep direct migration credentials out of API/worker containers and rotate credentials. |
@@ -23,7 +23,7 @@ The following controls are not supplied automatically by the application and mus
 
 ## Findings from the repository review
 
-1. **Rate limiting is external.** Identity routes perform Argon2id verification on login and expose bootstrap and invitation-acceptance operations, but no application-level request throttler is configured. A trusted edge must enforce limits before traffic reaches FastAPI.
+1. **Rate limiting is layered.** The application now applies shared PostgreSQL-backed fixed-window limits to login, bootstrap and invitation acceptance. A trusted edge must still enforce global and per-client limits before traffic reaches FastAPI; the application limiter uses the transport peer and does not provide account-level abuse detection.
 2. **The Neon Compose port is broadly published by default.** The Compose configuration maps host port 8000 without a loopback-only bind. Treat this as an application port, not a public listener: firewall it so only the reverse proxy can reach it, or adapt the binding to the selected proxy topology.
 3. **Outbound destination validation is not a firewall.** DNS pinning rejects non-public targets at the application layer, but production network policy must independently deny internal and metadata ranges. Apply the policy to every process that can initiate user-influenced outbound requests, especially the worker.
 4. **No restore rehearsal is encoded in CI.** CI validates Compose, builds the runtime image, runs tests and smoke-tests imports; it does not prove that a production backup can be restored. The operator must run and record a restore drill.
@@ -36,7 +36,7 @@ Put FastAPI behind a maintained reverse proxy or API gateway. The ingress must:
 - Terminate modern TLS, renew certificates automatically and redirect HTTP to HTTPS.
 - Set forwarded protocol, client address and host headers itself; discard untrusted incoming forwarded headers.
 - Permit access to the API listener only from the ingress.
-- Apply a global request limit and stricter per-IP limits to expensive or sensitive routes.
+- Apply a global request limit and stricter per-client limits to expensive or sensitive routes, including routes already protected by the application limiter.
 - Return HTTP 429 when a limit is exceeded and avoid logging request bodies or credentials.
 - Set HSTS only after the hostname is HTTPS-only and all relevant subdomains are ready for the selected includeSubDomains policy.
 - Preserve webhook request bodies exactly; signature verification depends on the raw body.
@@ -119,7 +119,7 @@ Do not mark the service production-ready until an operator has checked every ite
 - [ ] HTTPS is enforced and certificate renewal is monitored.
 - [ ] Ingress is the only public network entry point; direct API listener access is blocked.
 - [ ] Forwarded headers are overwritten by the trusted proxy and only trusted proxy addresses are accepted.
-- [ ] Global and route-specific throttles return 429 under controlled tests.
+- [ ] Global and route-specific ingress throttles return 429 under controlled tests; application-backed limits are also verified against the shared database.
 - [ ] Bootstrap routes are network-restricted and bootstrap secrets are rotated after provisioning.
 - [ ] API and worker egress restrictions are tested against private and metadata destinations.
 - [ ] Runtime and migration database credentials are separate and least-privilege.

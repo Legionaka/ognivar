@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import case, func, select, text
 from sqlalchemy.exc import IntegrityError
@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.auth import API_KEY_SCOPES, Principal, issue_api_key, require_bootstrap_key, require_scope
 from app.burn_rate import calculate_burn_rate
-from app.database import get_session
+from app.config import get_settings
+from app.database import SessionLocal, get_session
 from app.error_budget import calculate_error_budget
 from app.github import (
     MAX_GITHUB_WEBHOOK_BYTES,
@@ -46,6 +47,7 @@ from app.models import (
 )
 from app.notifications import derive_signing_secret, enqueue_incident_event
 from app.reliability import build_reliability_overview
+from app.rate_limiting import consume_rate_limit, get_rate_limit_policy
 from app.schemas import (
     APIKeyCreate,
     APIKeyIssuedOut,
@@ -267,6 +269,52 @@ def create_app() -> FastAPI:
         version="0.3.0",
         description="Multi-tenant application health monitoring and reliability API.",
     )
+    application.state.rate_limit_session_factory = SessionLocal
+
+    @application.middleware("http")
+    async def sensitive_route_rate_limit(request: Request, call_next):
+        policy = get_rate_limit_policy(request.method, request.url.path)
+        if policy is None:
+            return await call_next(request)
+
+        # Use the transport peer, never an untrusted X-Forwarded-For value.
+        client_address = request.client.host if request.client is not None else "unknown"
+        settings = get_settings()
+        hash_key = settings.ognivar_rate_limit_hash_key or settings.ognivar_bootstrap_key
+        try:
+            decision = consume_rate_limit(
+                request.app.state.rate_limit_session_factory,
+                bucket_name=policy.bucket_name,
+                client_address=client_address,
+                limit=policy.limit,
+                window_seconds=policy.window_seconds,
+                hash_key=hash_key,
+            )
+        except Exception:
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={"detail": "Request protection is temporarily unavailable"},
+                headers={"Retry-After": "5", "Cache-Control": "no-store"},
+            )
+
+        headers = {
+            "X-RateLimit-Limit": str(decision.limit),
+            "X-RateLimit-Remaining": str(decision.remaining),
+            "X-RateLimit-Reset": str(int(decision.reset_at.timestamp())),
+            "Cache-Control": "no-store",
+        }
+        if not decision.allowed:
+            headers["Retry-After"] = str(decision.retry_after_seconds)
+            return JSONResponse(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                content={"detail": "Too many requests. Try again later."},
+                headers=headers,
+            )
+
+        response = await call_next(request)
+        response.headers.update(headers)
+        return response
+
     static_dir = Path(__file__).parent / "static"
     application.mount(
         "/dashboard/assets",

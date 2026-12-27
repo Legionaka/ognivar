@@ -16,6 +16,7 @@ from app.models import AuditEvent, CheckJob, Incident, IncidentEvent, Service, S
 from app.monitor import CheckResult, check_url
 from app.notification_worker import process_one_notification
 from app.notifications import enqueue_incident_event
+from app.rate_limiting import prune_expired_rate_limits
 from app.slo_alerts import evaluate_due_slo_alerts
 from app.telemetry import prune_expired_telemetry
 
@@ -271,6 +272,9 @@ def run_once(
     )
     if pruned_telemetry_points:
         logger.info("Pruned %s expired telemetry points", pruned_telemetry_points)
+    pruned_rate_limit_buckets = prune_expired_rate_limits(session_factory, batch_size=1000)
+    if pruned_rate_limit_buckets:
+        logger.info("Pruned %s expired rate-limit buckets", pruned_rate_limit_buckets)
     evaluated_slo_alert_policies = evaluate_due_slo_alerts(
         session_factory,
         batch_size=max_slo_alert_policies,
@@ -327,6 +331,7 @@ def run_forever(
     stop_event = stop_event or Event()
     logger.info("OGNIVAR Monitor worker started")
     last_telemetry_cleanup = 0.0
+    last_rate_limit_cleanup = 0.0
     while not stop_event.is_set():
         try:
             now_monotonic = time.monotonic()
@@ -339,6 +344,11 @@ def run_forever(
                 last_telemetry_cleanup = time.monotonic()
                 if pruned:
                     logger.info("Pruned %s expired telemetry points", pruned)
+            if now_monotonic - last_rate_limit_cleanup >= 300:
+                pruned_rate_limits = prune_expired_rate_limits(session_factory, batch_size=1000)
+                last_rate_limit_cleanup = now_monotonic
+                if pruned_rate_limits:
+                    logger.info("Pruned %s expired rate-limit buckets", pruned_rate_limits)
             scheduled = schedule_due_checks(session_factory, settings.max_check_batch)
             evaluated = evaluate_due_slo_alerts(
                 session_factory,
