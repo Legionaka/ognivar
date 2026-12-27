@@ -129,6 +129,7 @@ def test_alert_policy_composite_foreign_key_rejects_wrong_tenant_or_service(db_s
         service_id="service-three",
         slo_id="slo-three",
     )
+    db_session.commit()
 
     db_session.add(_policy(objective, service_id="service-two"))
     with pytest.raises(IntegrityError):
