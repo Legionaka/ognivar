@@ -4,12 +4,12 @@ from decimal import Decimal
 from sqlalchemy import select
 
 from app.models import (
-    SLOAlertEvent,
-    SLOAlertPolicy,
-    SLOAlertState,
     Service,
     ServiceCheck,
     ServiceLevelObjective,
+    SLOAlertEvent,
+    SLOAlertPolicy,
+    SLOAlertState,
 )
 from app.slo_alerts import evaluate_due_slo_alerts
 

@@ -8,10 +8,10 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.burn_rate import calculate_burn_rate
 from app.models import (
+    ServiceLevelObjective,
     SLOAlertEvent,
     SLOAlertPolicy,
     SLOAlertState,
-    ServiceLevelObjective,
 )
 
 DEFAULT_EVALUATION_INTERVAL_SECONDS = 60
