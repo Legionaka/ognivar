@@ -5,7 +5,7 @@
 
 ## Scope
 
-This document describes the current backend architecture: organisation identity and access control, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, first-party telemetry ingestion and the persistent SLO configuration foundation. API-key authentication remains supported alongside organisation-scoped user sessions. SLI calculations, error budgets, burn rates, deployment-to-incident correlation, dashboard integration and public status pages remain future work.
+This document describes the current backend architecture: organisation identity and access control, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, first-party telemetry ingestion, the persistent SLO configuration foundation and an internal probe-based SLI calculation service. API-key authentication remains supported alongside organisation-scoped user sessions. SLO reporting endpoints, error budgets, burn rates, deployment-to-incident correlation, dashboard integration and public status pages remain future work.
 
 ## Runtime components
 
@@ -119,7 +119,7 @@ Ingestion is atomic per request and bounded to 500 points. A service can define 
 
 API-key permissions are separate from monitor permissions: `telemetry:write` is required for ingestion and `telemetry:read` for metric catalog and raw sample queries. Owner/Admin/Member user roles receive both permissions; Viewer receives read-only access. The migration upgrades existing broad full-access API keys but leaves deliberately narrow keys unchanged.
 
-Raw queries require an exact metric name and a bounded time range, return ordered samples with series attributes, and use keyset pagination. The API does not aggregate, interpolate or downsample samples. Histograms, distributions, OTLP/Prometheus remote-write compatibility, alert rules and SLO calculations are future work.
+Raw queries require an exact metric name and a bounded time range, return ordered samples with series attributes, and use keyset pagination. The API does not aggregate, interpolate or downsample samples. Histograms, distributions and OTLP/Prometheus remote-write compatibility remain future work. Probe-based SLI calculations read historical service checks rather than raw telemetry samples.
 
 ## SLO data model foundation
 
@@ -127,7 +127,7 @@ The service-level objective foundation stores tenant-owned SLO configuration aga
 
 Supported indicators are availability and latency. Targets must be greater than 0 and less than 100 percent; rolling windows are 7, 30 or 90 days. Availability objectives require a null latency threshold. Latency objectives require a positive threshold in milliseconds. Dedicated `slos:read` and `slos:write` API-key scopes are registered; Owner/Admin/Member user roles receive both, while Viewer receives read only. Full-access legacy API keys are backfilled during migration and narrow keys retain their existing scope lists.
 
-This release is a persistence and validation foundation, not an analytics implementation. It does not expose objective-management API routes and does not calculate SLIs, compliance, error budgets or burn rates. See [docs/slo.md](slo.md) for the scope and field rules.
+The SLO configuration foundation is paired with an internal calculation service. It calculates rolling availability as up checks divided by all recorded checks, and latency as successful checks with finite non-negative latency at or below the configured threshold divided by all recorded checks. Empty windows return insufficient_data; missed probes are not synthesized as failures. Calculations use recorded probes, not end-user requests or latency percentiles. This release does not expose objective-management/reporting routes or calculate error budgets and burn rates. See [docs/slo.md](slo.md) for calculation semantics.
 
 The worker deletes expired samples in bounded batches using the `observed_at` index. Empty series and metric definitions are reclaimed so cardinality limits can be reused. Cleanup takes the owning service row lock used by ingestion and re-checks emptiness before removing metadata, avoiding deletion of a series while a concurrent ingestion is creating a new sample. The default retention is 90 days and `TELEMETRY_RETENTION_DAYS` may be set from 7 to 365 days. One-shot worker execution performs one bounded cleanup batch; the continuous worker runs cleanup periodically.
 
@@ -186,7 +186,7 @@ The latest status on `services` is a fast read projection; `service_checks` rema
 2. Add browser cookie sessions with CSRF protection when a web dashboard is introduced.
 3. Enforce external network egress policy in production infrastructure.
 4. Add configurable failure thresholds and flapping protection before incident creation.
-5. Add SLI calculations, error-budget and burn-rate analytics on top of the SLO foundation, then implement deployment-to-incident correlation and postmortem dashboard integration.
+5. Add SLO management/reporting endpoints, error-budget and burn-rate analytics on top of the SLI calculation service, then implement deployment-to-incident correlation and postmortem dashboard integration.
 
 
 ## Deployment security requirements
