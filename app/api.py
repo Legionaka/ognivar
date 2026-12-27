@@ -76,7 +76,6 @@ from app.schemas import (
     ServiceOut,
     ServiceUpdate,
     SLIResultOut,
-    SLOAlertEventOut,
     SLOAlertEventPageOut,
     SLOAlertPolicyCreate,
     SLOAlertPolicyOut,
