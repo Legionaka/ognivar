@@ -106,14 +106,17 @@ def _tenant_slo(
     service_id: str,
     slo_id: str,
     organization_id: str,
+    *,
+    for_update: bool = False,
 ) -> ServiceLevelObjective:
-    objective = db.scalar(
-        select(ServiceLevelObjective).where(
-            ServiceLevelObjective.id == slo_id,
-            ServiceLevelObjective.service_id == service_id,
-            ServiceLevelObjective.organization_id == organization_id,
-        )
+    statement = select(ServiceLevelObjective).where(
+        ServiceLevelObjective.id == slo_id,
+        ServiceLevelObjective.service_id == service_id,
+        ServiceLevelObjective.organization_id == organization_id,
     )
+    if for_update:
+        statement = statement.with_for_update()
+    objective = db.scalar(statement)
     if objective is None:
         raise HTTPException(status_code=404, detail="SLO not found")
     return objective
@@ -633,7 +636,13 @@ def create_app() -> FastAPI:
         principal: Principal = Depends(require_scope("slos:write")),
     ) -> ServiceLevelObjective:
         _tenant_service(db, service_id, principal.organization_id)
-        objective = _tenant_slo(db, service_id, slo_id, principal.organization_id)
+        objective = _tenant_slo(
+            db,
+            service_id,
+            slo_id,
+            principal.organization_id,
+            for_update=True,
+        )
         changes = payload.model_dump(exclude_unset=True)
         if "window_days" in changes:
             maximum_policy_window = db.scalar(
@@ -737,7 +746,13 @@ def create_app() -> FastAPI:
         principal: Principal = Depends(require_scope("slos:write")),
     ) -> SLOAlertPolicy:
         service = _tenant_service(db, service_id, principal.organization_id)
-        objective = _tenant_slo(db, service.id, slo_id, principal.organization_id)
+        objective = _tenant_slo(
+            db,
+            service.id,
+            slo_id,
+            principal.organization_id,
+            for_update=True,
+        )
         if payload.long_window_seconds > objective.window_days * 86_400:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -843,7 +858,13 @@ def create_app() -> FastAPI:
         principal: Principal = Depends(require_scope("slos:write")),
     ) -> SLOAlertPolicy:
         _tenant_service(db, service_id, principal.organization_id)
-        objective = _tenant_slo(db, service_id, slo_id, principal.organization_id)
+        objective = _tenant_slo(
+            db,
+            service_id,
+            slo_id,
+            principal.organization_id,
+            for_update=True,
+        )
         policy = _tenant_slo_alert_policy(
             db,
             service_id,
