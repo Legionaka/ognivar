@@ -62,7 +62,7 @@ def _add_objective(session, *, organization_id="org-one", service_id="service-on
         created_at=NOW,
         updated_at=NOW,
     )
-    session.add_all([organization, service, objective])
+    session.add_all([service, objective])
     session.flush()
     return objective
 
