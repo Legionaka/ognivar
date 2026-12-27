@@ -422,12 +422,8 @@ class SLOAlertPolicyCreate(BaseModel):
     severity: SLOAlertSeverity
     short_window_seconds: int = Field(gt=0, le=7_776_000, strict=True)
     long_window_seconds: int = Field(gt=0, le=7_776_000, strict=True)
-    short_burn_rate_threshold: Decimal = Field(
-        gt=Decimal("0"), max_digits=9, decimal_places=4
-    )
-    long_burn_rate_threshold: Decimal = Field(
-        gt=Decimal("0"), max_digits=9, decimal_places=4
-    )
+    short_burn_rate_threshold: Decimal = Field(gt=Decimal("0"), max_digits=9, decimal_places=4)
+    long_burn_rate_threshold: Decimal = Field(gt=Decimal("0"), max_digits=9, decimal_places=4)
     is_enabled: bool = Field(default=True, strict=True)
 
     @field_validator("name")
@@ -455,12 +451,8 @@ class SLOAlertPolicyUpdate(BaseModel):
 
     name: StrictStr | None = Field(default=None, min_length=1, max_length=120)
     severity: SLOAlertSeverity | None = None
-    short_window_seconds: int | None = Field(
-        default=None, gt=0, le=7_776_000, strict=True
-    )
-    long_window_seconds: int | None = Field(
-        default=None, gt=0, le=7_776_000, strict=True
-    )
+    short_window_seconds: int | None = Field(default=None, gt=0, le=7_776_000, strict=True)
+    long_window_seconds: int | None = Field(default=None, gt=0, le=7_776_000, strict=True)
     short_burn_rate_threshold: Decimal | None = Field(
         default=None, gt=Decimal("0"), max_digits=9, decimal_places=4
     )
