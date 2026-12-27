@@ -1,7 +1,7 @@
 import json
 import uuid
-from pathlib import Path
 from datetime import UTC, datetime
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse
@@ -267,7 +267,11 @@ def create_app() -> FastAPI:
         description="Multi-tenant application health monitoring and reliability API.",
     )
     static_dir = Path(__file__).parent / "static"
-    application.mount("/dashboard/assets", StaticFiles(directory=static_dir), name="dashboard-assets")
+    application.mount(
+        "/dashboard/assets",
+        StaticFiles(directory=static_dir),
+        name="dashboard-assets",
+    )
 
     @application.get("/dashboard", include_in_schema=False)
     def dashboard() -> FileResponse:
