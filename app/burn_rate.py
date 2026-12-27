@@ -87,8 +87,7 @@ def calculate_burn_rate(
     if not requested_windows:
         raise ValueError("At least one burn-rate window is required")
     if any(
-        not isinstance(window, timedelta) or window <= timedelta(0)
-        for window in requested_windows
+        not isinstance(window, timedelta) or window <= timedelta(0) for window in requested_windows
     ):
         raise ValueError("Burn-rate windows must be positive timedeltas")
     if len(set(requested_windows)) != len(requested_windows):
@@ -114,12 +113,10 @@ def calculate_burn_rate(
         in_window = ServiceCheck.created_at >= start
         aggregate_columns.extend(
             (
-                func.coalesce(func.sum(case((in_window, 1), else_=0)), 0).label(
-                    f"total_{index}"
+                func.coalesce(func.sum(case((in_window, 1), else_=0)), 0).label(f"total_{index}"),
+                func.coalesce(func.sum(case((and_(in_window, is_good), 1), else_=0)), 0).label(
+                    f"good_{index}"
                 ),
-                func.coalesce(
-                    func.sum(case((and_(in_window, is_good), 1), else_=0)), 0
-                ).label(f"good_{index}"),
             )
         )
 
@@ -150,9 +147,9 @@ def calculate_burn_rate(
             burn_rate = None
         else:
             status = "calculated"
-            error_rate = (
-                Decimal(bad_checks) * _HUNDRED / Decimal(total_checks)
-            ).quantize(_PERCENTAGE_QUANTUM, rounding=ROUND_HALF_UP)
+            error_rate = (Decimal(bad_checks) * _HUNDRED / Decimal(total_checks)).quantize(
+                _PERCENTAGE_QUANTUM, rounding=ROUND_HALF_UP
+            )
             burn_rate = (error_rate / allowed_error_rate).quantize(
                 _BURN_RATE_QUANTUM, rounding=ROUND_HALF_UP
             )
