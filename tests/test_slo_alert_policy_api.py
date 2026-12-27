@@ -153,14 +153,8 @@ def test_slo_alert_policy_patch_validates_effective_windows_and_rejects_empty_or
 
     assert client.patch(policy_path, json={}).status_code == 422
     assert client.patch(policy_path, json={"severity": None}).status_code == 422
-    assert (
-        client.patch(policy_path, json={"short_window_seconds": 3600}).status_code
-        == 422
-    )
-    assert (
-        client.patch(policy_path, json={"long_window_seconds": 604801}).status_code
-        == 422
-    )
+    assert client.patch(policy_path, json={"short_window_seconds": 3600}).status_code == 422
+    assert client.patch(policy_path, json={"long_window_seconds": 604801}).status_code == 422
 
     changed = client.patch(policy_path, json={"long_window_seconds": 7200})
     assert changed.status_code == 200
@@ -208,30 +202,45 @@ def test_slo_alert_policy_routes_enforce_read_and_write_scopes(client):
     ).json()
 
     assert client.get(path, headers={"X-API-Key": read_key["key"]}).status_code == 200
-    assert client.get(
-        detail_path,
-        headers={"X-API-Key": read_key["key"]},
-    ).status_code == 200
+    assert (
+        client.get(
+            detail_path,
+            headers={"X-API-Key": read_key["key"]},
+        ).status_code
+        == 200
+    )
     assert client.get(path, headers={"X-API-Key": write_key["key"]}).status_code == 403
-    assert client.post(
-        path,
-        headers={"X-API-Key": read_key["key"]},
-        json=_policy_payload(name="Denied policy"),
-    ).status_code == 403
-    assert client.patch(
-        detail_path,
-        headers={"X-API-Key": read_key["key"]},
-        json={"is_enabled": False},
-    ).status_code == 403
-    assert client.delete(
-        detail_path,
-        headers={"X-API-Key": read_key["key"]},
-    ).status_code == 403
-    assert client.post(
-        path,
-        headers={"X-API-Key": write_key["key"]},
-        json=_policy_payload(name="Denied reader policy"),
-    ).status_code == 403
+    assert (
+        client.post(
+            path,
+            headers={"X-API-Key": read_key["key"]},
+            json=_policy_payload(name="Denied policy"),
+        ).status_code
+        == 403
+    )
+    assert (
+        client.patch(
+            detail_path,
+            headers={"X-API-Key": read_key["key"]},
+            json={"is_enabled": False},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.delete(
+            detail_path,
+            headers={"X-API-Key": read_key["key"]},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            path,
+            headers={"X-API-Key": write_key["key"]},
+            json=_policy_payload(name="Denied reader policy"),
+        ).status_code
+        == 403
+    )
 
 
 def test_slo_alert_policy_routes_hide_other_tenants_and_mismatched_parents(client):
@@ -242,14 +251,8 @@ def test_slo_alert_policy_routes_hide_other_tenants_and_mismatched_parents(clien
     policy_path = _policy_path(service_id, objective["id"], created["id"])
 
     other_service_id = _create_service(client, name="Different service")["id"]
-    assert (
-        client.get(_policy_path(other_service_id, objective["id"])).status_code
-        == 404
-    )
-    assert (
-        client.get(_policy_path(service_id, objective["id"], "not-a-policy")).status_code
-        == 404
-    )
+    assert client.get(_policy_path(other_service_id, objective["id"])).status_code == 404
+    assert client.get(_policy_path(service_id, objective["id"], "not-a-policy")).status_code == 404
 
     provisioned = client.post(
         "/api/v1/organizations",
