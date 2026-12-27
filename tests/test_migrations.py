@@ -1,14 +1,21 @@
 import json
 import os
 import uuid
+from datetime import UTC, datetime
 from io import StringIO
 from pathlib import Path
 
+import pytest
 from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import IntegrityError
 
 from alembic import command
+
+
+def _json_value(value):
+    return json.loads(value) if isinstance(value, str) else value
 
 
 def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
@@ -257,8 +264,6 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
 def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatch):
     database_url = os.getenv("OGNIVAR_TEST_POSTGRES_URL")
     if not database_url:
-        import pytest
-
         pytest.skip("OGNIVAR_TEST_POSTGRES_URL is not configured.")
 
     from app.config import get_settings
@@ -272,8 +277,6 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
         with admin_engine.begin() as connection:
             server_version = connection.execute(text("SHOW server_version_num")).scalar_one()
             if not str(server_version).startswith("17"):
-                import pytest
-
                 pytest.skip("Online migration validation requires PostgreSQL 17.")
             connection.execute(text(f'CREATE SCHEMA "{schema_name}"'))
 
@@ -502,6 +505,409 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
                     ).scalar_one()
                     == table_name
                 )
+    finally:
+        get_settings.cache_clear()
+        if migration_engine is not None:
+            migration_engine.dispose()
+        with admin_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
+        admin_engine.dispose()
+
+
+def test_postgresql_17_slo_migration_upgrade_downgrade_and_reupgrade(monkeypatch):
+    database_url = os.getenv("OGNIVAR_TEST_POSTGRES_URL")
+    if not database_url:
+        pytest.skip("OGNIVAR_TEST_POSTGRES_URL is not configured.")
+
+    from app.config import get_settings
+
+    schema_name = f"ognivar_slo_migration_test_{uuid.uuid4().hex}"
+    admin_engine = create_engine(database_url)
+    migration_engine = None
+    get_settings.cache_clear()
+
+    try:
+        with admin_engine.begin() as connection:
+            server_version = str(connection.execute(text("SHOW server_version_num")).scalar_one())
+            assert server_version.startswith("17"), (
+                "Online SLO migration tests require PostgreSQL 17"
+            )
+            connection.execute(text(f'CREATE SCHEMA "{schema_name}"'))
+
+        isolated_url = make_url(database_url).update_query_dict(
+            {"options": f"-csearch_path={schema_name}"}
+        )
+        isolated_database_url = isolated_url.render_as_string(hide_password=False)
+        monkeypatch.setenv("DATABASE_URL", isolated_database_url)
+        monkeypatch.setenv("DATABASE_URL_UNPOOLED", isolated_database_url)
+        get_settings.cache_clear()
+
+        repository_root = Path(__file__).resolve().parents[1]
+        config = Config(str(repository_root / "alembic.ini"))
+        config.set_main_option("script_location", str(repository_root / "alembic"))
+        migration_engine = create_engine(isolated_database_url)
+        command.upgrade(config, "0009_telemetry_ingestion")
+
+        organization_id = "00000000-0000-4000-8000-000000000001"
+        other_organization_id = str(uuid.uuid4())
+        service_id = str(uuid.uuid4())
+        now = datetime.now(UTC)
+        broad_scopes = ["monitor:read", "monitor:write", "keys:manage"]
+        narrow_scopes = ["monitor:read"]
+        with migration_engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO organizations (id, name, slug, created_at) "
+                    "VALUES (:id, :name, :slug, :created_at)"
+                ),
+                {
+                    "id": other_organization_id,
+                    "name": "Other tenant",
+                    "slug": f"other-{uuid.uuid4().hex[:12]}",
+                    "created_at": now,
+                },
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO services (
+                        id, organization_id, name, url, monitor_interval_seconds,
+                        timeout_seconds, monitor_enabled, current_status, next_check_at,
+                        created_at, updated_at
+                    ) VALUES (
+                        :id, :organization_id, 'Migration test service',
+                        'https://example.test', 60, 8.0, true, 'unknown',
+                        :next_check_at, :created_at, :updated_at
+                    )
+                    """
+                ),
+                {
+                    "id": service_id,
+                    "organization_id": organization_id,
+                    "next_check_at": now,
+                    "created_at": now,
+                    "updated_at": now,
+                },
+            )
+            for key_id, scopes in (("broad-key", broad_scopes), ("narrow-key", narrow_scopes)):
+                connection.execute(
+                    text(
+                        """
+                        INSERT INTO api_keys (
+                            id, organization_id, name, key_prefix, key_hash, scopes, created_at
+                        ) VALUES (
+                            :id, :organization_id, :name, :key_prefix, :key_hash,
+                            CAST(:scopes AS json), :created_at
+                        )
+                        """
+                    ),
+                    {
+                        "id": key_id,
+                        "organization_id": organization_id,
+                        "name": key_id,
+                        "key_prefix": key_id,
+                        "key_hash": (key_id[0] * 64),
+                        "scopes": json.dumps(scopes),
+                        "created_at": now,
+                    },
+                )
+
+        assert not inspect(migration_engine).has_table("service_level_objectives")
+        command.upgrade(config, "0010_service_level_objectives")
+        inspector = inspect(migration_engine)
+        assert inspector.has_table("service_level_objectives")
+        columns = {
+            column["name"]: column for column in inspector.get_columns("service_level_objectives")
+        }
+        assert columns["target_percentage"]["type"].precision == 7
+        assert columns["target_percentage"]["type"].scale == 5
+
+        foreign_keys = {
+            (
+                tuple(foreign_key["constrained_columns"]),
+                foreign_key["referred_table"],
+                tuple(foreign_key["referred_columns"]),
+                foreign_key["options"].get("ondelete"),
+            )
+            for foreign_key in inspector.get_foreign_keys("service_level_objectives")
+        }
+        assert foreign_keys == {
+            (("organization_id",), "organizations", ("id",), "CASCADE"),
+            (
+                ("organization_id", "service_id"),
+                "services",
+                ("organization_id", "id"),
+                "CASCADE",
+            ),
+        }
+        checks = {
+            constraint["name"]
+            for constraint in inspector.get_check_constraints("service_level_objectives")
+        }
+        assert checks == {
+            "ck_service_level_objectives_indicator_type",
+            "ck_service_level_objectives_target_percentage",
+            "ck_service_level_objectives_window_days",
+            "ck_service_level_objectives_latency_threshold",
+        }
+        unique_constraints = {
+            constraint["name"]
+            for constraint in inspector.get_unique_constraints("service_level_objectives")
+        }
+        assert "uq_service_level_objectives_organization_service_name" in unique_constraints
+        assert "ix_slos_organization_service_enabled" in {
+            index["name"] for index in inspector.get_indexes("service_level_objectives")
+        }
+
+        with migration_engine.connect() as connection:
+            broad_after_upgrade = _json_value(
+                connection.execute(
+                    text("SELECT scopes FROM api_keys WHERE id = 'broad-key'")
+                ).scalar_one()
+            )
+            narrow_after_upgrade = _json_value(
+                connection.execute(
+                    text("SELECT scopes FROM api_keys WHERE id = 'narrow-key'")
+                ).scalar_one()
+            )
+        assert {"slos:read", "slos:write"} <= set(broad_after_upgrade)
+        assert set(narrow_after_upgrade) == set(narrow_scopes)
+
+        insert_objective = text(
+            """
+            INSERT INTO service_level_objectives (
+                id, organization_id, service_id, name, indicator_type,
+                target_percentage, window_days, latency_threshold_ms, is_enabled,
+                created_at, updated_at
+            ) VALUES (
+                :id, :organization_id, :service_id, :name, :indicator_type,
+                :target_percentage, :window_days, :latency_threshold_ms, true,
+                :created_at, :updated_at
+            )
+            """
+        )
+        with migration_engine.begin() as connection:
+            for objective_id, name, indicator, target, window, threshold in (
+                (str(uuid.uuid4()), "Availability", "availability", "99.95000", 30, None),
+                (str(uuid.uuid4()), "Latency", "latency", "99.90000", 7, 250),
+            ):
+                connection.execute(
+                    insert_objective,
+                    {
+                        "id": objective_id,
+                        "organization_id": organization_id,
+                        "service_id": service_id,
+                        "name": name,
+                        "indicator_type": indicator,
+                        "target_percentage": target,
+                        "window_days": window,
+                        "latency_threshold_ms": threshold,
+                        "created_at": now,
+                        "updated_at": now,
+                    },
+                )
+            saved_target = connection.execute(
+                text(
+                    "SELECT target_percentage FROM service_level_objectives "
+                    "WHERE name = 'Availability'"
+                )
+            ).scalar_one()
+            assert str(saved_target) == "99.95000"
+
+        invalid_rows = [
+            (
+                "bad-target",
+                organization_id,
+                service_id,
+                "Bad target",
+                "availability",
+                "100",
+                30,
+                None,
+            ),
+            (
+                "bad-window",
+                organization_id,
+                service_id,
+                "Bad window",
+                "availability",
+                "99",
+                14,
+                None,
+            ),
+            ("bad-indicator", organization_id, service_id, "Bad indicator", "other", "99", 7, None),
+            (
+                "missing-threshold",
+                organization_id,
+                service_id,
+                "Missing threshold",
+                "latency",
+                "99",
+                7,
+                None,
+            ),
+            (
+                "extra-threshold",
+                organization_id,
+                service_id,
+                "Extra threshold",
+                "availability",
+                "99",
+                7,
+                250,
+            ),
+        ]
+        for (
+            objective_id,
+            tenant_id,
+            target_service_id,
+            name,
+            indicator,
+            target,
+            window,
+            threshold,
+        ) in invalid_rows:
+            with pytest.raises(IntegrityError):
+                with migration_engine.begin() as connection:
+                    connection.execute(
+                        insert_objective,
+                        {
+                            "id": objective_id,
+                            "organization_id": tenant_id,
+                            "service_id": target_service_id,
+                            "name": name,
+                            "indicator_type": indicator,
+                            "target_percentage": target,
+                            "window_days": window,
+                            "latency_threshold_ms": threshold,
+                            "created_at": now,
+                            "updated_at": now,
+                        },
+                    )
+
+        with pytest.raises(IntegrityError):
+            with migration_engine.begin() as connection:
+                connection.execute(
+                    insert_objective,
+                    {
+                        "id": str(uuid.uuid4()),
+                        "organization_id": other_organization_id,
+                        "service_id": service_id,
+                        "name": "Wrong tenant",
+                        "indicator_type": "availability",
+                        "target_percentage": "99",
+                        "window_days": 7,
+                        "latency_threshold_ms": None,
+                        "created_at": now,
+                        "updated_at": now,
+                    },
+                )
+
+        with pytest.raises(IntegrityError):
+            with migration_engine.begin() as connection:
+                connection.execute(
+                    insert_objective,
+                    {
+                        "id": str(uuid.uuid4()),
+                        "organization_id": organization_id,
+                        "service_id": service_id,
+                        "name": "Availability",
+                        "indicator_type": "availability",
+                        "target_percentage": "99",
+                        "window_days": 7,
+                        "latency_threshold_ms": None,
+                        "created_at": now,
+                        "updated_at": now,
+                    },
+                )
+
+        command.downgrade(config, "0009_telemetry_ingestion")
+        assert not inspect(migration_engine).has_table("service_level_objectives")
+        with migration_engine.connect() as connection:
+            broad_after_downgrade = _json_value(
+                connection.execute(
+                    text("SELECT scopes FROM api_keys WHERE id = 'broad-key'")
+                ).scalar_one()
+            )
+            narrow_after_downgrade = _json_value(
+                connection.execute(
+                    text("SELECT scopes FROM api_keys WHERE id = 'narrow-key'")
+                ).scalar_one()
+            )
+        assert "slos:read" not in broad_after_downgrade
+        assert "slos:write" not in broad_after_downgrade
+        assert set(narrow_after_downgrade) == set(narrow_scopes)
+
+        command.upgrade(config, "0010_service_level_objectives")
+        assert inspect(migration_engine).has_table("service_level_objectives")
+        with migration_engine.begin() as connection:
+            connection.execute(
+                insert_objective,
+                {
+                    "id": str(uuid.uuid4()),
+                    "organization_id": organization_id,
+                    "service_id": service_id,
+                    "name": "Cascade on service delete",
+                    "indicator_type": "availability",
+                    "target_percentage": "99.95",
+                    "window_days": 30,
+                    "latency_threshold_ms": None,
+                    "created_at": now,
+                    "updated_at": now,
+                },
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO services (
+                        id, organization_id, name, url, monitor_interval_seconds,
+                        timeout_seconds, monitor_enabled, current_status, next_check_at,
+                        created_at, updated_at
+                    ) VALUES (
+                        :id, :organization_id, 'Second tenant service',
+                        'https://other.example.test', 60, 8.0, true, 'unknown',
+                        :next_check_at, :created_at, :updated_at
+                    )
+                    """
+                ),
+                {
+                    "id": "org-two-service",
+                    "organization_id": other_organization_id,
+                    "next_check_at": now,
+                    "created_at": now,
+                    "updated_at": now,
+                },
+            )
+            connection.execute(
+                insert_objective,
+                {
+                    "id": str(uuid.uuid4()),
+                    "organization_id": other_organization_id,
+                    "service_id": "org-two-service",
+                    "name": "Cascade on organization delete",
+                    "indicator_type": "availability",
+                    "target_percentage": "99.95",
+                    "window_days": 30,
+                    "latency_threshold_ms": None,
+                    "created_at": now,
+                    "updated_at": now,
+                },
+            )
+        with migration_engine.begin() as connection:
+            connection.execute(text("DELETE FROM services WHERE id = :id"), {"id": service_id})
+            remaining_objectives = connection.execute(
+                text("SELECT COUNT(*) FROM service_level_objectives")
+            ).scalar_one()
+        assert remaining_objectives == 1
+        with migration_engine.begin() as connection:
+            connection.execute(
+                text("DELETE FROM organizations WHERE id = :id"),
+                {"id": other_organization_id},
+            )
+            remaining_objectives = connection.execute(
+                text("SELECT COUNT(*) FROM service_level_objectives")
+            ).scalar_one()
+        assert remaining_objectives == 0
     finally:
         get_settings.cache_clear()
         if migration_engine is not None:
