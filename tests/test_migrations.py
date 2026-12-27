@@ -933,7 +933,9 @@ def test_postgresql_17_slo_migration_upgrade_downgrade_and_reupgrade(monkeypatch
 
 
 
-def test_postgresql_17_slo_alert_policy_migration_upgrade_downgrade_and_reupgrade(monkeypatch):
+def test_postgresql_17_slo_alert_policy_migration_upgrade_downgrade_and_reupgrade(
+    monkeypatch,
+):
     database_url = os.getenv("OGNIVAR_TEST_POSTGRES_URL")
     if not database_url:
         pytest.skip("OGNIVAR_TEST_POSTGRES_URL is not configured.")
@@ -1026,9 +1028,7 @@ def test_postgresql_17_slo_alert_policy_migration_upgrade_downgrade_and_reupgrad
         inspector = inspect(migration_engine)
         assert inspector.has_table("slo_alert_policies")
 
-        columns = {
-            column["name"]: column for column in inspector.get_columns("slo_alert_policies")
-        }
+        columns = {column["name"]: column for column in inspector.get_columns("slo_alert_policies")}
         for column_name in ("short_burn_rate_threshold", "long_burn_rate_threshold"):
             assert columns[column_name]["type"].precision == 9
             assert columns[column_name]["type"].scale == 4
@@ -1104,10 +1104,7 @@ def test_postgresql_17_slo_alert_policy_migration_upgrade_downgrade_and_reupgrad
         with migration_engine.begin() as connection:
             connection.execute(insert_policy, valid_policy)
             saved_threshold = connection.execute(
-                text(
-                    "SELECT short_burn_rate_threshold FROM slo_alert_policies "
-                    "WHERE id = :id"
-                ),
+                text("SELECT short_burn_rate_threshold FROM slo_alert_policies WHERE id = :id"),
                 {"id": valid_policy["id"]},
             ).scalar_one()
         assert str(saved_threshold) == "14.4000"
@@ -1123,10 +1120,14 @@ def test_postgresql_17_slo_alert_policy_migration_upgrade_downgrade_and_reupgrad
         ]
         for overrides in invalid_policies:
             override_values = {key: value for key, value in overrides.items() if key != "name"}
-            parameters = valid_policy | {
-                "id": str(uuid.uuid4()),
-                "name": "Invalid " + overrides["name"],
-            } | override_values
+            parameters = (
+                valid_policy
+                | {
+                    "id": str(uuid.uuid4()),
+                    "name": "Invalid " + overrides["name"],
+                }
+                | override_values
+            )
             with pytest.raises(IntegrityError):
                 with migration_engine.begin() as connection:
                     connection.execute(insert_policy, parameters)
