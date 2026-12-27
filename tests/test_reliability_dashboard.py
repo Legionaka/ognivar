@@ -186,7 +186,9 @@ def test_reliability_overview_returns_tenant_health_aggregates(client, session_f
     ]
     assert payload["active_incidents"][0]["service_name"] == "Overview up"
     assert payload["generated_at"]
-    assert compliant["id"] != breached["id"] != insufficient["id"] != disabled["id"] != latency["id"]
+    assert len({
+        compliant["id"], breached["id"], insufficient["id"], disabled["id"], latency["id"]
+    }) == 5
 
 
 def test_reliability_overview_empty_tenant_has_zero_counts(client):

@@ -187,7 +187,7 @@ The latest status on `services` is a fast read projection; `service_checks` rema
 2. Add browser cookie sessions with CSRF protection when a web dashboard is introduced.
 3. Enforce external network egress policy in production infrastructure.
 4. Add configurable failure thresholds and flapping protection before incident creation.
-5. Add scheduled multi-window alert evaluation, alert-state/history handling and signed notification delivery; then implement deployment-to-incident correlation and postmortem dashboard integration.
+5. Implement deployment-to-incident correlation, browser dashboard integration and public status pages.
 
 
 ## Deployment security requirements

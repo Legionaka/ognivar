@@ -34,7 +34,7 @@ def build_reliability_overview(
     *,
     now: datetime | None = None,
 ) -> ReliabilityOverviewOut:
-    """Build one consistent, bounded dashboard snapshot for an organisation.
+    """Build one timestamped, bounded dashboard overview for an organisation.
 
     Service and incident totals are tenant-filtered aggregates. SLO compliance
     is calculated from the same recorded-probe rules as the SLI endpoint, using
