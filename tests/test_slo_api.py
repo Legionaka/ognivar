@@ -81,10 +81,13 @@ def test_slo_create_validates_indicator_threshold_and_duplicate_name(client):
     }
     assert _create_availability_slo(client, service_id).status_code == 201
     assert _create_availability_slo(client, service_id).status_code == 409
-    assert client.post(
-        f"/api/v1/services/{service_id}/slos",
-        json=base,
-    ).status_code == 422
+    assert (
+        client.post(
+            f"/api/v1/services/{service_id}/slos",
+            json=base,
+        ).status_code
+        == 422
+    )
     valid = client.post(
         f"/api/v1/services/{service_id}/slos",
         json={**base, "latency_threshold_ms": 250},
@@ -220,32 +223,47 @@ def test_slo_routes_enforce_scopes(client):
         json={"name": "SLO writer", "scopes": ["slos:write"]},
     ).json()
 
-    assert client.get(
-        f"/api/v1/services/{service_id}/slos",
-        headers={"X-API-Key": read_key["key"]},
-    ).status_code == 200
-    assert client.get(
-        sli_path,
-        headers={"X-API-Key": read_key["key"]},
-    ).status_code == 200
-    assert client.get(
-        sli_path,
-        headers={"X-API-Key": write_key["key"]},
-    ).status_code == 403
-    assert client.post(
-        f"/api/v1/services/{service_id}/slos",
-        headers={"X-API-Key": read_key["key"]},
-        json={
-            "name": "Denied",
-            "indicator_type": "availability",
-            "target_percentage": 99.0,
-            "window_days": 7,
-        },
-    ).status_code == 403
-    assert client.get(
-        f"/api/v1/services/{service_id}/slos",
-        headers={"X-API-Key": write_key["key"]},
-    ).status_code == 403
+    assert (
+        client.get(
+            f"/api/v1/services/{service_id}/slos",
+            headers={"X-API-Key": read_key["key"]},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.get(
+            sli_path,
+            headers={"X-API-Key": read_key["key"]},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.get(
+            sli_path,
+            headers={"X-API-Key": write_key["key"]},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/v1/services/{service_id}/slos",
+            headers={"X-API-Key": read_key["key"]},
+            json={
+                "name": "Denied",
+                "indicator_type": "availability",
+                "target_percentage": 99.0,
+                "window_days": 7,
+            },
+        ).status_code
+        == 403
+    )
+    assert (
+        client.get(
+            f"/api/v1/services/{service_id}/slos",
+            headers={"X-API-Key": write_key["key"]},
+        ).status_code
+        == 403
+    )
 
 
 def test_slo_routes_do_not_expose_another_tenants_service(client):
