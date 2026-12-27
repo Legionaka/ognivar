@@ -2,7 +2,7 @@
 
 **An OGNIVAR Systems product.** OGNIVAR Monitor is an application reliability foundation for engineering teams. It registers HTTP/HTTPS services, schedules health checks, records availability history and processes monitoring work through a durable background queue.
 
-> **Current milestone: telemetry ingestion (in progress).** OGNIVAR Monitor includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook notifications, GitHub deployment event ingestion, incident postmortems and the first tenant-scoped telemetry ingestion/query APIs. SLO analytics, deployment-to-incident correlation, dashboards and public status pages remain planned.
+> **Telemetry ingestion is complete; next milestone: SLO analytics.** OGNIVAR Monitor includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook notifications, GitHub deployment event ingestion, incident postmortems and tenant-scoped telemetry ingestion/query APIs. The SLO data-model foundation is being prepared for review; SLI calculations, error budgets and burn rates remain future work, as do deployment-to-incident correlation, dashboards and public status pages.
 
 ## Identity
 
@@ -190,7 +190,7 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 
 The normal monitoring API accepts either `X-API-Key` or `Authorization: Bearer`. API keys retain their scope restrictions; user sessions receive permissions from their current organisation role. Telemetry uses dedicated `telemetry:read` and `telemetry:write` scopes: Owner/Admin/Member roles receive both and Viewer receives read-only access. Supply only one credential type per request.
 
-Telemetry accepts gauges and cumulative counters. A metric's type and unit cannot change after registration. Samples are grouped into attribute series and are unique by series and observation timestamp; identical retries are idempotent and conflicting values return 409. Each service may register up to 100 metrics, each metric up to 100 series, and each batch up to 500 points. Query ranges are limited to 31 days and use keyset pagination. The worker removes expired samples in bounded batches using the configured `TELEMETRY_RETENTION_DAYS` value (default 90 days, allowed range 7–365). Telemetry ingestion is JSON API only in this release; OTLP/Prometheus remote-write, histograms and SLO calculations are future work.
+Telemetry accepts gauges and cumulative counters. A metric's type and unit cannot change after registration. Samples are grouped into attribute series and are unique by series and observation timestamp; identical retries are idempotent and conflicting values return 409. Each service may register up to 100 metrics, each metric up to 100 series, and each batch up to 500 points. Query ranges are limited to 31 days and use keyset pagination. The worker removes expired samples in bounded batches using the configured `TELEMETRY_RETENTION_DAYS` value (default 90 days, allowed range 7–365). Telemetry ingestion is JSON API only in this release; OTLP/Prometheus remote-write, histograms and SLO calculations are future work. The SLO foundation persists objective configuration only; it does not calculate SLIs or error budgets.
 
 ## One-shot worker execution
 
@@ -316,7 +316,7 @@ The API does not yet provide email delivery, email verification, password reset,
 3. User accounts, invitations, member roles and audit events
 4. Incident detection, deduplication, state transitions and history
 5. Signed webhook notifications, GitHub deployment ingestion and incident postmortems
-6. Telemetry ingestion (in progress), followed by SLO analytics and deployment-to-incident correlation (next)
+6. Telemetry ingestion (complete); SLO analytics (next), beginning with review of the persistent data-model foundation
 7. Web dashboard, public status pages and production deployment
 
 

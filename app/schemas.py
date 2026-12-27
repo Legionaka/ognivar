@@ -1,6 +1,7 @@
 import math
 import re
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import (
@@ -25,8 +26,11 @@ APIKeyScope = Literal[
     "deployments:manage",
     "telemetry:read",
     "telemetry:write",
+    "slos:read",
+    "slos:write",
 ]
 OrganizationRole = Literal["owner", "admin", "member", "viewer"]
+SLOIndicatorType = Literal["availability", "latency"]
 
 
 class OrganizationCreate(BaseModel):
@@ -266,6 +270,136 @@ class ServiceOut(BaseModel):
     last_latency_ms: float | None
     next_check_at: datetime
     created_at: datetime
+
+
+class ServiceLevelObjectiveCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: StrictStr = Field(min_length=1, max_length=120)
+    description: StrictStr | None = Field(default=None, max_length=2000)
+    indicator_type: SLOIndicatorType
+    target_percentage: Decimal = Field(
+        gt=Decimal("0"), lt=Decimal("100"), max_digits=7, decimal_places=5
+    )
+    window_days: Literal[7, 30, 90]
+    latency_threshold_ms: int | None = Field(default=None, gt=0, strict=True)
+    is_enabled: bool = Field(default=True, strict=True)
+
+    @field_validator("target_percentage", mode="before")
+    @classmethod
+    def parse_target_percentage(cls, value: object) -> Decimal:
+        if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+            raise ValueError("Target percentage must be a JSON number")
+        return Decimal(str(value))
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("SLO name cannot be blank")
+        return cleaned
+
+    @field_validator("description")
+    @classmethod
+    def clean_description(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @model_validator(mode="after")
+    def validate_indicator_threshold(self):
+        if self.indicator_type == "availability" and self.latency_threshold_ms is not None:
+            raise ValueError("Availability objectives cannot specify a latency threshold")
+        if self.indicator_type == "latency" and self.latency_threshold_ms is None:
+            raise ValueError("Latency objectives require a positive latency threshold")
+        return self
+
+
+class ServiceLevelObjectiveUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: StrictStr | None = Field(default=None, min_length=1, max_length=120)
+    description: StrictStr | None = Field(default=None, max_length=2000)
+    indicator_type: SLOIndicatorType | None = None
+    target_percentage: Decimal | None = Field(
+        default=None, gt=Decimal("0"), lt=Decimal("100"), max_digits=7, decimal_places=5
+    )
+    window_days: Literal[7, 30, 90] | None = None
+    latency_threshold_ms: int | None = Field(default=None, gt=0, strict=True)
+    is_enabled: bool | None = Field(default=None, strict=True)
+
+    @field_validator("target_percentage", mode="before")
+    @classmethod
+    def parse_target_percentage(cls, value: object) -> Decimal | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+            raise ValueError("Target percentage must be a JSON number")
+        return Decimal(str(value))
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("SLO name cannot be blank")
+        return cleaned
+
+    @field_validator("description")
+    @classmethod
+    def clean_description(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @model_validator(mode="after")
+    def validate_indicator_threshold(self):
+        non_nullable_fields = {
+            "name",
+            "indicator_type",
+            "target_percentage",
+            "window_days",
+            "is_enabled",
+        }
+        if any(
+            field in self.model_fields_set and getattr(self, field) is None
+            for field in non_nullable_fields
+        ):
+            raise ValueError("Non-nullable SLO fields cannot be cleared")
+        if self.indicator_type is not None:
+            if "latency_threshold_ms" not in self.model_fields_set:
+                raise ValueError("Changing the indicator requires an explicit latency threshold")
+            if self.indicator_type == "availability" and self.latency_threshold_ms is not None:
+                raise ValueError("Availability objectives cannot specify a latency threshold")
+            if self.indicator_type == "latency" and self.latency_threshold_ms is None:
+                raise ValueError("Latency objectives require a positive latency threshold")
+        elif (
+            "latency_threshold_ms" in self.model_fields_set
+            and self.latency_threshold_ms is None
+        ):
+            raise ValueError("Only availability objectives may clear the latency threshold")
+        return self
+
+
+class ServiceLevelObjectiveOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True, extra="forbid", strict=True)
+
+    id: str
+    service_id: str
+    name: str
+    description: str | None
+    indicator_type: SLOIndicatorType
+    target_percentage: Decimal
+    window_days: Literal[7, 30, 90]
+    latency_threshold_ms: int | None
+    is_enabled: bool
+    created_at: datetime
+    updated_at: datetime
 
 
 TelemetryMetricType = Literal["gauge", "counter"]

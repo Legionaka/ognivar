@@ -165,6 +165,8 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
             "deployments:manage",
             "telemetry:read",
             "telemetry:write",
+            "slos:read",
+            "slos:write",
         }
         assert users_exists == 1
         assert membership_exists == 1
@@ -221,11 +223,13 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
         assert "CREATE TABLE github_deployments" in generated_sql
         assert "0007_github_deployments -> 0008_incident_postmortems" in generated_sql
         assert "0008_incident_postmortems -> 0009_telemetry_ingestion" in generated_sql
+        assert "0009_telemetry_ingestion -> 0010_service_level_objectives" in generated_sql
         assert "CREATE TABLE incident_postmortems" in generated_sql
         assert "CREATE TABLE postmortem_actions" in generated_sql
         assert "CREATE TABLE telemetry_metrics" in generated_sql
         assert "CREATE TABLE telemetry_series" in generated_sql
         assert "CREATE TABLE telemetry_points" in generated_sql
+        assert "CREATE TABLE service_level_objectives" in generated_sql
         assert "uq_incident_postmortems_incident" in generated_sql
         assert "uq_telemetry_points_series_observed" in generated_sql
         assert "ck_postmortem_actions_status" in generated_sql
@@ -234,14 +238,18 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
         assert "deployments:manage" in generated_sql
         assert "telemetry:read" in generated_sql
         assert "telemetry:write" in generated_sql
+        assert "slos:read" in generated_sql
+        assert "slos:write" in generated_sql
+        assert "ck_service_level_objectives_latency_threshold" in generated_sql
 
         output.seek(0)
         output.truncate(0)
-        command.downgrade(config, "0009_telemetry_ingestion:0004_incidents", sql=True)
+        command.downgrade(config, "0010_service_level_objectives:0004_incidents", sql=True)
         generated_sql = output.getvalue()
         assert "jsonb_array_elements" in generated_sql
         assert "'\"deployments:manage\"'::jsonb" in generated_sql
         assert "'\"telemetry:write\"'::jsonb" in generated_sql
+        assert "'\"slos:write\"'::jsonb" in generated_sql
     finally:
         get_settings.cache_clear()
 
@@ -262,6 +270,11 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
 
     try:
         with admin_engine.begin() as connection:
+            server_version = connection.execute(text("SHOW server_version_num")).scalar_one()
+            if not str(server_version).startswith("17"):
+                import pytest
+
+                pytest.skip("Online migration validation requires PostgreSQL 17.")
             connection.execute(text(f'CREATE SCHEMA "{schema_name}"'))
 
         isolated_url = make_url(database_url).update_query_dict(
@@ -336,6 +349,14 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
             )
             for foreign_key in inspector.get_foreign_keys("telemetry_points")
         }
+        slo_foreign_keys = {
+            (
+                tuple(foreign_key["constrained_columns"]),
+                foreign_key["referred_table"],
+                foreign_key["options"].get("ondelete"),
+            )
+            for foreign_key in inspector.get_foreign_keys("service_level_objectives")
+        }
         telemetry_constraint_names = {
             constraint["name"]
             for constraint in inspector.get_check_constraints("telemetry_metrics")
@@ -350,6 +371,13 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
             for table_name in ("telemetry_metrics", "telemetry_points")
             for index in inspector.get_indexes(table_name)
         }
+        slo_constraint_names = {
+            constraint["name"]
+            for constraint in inspector.get_check_constraints("service_level_objectives")
+        }
+        slo_index_names = {
+            index["name"] for index in inspector.get_indexes("service_level_objectives")
+        }
         assert telemetry_metric_foreign_keys == {
             (("organization_id",), "organizations", "CASCADE"),
             (("service_id",), "services", "CASCADE"),
@@ -360,6 +388,17 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
         assert telemetry_point_foreign_keys == {
             (("series_id",), "telemetry_series", "CASCADE"),
         }
+        assert slo_foreign_keys == {
+            (("organization_id",), "organizations", "CASCADE"),
+            (("organization_id", "service_id"), "services", "CASCADE"),
+        }
+        assert slo_constraint_names == {
+            "ck_service_level_objectives_indicator_type",
+            "ck_service_level_objectives_target_percentage",
+            "ck_service_level_objectives_window_days",
+            "ck_service_level_objectives_latency_threshold",
+        }
+        assert "ix_slos_organization_service_enabled" in slo_index_names
         assert telemetry_constraint_names == {"ck_telemetry_metrics_type"}
         assert telemetry_unique_names == {
             "uq_telemetry_metrics_organization_service_name",
@@ -408,7 +447,12 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
             ).scalar_one()
         assert postmortem_table == "incident_postmortems"
         assert action_table == "postmortem_actions"
-        for table_name in ("telemetry_metrics", "telemetry_series", "telemetry_points"):
+        for table_name in (
+            "telemetry_metrics",
+            "telemetry_series",
+            "telemetry_points",
+            "service_level_objectives",
+        ):
             assert inspect(migration_engine).has_table(table_name)
 
         command.downgrade(config, "0007_github_deployments")
@@ -421,7 +465,12 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
             ).scalar_one()
             assert postmortem_table is None
             assert action_table is None
-            for table_name in ("telemetry_metrics", "telemetry_series", "telemetry_points"):
+            for table_name in (
+                "telemetry_metrics",
+                "telemetry_series",
+                "telemetry_points",
+                "service_level_objectives",
+            ):
                 assert (
                     connection.execute(
                         text("SELECT to_regclass(:table_name)"),
@@ -440,7 +489,12 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
             ).scalar_one()
             assert postmortem_table == "incident_postmortems"
             assert action_table == "postmortem_actions"
-            for table_name in ("telemetry_metrics", "telemetry_series", "telemetry_points"):
+            for table_name in (
+                "telemetry_metrics",
+                "telemetry_series",
+                "telemetry_points",
+                "service_level_objectives",
+            ):
                 assert (
                     connection.execute(
                         text("SELECT to_regclass(:table_name)"),
