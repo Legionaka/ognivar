@@ -1,6 +1,7 @@
 """Calculate remaining error budgets from probe-based SLI observations."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy.orm import Session
@@ -18,8 +19,8 @@ class ErrorBudgetResult:
 
     objective_id: str
     indicator_type: str
-    window_start: object
-    window_end: object
+    window_start: datetime
+    window_end: datetime
     total_checks: int
     good_checks: int
     bad_checks: int
@@ -36,7 +37,7 @@ def calculate_error_budget(
     db: Session,
     objective: ServiceLevelObjective,
     *,
-    now=None,
+    now: datetime | None = None,
 ) -> ErrorBudgetResult:
     """Calculate remaining budget from the objective's rolling probe window.
 
