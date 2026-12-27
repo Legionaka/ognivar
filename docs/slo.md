@@ -65,4 +65,14 @@ The default windows are 1 hour, 6 hours, 24 hours and 3 days. Callers may supply
 
 Only recorded probes are observations, preserving the SLI engine's availability and latency classification. Missing probes are not synthesized as failures. A window without observations returns `status=insufficient_data` and a null error rate and burn rate. A zero allowed error rate (a 100% target, which persisted SLO constraints currently prohibit) returns `status=zero_budget`; the observed error rate remains available, but no finite burn-rate ratio is fabricated. An exhausted *remaining* error budget does not itself make the burn-rate denominator zero: burn rate is based on the SLO's allowed error rate, not its remaining balance.
 
-Error-rate percentages and burn-rate ratios use Decimal arithmetic and are rounded to five decimal places. These are probe-based rates, not request-based error rates. This stage does not define alert thresholds, multi-window alert policies, notification delivery or scheduled evaluation.
+Error-rate percentages and burn-rate ratios use Decimal arithmetic and are rounded to five decimal places. These are probe-based rates, not request-based error rates. This calculation stage does not define alert thresholds, policy evaluation, notification delivery or scheduled evaluation.
+
+## SLO alert policy data model foundation
+
+The `slo_alert_policies` table stores tenant-safe, per-objective burn-rate policy configuration. A policy identifies its organisation, service and SLO, has a unique name within that SLO, and records a `warning` or `critical` severity. It stores independent short- and long-window durations in seconds and their corresponding positive burn-rate thresholds, plus an enabled flag and UTC creation/update timestamps.
+
+The short window must be positive and shorter than the long window. The long window is capped at 90 days, matching the largest supported SLO objective period. Later management API validation must additionally ensure the policy's long window does not exceed its specific SLO window. Both thresholds use exact `Numeric(9, 4)` values.
+
+A composite foreign key ties `(slo_id, organization_id, service_id)` to the owning SLO's identity. The database therefore rejects policies that pair an SLO with a different tenant or service, and deleting an SLO cascades to its policies. Policy names are unique per SLO, and a tenant/service/SLO/enabled index supports later evaluation queries.
+
+This stage is intentionally storage-only: it adds no management API, evaluator, scheduler, alert-state history or webhook event type. Those capabilities will be implemented separately on top of this configuration and the existing durable notification infrastructure.

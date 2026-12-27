@@ -272,6 +272,13 @@ class ServiceLevelObjective(Base):
             "name",
             name="uq_service_level_objectives_organization_service_name",
         ),
+        Index(
+            "uq_slos_id_organization_service",
+            "id",
+            "organization_id",
+            "service_id",
+            unique=True,
+        ),
         ForeignKeyConstraint(
             ["organization_id", "service_id"],
             ["services.organization_id", "services.id"],
@@ -311,6 +318,79 @@ class ServiceLevelObjective(Base):
     service: Mapped[Service] = relationship(
         back_populates="service_level_objectives", foreign_keys=[service_id]
     )
+    alert_policies: Mapped[list["SLOAlertPolicy"]] = relationship(
+        back_populates="slo",
+        cascade="all, delete-orphan",
+    )
+
+
+class SLOAlertPolicy(Base):
+    __tablename__ = "slo_alert_policies"
+    __table_args__ = (
+        CheckConstraint(
+            "severity IN ('warning', 'critical')",
+            name="ck_slo_alert_policies_severity",
+        ),
+        CheckConstraint(
+            "short_window_seconds > 0",
+            name="ck_slo_alert_policies_short_window_positive",
+        ),
+        CheckConstraint(
+            "long_window_seconds > short_window_seconds AND long_window_seconds <= 7776000",
+            name="ck_slo_alert_policies_window_order",
+        ),
+        CheckConstraint(
+            "short_burn_rate_threshold > 0",
+            name="ck_slo_alert_policies_short_threshold_positive",
+        ),
+        CheckConstraint(
+            "long_burn_rate_threshold > 0",
+            name="ck_slo_alert_policies_long_threshold_positive",
+        ),
+        ForeignKeyConstraint(
+            ["slo_id", "organization_id", "service_id"],
+            [
+                "service_level_objectives.id",
+                "service_level_objectives.organization_id",
+                "service_level_objectives.service_id",
+            ],
+            ondelete="CASCADE",
+            name="fk_slo_alert_policies_slo_tenant_service",
+        ),
+        UniqueConstraint(
+            "organization_id",
+            "slo_id",
+            "name",
+            name="uq_slo_alert_policies_organization_slo_name",
+        ),
+        Index(
+            "ix_slo_alert_policies_organization_service_enabled",
+            "organization_id",
+            "service_id",
+            "slo_id",
+            "is_enabled",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    service_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    slo_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False)
+    short_window_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    long_window_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    short_burn_rate_threshold: Mapped[Decimal] = mapped_column(Numeric(9, 4), nullable=False)
+    long_burn_rate_threshold: Mapped[Decimal] = mapped_column(Numeric(9, 4), nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    slo: Mapped[ServiceLevelObjective] = relationship(back_populates="alert_policies")
 
 
 class ServiceCheck(Base):

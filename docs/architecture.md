@@ -5,12 +5,12 @@
 
 ## Scope
 
-This document describes the current backend architecture: organisation identity and access control, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, first-party telemetry ingestion, the persistent SLO configuration foundation, an internal probe-based SLI calculation service and tenant-scoped SLO management/reporting endpoints. API-key authentication remains supported alongside organisation-scoped user sessions. Error budgets, burn rates, deployment-to-incident correlation, dashboard integration and public status pages remain future work.
+This document describes the current backend architecture: organisation identity and access control, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, first-party telemetry ingestion, tenant-scoped SLO configuration and management/reporting APIs, an internal probe-based SLI service, and on-demand error-budget and multi-window burn-rate engines. The initial tenant-safe SLO alert-policy data model is also in place. API-key authentication remains supported alongside organisation-scoped user sessions. Scheduled alert evaluation, the alert-policy management API, SLO notification integration, deployment-to-incident correlation, dashboard integration and public status pages remain future work.
 
 ## Runtime components
 
 - **FastAPI API:** authenticates either organisation API keys or user sessions and enforces scopes or membership roles.
-- **PostgreSQL:** stores organisations, users, memberships, sessions, invitations, audit events, API-key metadata, services, SLO definitions, jobs, immutable check results, and tenant-scoped telemetry metric definitions, attribute series and timestamped samples.
+- **PostgreSQL:** stores organisations, users, memberships, sessions, invitations, audit events, API-key metadata, services, SLO definitions and alert policies, jobs, immutable check results, and tenant-scoped telemetry metric definitions, attribute series and timestamped samples.
 - **Worker:** claims due jobs with row locks, executes bounded HTTP checks, persists results, and performs periodic bounded telemetry retention cleanup.
 - **Alembic:** owns schema evolution; API startup does not mutate the schema.
 
@@ -177,6 +177,7 @@ Alembic revision `0008_incident_postmortems` follows `0007_github_deployments` a
 - `telemetry_series`: canonical attribute sets per metric, identified by a deterministic attribute hash.
 - `telemetry_points`: append-only numeric samples with UTC observation and server receipt timestamps.
 - `service_level_objectives`: organisation/service-owned objective configuration with exact-decimal targets, supported rolling windows and indicator-specific threshold validation.
+- `slo_alert_policies`: warning/critical per-SLO burn-rate policies with paired short/long windows and exact-decimal thresholds, protected by a composite tenant/service/SLO foreign key.
 
 The latest status on `services` is a fast read projection; `service_checks` remains the historical record.
 
@@ -186,7 +187,7 @@ The latest status on `services` is a fast read projection; `service_checks` rema
 2. Add browser cookie sessions with CSRF protection when a web dashboard is introduced.
 3. Enforce external network egress policy in production infrastructure.
 4. Add configurable failure thresholds and flapping protection before incident creation.
-5. Add SLO management/reporting endpoints, error-budget and burn-rate analytics on top of the SLI calculation service, then implement deployment-to-incident correlation and postmortem dashboard integration.
+5. Add the SLO alert-policy management API, scheduled multi-window evaluation, alert-state/history handling and signed notification delivery; then implement deployment-to-incident correlation and postmortem dashboard integration.
 
 
 ## Deployment security requirements
