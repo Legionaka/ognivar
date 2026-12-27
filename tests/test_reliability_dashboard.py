@@ -1,15 +1,9 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from app.models import Incident, Service, ServiceCheck, SLOAlertPolicy, SLOAlertState
 
-from app.models import (
-    Incident,
-    ServiceCheck,
-    ServiceLevelObjective,
-    SLOAlertPolicy,
-    SLOAlertState,
-)
+ORGANIZATION_ID = "test-default-organization"
 
 
 def _create_service(client, name, *, enabled=True):
@@ -50,9 +44,6 @@ def test_reliability_overview_returns_tenant_health_aggregates(client, session_f
     now = datetime.now(UTC)
 
     with session_factory() as session:
-        up = session.get(type(session.get_bind().mapper_registry if False else None), None) if False else None
-        from app.models import Service
-
         up_row = session.get(Service, service_up["id"])
         down_row = session.get(Service, service_down["id"])
         unknown_row = session.get(Service, service_unknown["id"])
@@ -91,7 +82,7 @@ def test_reliability_overview_returns_tenant_health_aggregates(client, session_f
             [
                 Incident(
                     id="overview-open-incident",
-                    organization_id=service_up["organization_id"],
+                    organization_id=ORGANIZATION_ID,
                     service_id=service_up["id"],
                     status="open",
                     failure_count=2,
@@ -102,7 +93,7 @@ def test_reliability_overview_returns_tenant_health_aggregates(client, session_f
                 ),
                 Incident(
                     id="overview-ack-incident",
-                    organization_id=service_down["organization_id"],
+                    organization_id=ORGANIZATION_ID,
                     service_id=service_down["id"],
                     status="acknowledged",
                     failure_count=1,
@@ -114,7 +105,7 @@ def test_reliability_overview_returns_tenant_health_aggregates(client, session_f
                 ),
                 Incident(
                     id="overview-resolved-incident",
-                    organization_id=service_up["organization_id"],
+                    organization_id=ORGANIZATION_ID,
                     service_id=service_unknown["id"],
                     status="resolved",
                     failure_count=1,
@@ -128,7 +119,7 @@ def test_reliability_overview_returns_tenant_health_aggregates(client, session_f
         )
         policy = SLOAlertPolicy(
             id="overview-alert-policy",
-            organization_id=service_up["organization_id"],
+            organization_id=ORGANIZATION_ID,
             service_id=service_up["id"],
             slo_id=breached["id"],
             name="Overview alert",
@@ -219,11 +210,12 @@ def test_reliability_overview_requires_both_monitor_and_slo_read_scopes(client):
     path = "/api/v1/reliability/overview"
     assert client.get(path, headers={"X-API-Key": service_key["key"]}).status_code == 403
     assert client.get(path, headers={"X-API-Key": slo_key["key"]}).status_code == 403
-    assert client.get(path, headers={"X-API-Key": service_key["key"]}).json()["services"]["total"] == 0
+    assert client.get(path).status_code == 200
 
 
 def test_reliability_overview_is_tenant_scoped(client):
     service = _create_service(client, "Tenant A service")
+    _create_slo(client, service["id"], "Tenant A objective")
     provisioned = client.post(
         "/api/v1/organizations",
         headers={"X-OGNIVAR-Bootstrap-Key": "test-bootstrap-secret"},
@@ -237,4 +229,5 @@ def test_reliability_overview_is_tenant_scoped(client):
     assert response.status_code == 200
     assert response.json()["services"]["total"] == 0
     assert response.json()["incidents"]["active_total"] == 0
-    assert service["id"]
+    assert response.json()["slos"]["total"] == 0
+    assert response.json()["slo_alerts"]["firing"] == 0

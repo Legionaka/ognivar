@@ -166,7 +166,13 @@ def build_reliability_overview(
         )
         .select_from(SLOAlertState)
         .join(SLOAlertPolicy, SLOAlertPolicy.id == SLOAlertState.policy_id)
-        .join(ServiceLevelObjective, ServiceLevelObjective.id == SLOAlertPolicy.slo_id)
+        .join(
+            ServiceLevelObjective,
+            and_(
+                ServiceLevelObjective.id == SLOAlertPolicy.slo_id,
+                ServiceLevelObjective.organization_id == SLOAlertPolicy.organization_id,
+            ),
+        )
         .where(
             SLOAlertPolicy.organization_id == organization_id,
             SLOAlertPolicy.is_enabled.is_(True),
@@ -182,7 +188,7 @@ def build_reliability_overview(
         .where(
             Incident.organization_id == organization_id,
             Service.organization_id == organization_id,
-            Incident.status.in_(( "open", "acknowledged" )),
+            Incident.status.in_(("open", "acknowledged")),
         )
         .order_by(Incident.started_at.desc(), Incident.id)
         .limit(_ACTIVE_INCIDENT_PREVIEW_LIMIT)
