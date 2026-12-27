@@ -41,8 +41,7 @@ def upgrade() -> None:
             name="ck_slo_alert_policies_short_window_positive",
         ),
         sa.CheckConstraint(
-            "long_window_seconds > short_window_seconds "
-            "AND long_window_seconds <= 7776000",
+            "long_window_seconds > short_window_seconds AND long_window_seconds <= 7776000",
             name="ck_slo_alert_policies_window_order",
         ),
         sa.CheckConstraint(
