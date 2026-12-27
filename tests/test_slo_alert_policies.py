@@ -32,12 +32,15 @@ def db_session():
 
 
 def _add_objective(session, *, organization_id="org-one", service_id="service-one", slo_id="slo-one"):
-    organization = Organization(
-        id=organization_id,
-        name=organization_id,
-        slug=organization_id,
-        created_at=NOW,
-    )
+    if session.get(Organization, organization_id) is None:
+        session.add(
+            Organization(
+                id=organization_id,
+                name=organization_id,
+                slug=organization_id,
+                created_at=NOW,
+            )
+        )
     service = Service(
         id=service_id,
         organization_id=organization_id,
