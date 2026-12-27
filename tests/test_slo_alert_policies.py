@@ -31,7 +31,13 @@ def db_session():
         engine.dispose()
 
 
-def _add_objective(session, *, organization_id="org-one", service_id="service-one", slo_id="slo-one"):
+def _add_objective(
+    session,
+    *,
+    organization_id="org-one",
+    service_id="service-one",
+    slo_id="slo-one",
+):
     if session.get(Organization, organization_id) is None:
         session.add(
             Organization(
