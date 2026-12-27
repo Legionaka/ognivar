@@ -110,3 +110,31 @@ def test_run_once_respects_notification_limit(session_factory, monkeypatch):
 def test_run_once_rejects_invalid_limits(session_factory, options, message):
     with pytest.raises(ValueError, match=message):
         run_once(session_factory, **options)
+
+
+def test_run_once_evaluates_a_bounded_number_of_due_slo_policies(session_factory, monkeypatch):
+    calls = []
+
+    def evaluate(_session_factory, *, batch_size):
+        calls.append(batch_size)
+        return 3
+
+    monkeypatch.setattr("app.worker.evaluate_due_slo_alerts", evaluate)
+    monkeypatch.setattr("app.worker.process_one_job", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr("app.worker.process_one_notification", lambda *_args, **_kwargs: False)
+
+    summary = run_once(
+        session_factory,
+        max_check_jobs=0,
+        max_notification_jobs=0,
+        max_slo_alert_policies=4,
+        max_runtime_seconds=5,
+    )
+
+    assert calls == [4]
+    assert summary.evaluated_slo_alert_policies == 3
+
+
+def test_run_once_rejects_a_negative_slo_alert_policy_limit(session_factory):
+    with pytest.raises(ValueError, match="Worker job limits must be zero or greater"):
+        run_once(session_factory, max_slo_alert_policies=-1)

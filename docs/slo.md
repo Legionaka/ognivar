@@ -88,3 +88,14 @@ All routes reuse the existing `slos:read` and `slos:write` scopes. Owner/Admin/M
 Policy create and update validate the effective short/long window pair and ensure the long window fits inside the SLO period. SLO updates that would shrink the objective window below an attached policy's long window return 409. Policy writes and SLO window changes lock the owning SLO row so concurrent requests cannot bypass this cross-table invariant.
 
 This stage provides policy configuration only. Scheduled evaluation, alert-state transitions/history and webhook notification delivery remain separate future work.
+
+
+## Scheduled SLO alert evaluation and lifecycle state
+
+The worker evaluates enabled SLO alert policies on a 60-second interval. The first evaluation is due immediately. Each policy has one persisted alert-state row that tracks its latest short- and long-window burn rates, observation counts, evaluation timestamps and current state. A due policy is claimed by locking its policy row with `FOR UPDATE SKIP LOCKED`; concurrent worker processes therefore cannot evaluate and transition the same policy simultaneously.
+
+A policy fires only when **both** measured windows are valid and each burn rate is greater than or equal to its configured threshold. A firing alert resolves only when both windows have valid observations and the paired threshold condition is no longer met. This avoids flapping on a single window and avoids resolving an active alert merely because a short window has no observations. Insufficient-data and zero-budget windows do not create firing transitions and do not clear an existing firing state.
+
+Every transition is written to `slo_alert_events` with a monotonically increasing per-policy transition number, a timestamp and the threshold/measurement snapshot (or an explicit disable reason). The unique state/transition constraint prevents duplicate history entries. Repeated evaluations while an alert remains firing update measurements but do not create additional firing events. Disabling a policy or its SLO resolves an active state with a recorded reason. Deleting a policy cascades to its state and transition history.
+
+This milestone persists alert lifecycle state and transition history inside the worker. It does not yet send SLO alert webhooks or expose alert-history API routes; those are separate integrations. Incident webhook delivery remains unchanged.

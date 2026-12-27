@@ -1,0 +1,234 @@
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+from sqlalchemy import select
+
+from app.models import (
+    Service,
+    ServiceCheck,
+    ServiceLevelObjective,
+    SLOAlertEvent,
+    SLOAlertPolicy,
+    SLOAlertState,
+)
+from app.slo_alerts import evaluate_due_slo_alerts
+
+ORGANIZATION_ID = "test-default-organization"
+NOW = datetime(2026, 12, 27, 12, 0, tzinfo=UTC)
+
+
+def _create_policy(session_factory):
+    with session_factory() as session:
+        service = Service(
+            id="slo-alert-evaluator-service",
+            organization_id=ORGANIZATION_ID,
+            name="SLO alert evaluator",
+            url="https://example.com/health",
+            next_check_at=NOW,
+            created_at=NOW,
+            updated_at=NOW,
+        )
+        objective = ServiceLevelObjective(
+            id="slo-alert-evaluator-objective",
+            organization_id=ORGANIZATION_ID,
+            service_id=service.id,
+            name="Availability objective",
+            indicator_type="availability",
+            target_percentage=Decimal("90.00000"),
+            window_days=7,
+            latency_threshold_ms=None,
+            is_enabled=True,
+            created_at=NOW,
+            updated_at=NOW,
+        )
+        policy = SLOAlertPolicy(
+            id="slo-alert-evaluator-policy",
+            organization_id=ORGANIZATION_ID,
+            service_id=service.id,
+            slo_id=objective.id,
+            name="Fast burn",
+            severity="warning",
+            short_window_seconds=300,
+            long_window_seconds=3600,
+            short_burn_rate_threshold=Decimal("5.0000"),
+            long_burn_rate_threshold=Decimal("5.0000"),
+            is_enabled=True,
+            created_at=NOW,
+            updated_at=NOW,
+        )
+        session.add_all([service, objective, policy])
+        session.commit()
+        return policy.id, objective.id, service.id
+
+
+def _add_checks(session_factory, service_id, rows):
+    with session_factory() as session:
+        session.add_all(
+            [
+                ServiceCheck(
+                    service_id=service_id,
+                    status=status,
+                    latency_ms=None,
+                    created_at=created_at,
+                )
+                for status, created_at in rows
+            ]
+        )
+        session.commit()
+
+
+def _read_state(session_factory, policy_id):
+    with session_factory() as session:
+        return session.scalar(select(SLOAlertState).where(SLOAlertState.policy_id == policy_id))
+
+
+def _read_events(session_factory, policy_id):
+    with session_factory() as session:
+        state = session.scalar(select(SLOAlertState).where(SLOAlertState.policy_id == policy_id))
+        if state is None:
+            return []
+        return list(
+            session.scalars(
+                select(SLOAlertEvent)
+                .where(SLOAlertEvent.alert_state_id == state.id)
+                .order_by(SLOAlertEvent.transition_number)
+            )
+        )
+
+
+def _failing_checks():
+    return [("down", NOW - timedelta(seconds=20 + index)) for index in range(4)]
+
+
+def test_due_policy_fires_once_when_both_burn_rate_thresholds_are_met(session_factory):
+    policy_id, _, service_id = _create_policy(session_factory)
+    _add_checks(session_factory, service_id, _failing_checks())
+
+    assert evaluate_due_slo_alerts(session_factory, now=NOW) == 1
+    state = _read_state(session_factory, policy_id)
+    events = _read_events(session_factory, policy_id)
+
+    assert state.status == "firing"
+    assert state.short_burn_rate == Decimal("10.00000")
+    assert state.long_burn_rate == Decimal("10.00000")
+    assert state.transition_count == 1
+    assert [event.event_type for event in events] == ["firing"]
+    assert events[0].details["reason"] == "burn_rate_thresholds_exceeded"
+
+    # Re-evaluation with the same sustained breach updates metrics, not transitions.
+    assert (
+        evaluate_due_slo_alerts(
+            session_factory,
+            now=NOW + timedelta(seconds=61),
+        )
+        == 1
+    )
+    assert [event.event_type for event in _read_events(session_factory, policy_id)] == ["firing"]
+
+
+def test_alert_resolves_after_both_windows_fall_below_threshold(session_factory):
+    policy_id, _, service_id = _create_policy(session_factory)
+    _add_checks(session_factory, service_id, _failing_checks())
+    assert evaluate_due_slo_alerts(session_factory, now=NOW) == 1
+
+    _add_checks(
+        session_factory,
+        service_id,
+        [("up", NOW + timedelta(seconds=index)) for index in range(60)],
+    )
+    assert (
+        evaluate_due_slo_alerts(
+            session_factory,
+            now=NOW + timedelta(seconds=61),
+        )
+        == 1
+    )
+
+    state = _read_state(session_factory, policy_id)
+    events = _read_events(session_factory, policy_id)
+    assert state.status == "normal"
+    assert state.resolved_at.replace(tzinfo=UTC) == NOW + timedelta(seconds=61)
+    assert [event.event_type for event in events] == ["firing", "resolved"]
+    assert events[-1].details["reason"] == "burn_rate_thresholds_cleared"
+
+
+def test_insufficient_short_window_data_does_not_resolve_a_firing_alert(session_factory):
+    policy_id, _, service_id = _create_policy(session_factory)
+    _add_checks(session_factory, service_id, _failing_checks())
+    assert evaluate_due_slo_alerts(session_factory, now=NOW) == 1
+
+    assert (
+        evaluate_due_slo_alerts(
+            session_factory,
+            now=NOW + timedelta(minutes=10),
+        )
+        == 1
+    )
+    state = _read_state(session_factory, policy_id)
+    assert state.status == "firing"
+    assert state.short_burn_rate is None
+    assert [event.event_type for event in _read_events(session_factory, policy_id)] == ["firing"]
+
+
+def test_disabling_policy_resolves_an_active_alert_with_a_reason(session_factory):
+    policy_id, _, service_id = _create_policy(session_factory)
+    _add_checks(session_factory, service_id, _failing_checks())
+    assert evaluate_due_slo_alerts(session_factory, now=NOW) == 1
+
+    with session_factory() as session:
+        policy = session.get(SLOAlertPolicy, policy_id)
+        policy.is_enabled = False
+        session.commit()
+
+    assert (
+        evaluate_due_slo_alerts(
+            session_factory,
+            now=NOW + timedelta(seconds=61),
+        )
+        == 1
+    )
+    state = _read_state(session_factory, policy_id)
+    events = _read_events(session_factory, policy_id)
+    assert state.status == "normal"
+    assert events[-1].event_type == "resolved"
+    assert events[-1].details["reason"] == "policy_disabled"
+
+
+def test_disabling_slo_resolves_an_active_alert(session_factory):
+    policy_id, objective_id, service_id = _create_policy(session_factory)
+    _add_checks(session_factory, service_id, _failing_checks())
+    assert evaluate_due_slo_alerts(session_factory, now=NOW) == 1
+
+    with session_factory() as session:
+        objective = session.get(ServiceLevelObjective, objective_id)
+        objective.is_enabled = False
+        session.commit()
+
+    assert (
+        evaluate_due_slo_alerts(
+            session_factory,
+            now=NOW + timedelta(seconds=61),
+        )
+        == 1
+    )
+    state = _read_state(session_factory, policy_id)
+    events = _read_events(session_factory, policy_id)
+    assert state.status == "normal"
+    assert events[-1].event_type == "resolved"
+    assert events[-1].details["reason"] == "slo_disabled"
+
+
+def test_non_due_and_zero_sized_batches_do_not_evaluate(session_factory):
+    policy_id, _, service_id = _create_policy(session_factory)
+    _add_checks(session_factory, service_id, _failing_checks())
+    assert evaluate_due_slo_alerts(session_factory, now=NOW) == 1
+
+    assert (
+        evaluate_due_slo_alerts(
+            session_factory,
+            now=NOW + timedelta(seconds=30),
+        )
+        == 0
+    )
+    assert evaluate_due_slo_alerts(session_factory, batch_size=0, now=NOW) == 0
+    assert len(_read_events(session_factory, policy_id)) == 1

@@ -16,6 +16,7 @@ from app.models import AuditEvent, CheckJob, Incident, IncidentEvent, Service, S
 from app.monitor import CheckResult, check_url
 from app.notification_worker import process_one_notification
 from app.notifications import enqueue_incident_event
+from app.slo_alerts import evaluate_due_slo_alerts
 from app.telemetry import prune_expired_telemetry
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -27,6 +28,7 @@ class WorkerRunSummary:
     scheduled_checks: int
     processed_check_jobs: int
     processed_notifications: int
+    evaluated_slo_alert_policies: int
     elapsed_seconds: float
     time_budget_exhausted: bool
 
@@ -249,11 +251,12 @@ def run_once(
     *,
     max_check_jobs: int = 10,
     max_notification_jobs: int = 10,
+    max_slo_alert_policies: int = 10,
     max_runtime_seconds: float = 45.0,
     checker: Callable[[str, float], CheckResult] = check_url,
 ) -> WorkerRunSummary:
     """Schedule due checks and process bounded batches without entering a polling loop."""
-    if max_check_jobs < 0 or max_notification_jobs < 0:
+    if max_check_jobs < 0 or max_notification_jobs < 0 or max_slo_alert_policies < 0:
         raise ValueError("Worker job limits must be zero or greater")
     if max_runtime_seconds <= 0:
         raise ValueError("Worker runtime budget must be greater than zero")
@@ -268,6 +271,10 @@ def run_once(
     )
     if pruned_telemetry_points:
         logger.info("Pruned %s expired telemetry points", pruned_telemetry_points)
+    evaluated_slo_alert_policies = evaluate_due_slo_alerts(
+        session_factory,
+        batch_size=max_slo_alert_policies,
+    )
     scheduled_checks = schedule_due_checks(session_factory, settings.max_check_batch)
     processed_check_jobs = 0
     processed_notifications = 0
@@ -305,6 +312,7 @@ def run_once(
         scheduled_checks=scheduled_checks,
         processed_check_jobs=processed_check_jobs,
         processed_notifications=processed_notifications,
+        evaluated_slo_alert_policies=evaluated_slo_alert_policies,
         elapsed_seconds=elapsed_seconds,
         time_budget_exhausted=elapsed_seconds >= max_runtime_seconds,
     )
@@ -332,6 +340,10 @@ def run_forever(
                 if pruned:
                     logger.info("Pruned %s expired telemetry points", pruned)
             scheduled = schedule_due_checks(session_factory, settings.max_check_batch)
+            evaluated = evaluate_due_slo_alerts(
+                session_factory,
+                batch_size=settings.max_check_batch,
+            )
             if stop_event.is_set():
                 break
             processed = process_one_job(
@@ -352,7 +364,7 @@ def run_forever(
             stop_event.wait(settings.worker_poll_seconds)
             continue
 
-        if not scheduled and not processed and not notification_processed:
+        if not scheduled and not evaluated and not processed and not notification_processed:
             stop_event.wait(settings.worker_poll_seconds)
 
     logger.info("OGNIVAR Monitor worker stopped")
@@ -367,6 +379,7 @@ def main() -> None:
     )
     parser.add_argument("--max-check-jobs", type=int, default=10)
     parser.add_argument("--max-notification-jobs", type=int, default=10)
+    parser.add_argument("--max-slo-alert-policies", type=int, default=10)
     parser.add_argument("--max-runtime-seconds", type=float, default=45.0)
     args = parser.parse_args()
 
@@ -389,14 +402,17 @@ def main() -> None:
     summary = run_once(
         max_check_jobs=args.max_check_jobs,
         max_notification_jobs=args.max_notification_jobs,
+        max_slo_alert_policies=args.max_slo_alert_policies,
         max_runtime_seconds=args.max_runtime_seconds,
     )
     logger.info(
         "One-shot worker finished: scheduled_checks=%s check_jobs=%s notifications=%s "
+        "slo_alert_policies=%s "
         "elapsed=%.2fs time_budget_exhausted=%s",
         summary.scheduled_checks,
         summary.processed_check_jobs,
         summary.processed_notifications,
+        summary.evaluated_slo_alert_policies,
         summary.elapsed_seconds,
         summary.time_budget_exhausted,
     )
