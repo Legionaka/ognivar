@@ -1,9 +1,9 @@
 """Calculate multi-window SLO error-budget burn rates from probe history."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from collections.abc import Sequence
 from typing import Literal
 
 from sqlalchemy import and_, case, func, select
