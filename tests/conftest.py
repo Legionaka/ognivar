@@ -68,6 +68,7 @@ def client(session_factory, monkeypatch):
 
     get_settings.cache_clear()
     application = create_app()
+    application.state.rate_limit_session_factory = session_factory
 
     def override_session():
         with session_factory() as session:

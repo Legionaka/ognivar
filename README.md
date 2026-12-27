@@ -38,6 +38,7 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 - Issue organisation-bound bearer sessions with a 12-hour lifetime and hashed token storage.
 - Invite users, assign Owner/Admin/Member/Viewer roles, and revoke memberships.
 - Resolve permissions from live membership records on every authenticated request.
+- Apply shared PostgreSQL-backed fixed-window throttles to login, bootstrap and invitation acceptance routes, returning HTTP 429 with retry guidance.
 - Issue organisation-scoped API keys with `monitor:read`, `monitor:write` and `keys:manage` scopes.
 - Store only API-key hashes and prefixes; return plaintext tokens only once at issuance.
 - Record identity, membership, invitation and API-key security events in organisation-scoped audit history.
@@ -120,6 +121,20 @@ curl http://localhost:8000/api/v1/auth/me \
 ```
 
 Sessions expire after 12 hours. Log out with `POST /api/v1/auth/logout`. A user who belongs to multiple organisations signs in separately for each organisation context. Password reset, email verification, MFA and automated email delivery are not part of this milestone.
+
+## Application request throttling
+
+The API applies shared PostgreSQL-backed fixed-window limits before sensitive handlers run:
+
+| Route group | Limit |
+|---|---:|
+| Login | 5 requests per transport-peer address per 60 seconds |
+| Owner bootstrap, default-key bootstrap and organisation provisioning (shared bucket) | 3 requests per transport-peer address per 5 minutes |
+| Invitation acceptance | 5 requests per transport-peer address per 5 minutes |
+
+A rejected request returns HTTP 429 with `Retry-After` and rate-limit headers. If the rate-limit database operation fails, protected routes fail closed with HTTP 503. Bucket identifiers are HMAC-SHA256 digests; raw client addresses are not stored. The worker removes expired buckets in bounded batches.
+
+The limiter uses the direct transport peer and deliberately ignores `X-Forwarded-For`. When all requests arrive through one reverse proxy, they share that peer identity; keep per-client throttling at the trusted ingress as well. The database-backed limiter coordinates API replicas but does not replace global ingress limits, account-level abuse controls or network protection. Set a dedicated stable `OGNIVAR_RATE_LIMIT_HASH_KEY`; if it is blank, the configured bootstrap key is used.
 
 ## Invitations and roles
 

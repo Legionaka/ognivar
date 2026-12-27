@@ -53,6 +53,7 @@ class Settings:
     database_url: str = "sqlite:///./ognivar_monitor.db"
     database_url_unpooled: str = "sqlite:///./ognivar_monitor.db"
     ognivar_bootstrap_key: str = ""
+    ognivar_rate_limit_hash_key: str = ""
     check_timeout_seconds: float = 8.0
     worker_poll_seconds: float = 2.0
     worker_lease_seconds: int = 90
@@ -82,6 +83,9 @@ def get_settings() -> Settings:
         database_url=normalize_database_url(raw_database_url),
         database_url_unpooled=normalize_database_url(raw_database_url_unpooled),
         ognivar_bootstrap_key=os.getenv("OGNIVAR_BOOTSTRAP_KEY", ""),
+        ognivar_rate_limit_hash_key=(
+            os.getenv("OGNIVAR_RATE_LIMIT_HASH_KEY") or os.getenv("OGNIVAR_BOOTSTRAP_KEY", "")
+        ),
         check_timeout_seconds=float(os.getenv("CHECK_TIMEOUT_SECONDS", "8")),
         worker_poll_seconds=float(os.getenv("WORKER_POLL_SECONDS", "2")),
         worker_lease_seconds=int(os.getenv("WORKER_LEASE_SECONDS", "90")),
