@@ -67,12 +67,24 @@ Only recorded probes are observations, preserving the SLI engine's availability 
 
 Error-rate percentages and burn-rate ratios use Decimal arithmetic and are rounded to five decimal places. These are probe-based rates, not request-based error rates. This calculation stage does not define alert thresholds, policy evaluation, notification delivery or scheduled evaluation.
 
-## SLO alert policy data model foundation
+## SLO alert policy management API
 
 The `slo_alert_policies` table stores tenant-safe, per-objective burn-rate policy configuration. A policy identifies its organisation, service and SLO, has a unique name within that SLO, and records a `warning` or `critical` severity. It stores independent short- and long-window durations in seconds and their corresponding positive burn-rate thresholds, plus an enabled flag and UTC creation/update timestamps.
 
-The short window must be positive and shorter than the long window. The long window is capped at 90 days, matching the largest supported SLO objective period. Later management API validation must additionally ensure the policy's long window does not exceed its specific SLO window. Both thresholds use exact `Numeric(9, 4)` values.
+The short window must be positive and shorter than the long window. The long window is capped at 90 days and the API additionally ensures it does not exceed the owning SLO's configured window. Both thresholds use exact `Numeric(9, 4)` values and API requests must supply JSON numbers rather than numeric strings.
 
-A composite foreign key ties `(slo_id, organization_id, service_id)` to the owning SLO's identity. The database therefore rejects policies that pair an SLO with a different tenant or service, and deleting an SLO cascades to its policies. Policy names are unique per SLO, and a tenant/service/SLO/enabled index supports later evaluation queries.
+A composite foreign key ties `(slo_id, organization_id, service_id)` to the owning SLO's identity. The database therefore rejects policies that pair an SLO with a different tenant or service, and deleting an SLO cascades to its policies. Policy names are unique per SLO, and a tenant/service/SLO/enabled index supports evaluation queries.
 
-This stage is intentionally storage-only: it adds no management API, evaluator, scheduler, alert-state history or webhook event type. Those capabilities will be implemented separately on top of this configuration and the existing durable notification infrastructure.
+All routes reuse the existing `slos:read` and `slos:write` scopes. Owner/Admin/Member sessions have both permissions; Viewer sessions have read-only access. API keys must carry the corresponding explicit scope. Each request resolves the service, SLO and policy inside the authenticated organisation; mismatched or cross-tenant identifiers return 404. Duplicate names return 409. Create, update and delete write organisation-scoped audit events.
+
+| Method | Endpoint | Permission | Purpose |
+|---|---|---|---|
+| POST | `/api/v1/services/{service_id}/slos/{slo_id}/alert-policies` | `slos:write` | Create a policy |
+| GET | `/api/v1/services/{service_id}/slos/{slo_id}/alert-policies` | `slos:read` | List policies (default 50, maximum 200) |
+| GET | `/api/v1/services/{service_id}/slos/{slo_id}/alert-policies/{policy_id}` | `slos:read` | Retrieve one policy |
+| PATCH | `/api/v1/services/{service_id}/slos/{slo_id}/alert-policies/{policy_id}` | `slos:write` | Update a policy |
+| DELETE | `/api/v1/services/{service_id}/slos/{slo_id}/alert-policies/{policy_id}` | `slos:write` | Delete a policy |
+
+Policy create and update validate the effective short/long window pair and ensure the long window fits inside the SLO period. SLO updates that would shrink the objective window below an attached policy's long window return 409. Policy writes and SLO window changes lock the owning SLO row so concurrent requests cannot bypass this cross-table invariant.
+
+This stage provides policy configuration only. Scheduled evaluation, alert-state transitions/history and webhook notification delivery remain separate future work.

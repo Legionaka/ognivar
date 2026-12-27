@@ -33,6 +33,7 @@ from app.models import (
     Service,
     ServiceCheck,
     ServiceLevelObjective,
+    SLOAlertPolicy,
     User,
     WebhookEndpoint,
 )
@@ -73,6 +74,9 @@ from app.schemas import (
     ServiceOut,
     ServiceUpdate,
     SLIResultOut,
+    SLOAlertPolicyCreate,
+    SLOAlertPolicyOut,
+    SLOAlertPolicyUpdate,
     WebhookEndpointCreate,
     WebhookEndpointIssuedOut,
     WebhookEndpointOut,
@@ -102,17 +106,40 @@ def _tenant_slo(
     service_id: str,
     slo_id: str,
     organization_id: str,
+    *,
+    for_update: bool = False,
 ) -> ServiceLevelObjective:
-    objective = db.scalar(
-        select(ServiceLevelObjective).where(
-            ServiceLevelObjective.id == slo_id,
-            ServiceLevelObjective.service_id == service_id,
-            ServiceLevelObjective.organization_id == organization_id,
-        )
+    statement = select(ServiceLevelObjective).where(
+        ServiceLevelObjective.id == slo_id,
+        ServiceLevelObjective.service_id == service_id,
+        ServiceLevelObjective.organization_id == organization_id,
     )
+    if for_update:
+        statement = statement.with_for_update()
+    objective = db.scalar(statement)
     if objective is None:
         raise HTTPException(status_code=404, detail="SLO not found")
     return objective
+
+
+def _tenant_slo_alert_policy(
+    db: Session,
+    service_id: str,
+    slo_id: str,
+    policy_id: str,
+    organization_id: str,
+) -> SLOAlertPolicy:
+    policy = db.scalar(
+        select(SLOAlertPolicy).where(
+            SLOAlertPolicy.id == policy_id,
+            SLOAlertPolicy.organization_id == organization_id,
+            SLOAlertPolicy.service_id == service_id,
+            SLOAlertPolicy.slo_id == slo_id,
+        )
+    )
+    if policy is None:
+        raise HTTPException(status_code=404, detail="SLO alert policy not found")
+    return policy
 
 
 def _tenant_postmortem(
@@ -609,8 +636,29 @@ def create_app() -> FastAPI:
         principal: Principal = Depends(require_scope("slos:write")),
     ) -> ServiceLevelObjective:
         _tenant_service(db, service_id, principal.organization_id)
-        objective = _tenant_slo(db, service_id, slo_id, principal.organization_id)
+        objective = _tenant_slo(
+            db,
+            service_id,
+            slo_id,
+            principal.organization_id,
+            for_update=True,
+        )
         changes = payload.model_dump(exclude_unset=True)
+        if "window_days" in changes:
+            maximum_policy_window = db.scalar(
+                select(func.max(SLOAlertPolicy.long_window_seconds)).where(
+                    SLOAlertPolicy.organization_id == principal.organization_id,
+                    SLOAlertPolicy.service_id == service_id,
+                    SLOAlertPolicy.slo_id == slo_id,
+                )
+            )
+            if maximum_policy_window is not None and maximum_policy_window > (
+                changes["window_days"] * 86_400
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="The SLO window cannot be shorter than an attached alert policy window",
+                )
         for field, value in changes.items():
             setattr(objective, field, value)
         objective.updated_at = datetime.now(UTC)
@@ -683,6 +731,221 @@ def create_app() -> FastAPI:
             calculate_sli(db, objective),
             from_attributes=True,
         )
+
+    @application.post(
+        "/api/v1/services/{service_id}/slos/{slo_id}/alert-policies",
+        response_model=SLOAlertPolicyOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["slos"],
+    )
+    def create_slo_alert_policy(
+        service_id: str,
+        slo_id: str,
+        payload: SLOAlertPolicyCreate,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("slos:write")),
+    ) -> SLOAlertPolicy:
+        service = _tenant_service(db, service_id, principal.organization_id)
+        objective = _tenant_slo(
+            db,
+            service.id,
+            slo_id,
+            principal.organization_id,
+            for_update=True,
+        )
+        if payload.long_window_seconds > objective.window_days * 86_400:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="The alert policy long window cannot exceed the SLO window",
+            )
+
+        now = datetime.now(UTC)
+        policy = SLOAlertPolicy(
+            organization_id=principal.organization_id,
+            service_id=service.id,
+            slo_id=objective.id,
+            **payload.model_dump(),
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(policy)
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An alert policy with this name already exists for the SLO",
+            ) from exc
+        record_audit_event(
+            db,
+            principal.organization_id,
+            "slo_alert_policy.created",
+            "slo_alert_policy",
+            policy.id,
+            principal=principal,
+            details={
+                "service_id": service.id,
+                "slo_id": objective.id,
+                "name": policy.name,
+                "severity": policy.severity,
+            },
+        )
+        db.commit()
+        db.refresh(policy)
+        return policy
+
+    @application.get(
+        "/api/v1/services/{service_id}/slos/{slo_id}/alert-policies",
+        response_model=list[SLOAlertPolicyOut],
+        tags=["slos"],
+    )
+    def list_slo_alert_policies(
+        service_id: str,
+        slo_id: str,
+        limit: int = Query(default=50, ge=1, le=200),
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("slos:read")),
+    ) -> list[SLOAlertPolicy]:
+        service = _tenant_service(db, service_id, principal.organization_id)
+        objective = _tenant_slo(db, service.id, slo_id, principal.organization_id)
+        return list(
+            db.scalars(
+                select(SLOAlertPolicy)
+                .where(
+                    SLOAlertPolicy.organization_id == principal.organization_id,
+                    SLOAlertPolicy.service_id == service.id,
+                    SLOAlertPolicy.slo_id == objective.id,
+                )
+                .order_by(SLOAlertPolicy.created_at.desc(), SLOAlertPolicy.id)
+                .limit(limit)
+            )
+        )
+
+    @application.get(
+        "/api/v1/services/{service_id}/slos/{slo_id}/alert-policies/{policy_id}",
+        response_model=SLOAlertPolicyOut,
+        tags=["slos"],
+    )
+    def get_slo_alert_policy(
+        service_id: str,
+        slo_id: str,
+        policy_id: str,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("slos:read")),
+    ) -> SLOAlertPolicy:
+        _tenant_service(db, service_id, principal.organization_id)
+        _tenant_slo(db, service_id, slo_id, principal.organization_id)
+        return _tenant_slo_alert_policy(
+            db,
+            service_id,
+            slo_id,
+            policy_id,
+            principal.organization_id,
+        )
+
+    @application.patch(
+        "/api/v1/services/{service_id}/slos/{slo_id}/alert-policies/{policy_id}",
+        response_model=SLOAlertPolicyOut,
+        tags=["slos"],
+    )
+    def update_slo_alert_policy(
+        service_id: str,
+        slo_id: str,
+        policy_id: str,
+        payload: SLOAlertPolicyUpdate,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("slos:write")),
+    ) -> SLOAlertPolicy:
+        _tenant_service(db, service_id, principal.organization_id)
+        objective = _tenant_slo(
+            db,
+            service_id,
+            slo_id,
+            principal.organization_id,
+            for_update=True,
+        )
+        policy = _tenant_slo_alert_policy(
+            db,
+            service_id,
+            slo_id,
+            policy_id,
+            principal.organization_id,
+        )
+        changes = payload.model_dump(exclude_unset=True)
+        short_window_seconds = changes.get("short_window_seconds", policy.short_window_seconds)
+        long_window_seconds = changes.get("long_window_seconds", policy.long_window_seconds)
+        if short_window_seconds >= long_window_seconds:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="The short window must be shorter than the long window",
+            )
+        if long_window_seconds > objective.window_days * 86_400:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="The alert policy long window cannot exceed the SLO window",
+            )
+        for field, value in changes.items():
+            setattr(policy, field, value)
+        policy.updated_at = datetime.now(UTC)
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An alert policy with this name already exists for the SLO",
+            ) from exc
+        record_audit_event(
+            db,
+            principal.organization_id,
+            "slo_alert_policy.updated",
+            "slo_alert_policy",
+            policy.id,
+            principal=principal,
+            details={"service_id": service_id, "slo_id": slo_id, "fields": sorted(changes)},
+        )
+        db.commit()
+        db.refresh(policy)
+        return policy
+
+    @application.delete(
+        "/api/v1/services/{service_id}/slos/{slo_id}/alert-policies/{policy_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        tags=["slos"],
+    )
+    def delete_slo_alert_policy(
+        service_id: str,
+        slo_id: str,
+        policy_id: str,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("slos:write")),
+    ) -> Response:
+        _tenant_service(db, service_id, principal.organization_id)
+        _tenant_slo(db, service_id, slo_id, principal.organization_id)
+        policy = _tenant_slo_alert_policy(
+            db,
+            service_id,
+            slo_id,
+            policy_id,
+            principal.organization_id,
+        )
+        record_audit_event(
+            db,
+            principal.organization_id,
+            "slo_alert_policy.deleted",
+            "slo_alert_policy",
+            policy.id,
+            principal=principal,
+            details={
+                "service_id": service_id,
+                "slo_id": slo_id,
+                "name": policy.name,
+            },
+        )
+        db.delete(policy)
+        db.commit()
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     @application.post(
         "/api/v1/services/{service_id}/checks",
