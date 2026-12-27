@@ -144,18 +144,18 @@ def calculate_burn_rate(
             burn_rate = None
         elif allowed_error_rate == 0:
             status = "zero_budget"
-            error_rate = (
-                Decimal(bad_checks) * _HUNDRED / Decimal(total_checks)
-            ).quantize(_PERCENTAGE_QUANTUM, rounding=ROUND_HALF_UP)
+            error_rate = (Decimal(bad_checks) * _HUNDRED / Decimal(total_checks)).quantize(
+                _PERCENTAGE_QUANTUM, rounding=ROUND_HALF_UP
+            )
             burn_rate = None
         else:
             status = "calculated"
             error_rate = (
                 Decimal(bad_checks) * _HUNDRED / Decimal(total_checks)
             ).quantize(_PERCENTAGE_QUANTUM, rounding=ROUND_HALF_UP)
-            burn_rate = (
-                error_rate / allowed_error_rate
-            ).quantize(_BURN_RATE_QUANTUM, rounding=ROUND_HALF_UP)
+            burn_rate = (error_rate / allowed_error_rate).quantize(
+                _BURN_RATE_QUANTUM, rounding=ROUND_HALF_UP
+            )
 
         results.append(
             BurnRateWindowResult(
