@@ -24,8 +24,8 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         sa.CheckConstraint(
-            "slug ~ '^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$'",
-            name="ck_public_status_pages_slug",
+            "length(slug) >= 2 AND length(slug) <= 63",
+            name="ck_public_status_pages_slug_length",
         ),
         sa.ForeignKeyConstraint(
             ["organization_id"],
