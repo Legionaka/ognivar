@@ -983,6 +983,13 @@ class NotificationDeliveryOut(BaseModel):
     updated_at: datetime
 
 
+class NotificationDeliveryPageOut(BaseModel):
+    items: list[NotificationDeliveryOut]
+    total: int
+    limit: int
+    offset: int
+
+
 class NotificationDeliveryDetailOut(NotificationDeliveryOut):
     payload: dict
 
