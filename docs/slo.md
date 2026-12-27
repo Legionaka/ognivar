@@ -49,3 +49,20 @@ For a calculated window:
 The allowance can be fractional because the configured SLO target is an exact decimal percentage. Decimal arithmetic is used throughout. Remaining budget is deliberately not clamped at zero: a negative value and a percentage below zero show how far the objective has exceeded its allowance. Values above 100% are not expected from the current probe-count model.
 
 An empty window returns `status=insufficient_data` and null allowance/remaining-budget values. It is never interpreted as a fresh or fully available budget. The calculation inherits the SLI engine's probe-based semantics: recorded checks are observations, missed probes are not synthesized, and latency objectives count failed or unusable-latency checks as bad. The output is not a request-based error budget and does not imply a latency percentile.
+
+
+## Burn-rate calculation
+
+The internal `app.burn_rate.calculate_burn_rate` function evaluates the objective's observed error rate against its allowed error rate over multiple independent rolling windows. It is an on-demand calculation over `service_checks`; it creates no aggregates, scheduled jobs, cache, database migration or API route.
+
+For each evaluation window:
+
+- **Observed error rate:** bad recorded probes divided by all recorded probes, multiplied by 100.
+- **Allowed error rate:** `100 - target_percentage`.
+- **Burn rate:** observed error rate divided by allowed error rate. A value of `1` consumes budget at the sustainable average rate; values above `1` consume it faster, and `0` means no bad observations in that window.
+
+The default windows are 1 hour, 6 hours, 24 hours and 3 days. Callers may supply their own unique positive `timedelta` windows, provided none exceeds the SLO's configured 7-, 30- or 90-day objective window. Each window is evaluated independently against the same target and calculation timestamp. The implementation uses one bounded aggregate query spanning the longest requested window rather than loading individual check rows.
+
+Only recorded probes are observations, preserving the SLI engine's availability and latency classification. Missing probes are not synthesized as failures. A window without observations returns `status=insufficient_data` and a null error rate and burn rate. A zero allowed error rate (a 100% target, which persisted SLO constraints currently prohibit) returns `status=zero_budget`; the observed error rate remains available, but no finite burn-rate ratio is fabricated. An exhausted *remaining* error budget does not itself make the burn-rate denominator zero: burn rate is based on the SLO's allowed error rate, not its remaining balance.
+
+Error-rate percentages and burn-rate ratios use Decimal arithmetic and are rounded to five decimal places. These are probe-based rates, not request-based error rates. This stage does not define alert thresholds, multi-window alert policies, notification delivery or scheduled evaluation.
