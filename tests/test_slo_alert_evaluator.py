@@ -299,7 +299,7 @@ def test_firing_and_resolution_transitions_enqueue_slo_webhooks(session_factory)
 
 def test_slo_delivery_history_is_paginated_filtered_and_tenant_scoped(client, session_factory):
     path = "/api/v1/slo-notification-deliveries"
-    policy_id, _, service_id = _create_policy(session_factory)
+    _, _, service_id = _create_policy(session_factory)
     with session_factory() as session:
         endpoint = WebhookEndpoint(
             organization_id=ORGANIZATION_ID,
@@ -345,5 +345,6 @@ def test_slo_delivery_history_is_paginated_filtered_and_tenant_scoped(client, se
     ).json()
     headers = {"X-API-Key": tenant["api_key"]["key"]}
     assert client.get(path, headers=headers).json()["total"] == 0
-    assert client.get(path, headers=headers, params={"endpoint_id": endpoint_id}).json()["total"] == 0
-    assert policy_id
+    assert (
+        client.get(path, headers=headers, params={"endpoint_id": endpoint_id}).json()["total"] == 0
+    )
