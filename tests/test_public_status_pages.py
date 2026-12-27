@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
 from app.auth import hash_token
-from app.models import Incident, OrganizationMembership, PublicStatusPage, Service, ServiceCheck, User, UserSession
+from app.models import Incident, OrganizationMembership, ServiceCheck, User, UserSession
 
 
 def _owner_headers(session_factory):
