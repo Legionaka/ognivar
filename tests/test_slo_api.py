@@ -280,7 +280,6 @@ def test_slo_routes_do_not_expose_another_tenants_service(client):
     assert _create_availability_slo(client, service["id"]).status_code == 404
 
 
-
 def test_error_budget_endpoint_reports_insufficient_and_exhausted_budget(client, session_factory):
     service_id = _create_service(client)["id"]
     objective = _create_availability_slo(client, service_id).json()
