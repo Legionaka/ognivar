@@ -113,3 +113,18 @@ The evaluator's current state and append-only transition history are available t
 The state endpoint returns 404 until the worker has evaluated the policy for the first time. The events endpoint returns an empty page before any transition exists. Event pages are ordered newest-first and support `limit` (default 50, maximum 200) and `offset` (default 0) parameters. The response includes the total event count and the requested page bounds.
 
 Both routes resolve the service, SLO and alert policy within the authenticated organisation before querying state or events. State and event rows are reached through the policy's foreign-key relationship, preventing cross-tenant identifiers from exposing another organisation's alert lifecycle.
+
+
+
+## Error-budget and burn-rate reporting API
+
+Both calculations are available on demand through tenant-scoped, read-only routes. They use the same recorded-probe window and classification rules as the SLI endpoint; no scheduled aggregates, cache or persistence are introduced.
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/api/v1/services/{service_id}/slos/{slo_id}/error-budget` | Calculate allowed, consumed and remaining bad observations |
+| GET | `/api/v1/services/{service_id}/slos/{slo_id}/burn-rate` | Calculate observed error rate and burn rate across default windows |
+
+Both endpoints require `slos:read`, return 404 for cross-tenant or mismatched service/objective identifiers, and return 409 when the objective is disabled. Insufficient-data windows retain null measurements rather than being represented as healthy. Error-budget values may be negative when the objective has exceeded its allowance.
+
+The burn-rate response includes four independent rolling windows: 1 hour, 6 hours, 24 hours and 3 days. Each window reports its duration in seconds, observation counts, observed and allowed error rates, burn-rate ratio and calculation status. These are probe-based measurements, not request-based SLOs or latency percentiles.
