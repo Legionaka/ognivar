@@ -17,7 +17,7 @@ This is a data-model foundation only. It does not yet calculate service-level in
 
 ## Latency threshold rules
 
-`latency_threshold_ms` is nullable for availability objectives and must be a positive integer for latency objectives. Schema validation rejects mismatched indicator/threshold combinations, and a database check constraint independently enforces the same relationship. Changing an indicator in an update request requires an explicit compatible threshold value.
+`latency_threshold_ms` is nullable for availability objectives and must be a positive integer for latency objectives. Schema validation rejects mismatched indicator/threshold combinations, and a database check constraint independently enforces the same relationship. An update that changes either the indicator type or latency threshold must provide both fields together; empty update objects are rejected.
 
 ## Permissions
 
