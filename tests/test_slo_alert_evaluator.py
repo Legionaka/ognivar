@@ -4,8 +4,8 @@ from decimal import Decimal
 from sqlalchemy import select
 
 from app.models import (
-    Service,
     NotificationDelivery,
+    Service,
     ServiceCheck,
     ServiceLevelObjective,
     SLOAlertEvent,
