@@ -10,7 +10,12 @@ from sqlalchemy.orm import Session
 from app.auth import API_KEY_SCOPES, ROLE_SCOPES
 from app.database import Base
 from app.models import Organization, Service, ServiceLevelObjective
-from app.schemas import APIKeyCreate, ServiceLevelObjectiveCreate, ServiceLevelObjectiveUpdate
+from app.schemas import (
+    APIKeyCreate,
+    ServiceLevelObjectiveCreate,
+    ServiceLevelObjectiveOut,
+    ServiceLevelObjectiveUpdate,
+)
 
 
 def objective_payload(**overrides):
@@ -33,6 +38,15 @@ def test_slo_create_schema_accepts_availability_without_threshold():
     assert objective.target_percentage == Decimal("99.95")
 
 
+@pytest.mark.parametrize("target", [0.00001, 99.99999])
+def test_slo_schema_accepts_target_at_supported_precision_boundaries(target):
+    objective = ServiceLevelObjectiveCreate.model_validate(
+        objective_payload(target_percentage=target)
+    )
+
+    assert objective.target_percentage == Decimal(str(target))
+
+
 def test_slo_create_schema_accepts_latency_with_positive_threshold():
     objective = ServiceLevelObjectiveCreate.model_validate(
         objective_payload(indicator_type="latency", latency_threshold_ms=300)
@@ -42,7 +56,10 @@ def test_slo_create_schema_accepts_latency_with_positive_threshold():
     assert objective.latency_threshold_ms == 300
 
 
-@pytest.mark.parametrize("target", [0, -1, 100, 100.01, "99.9", True])
+@pytest.mark.parametrize(
+    "target",
+    [0, -1, 100, 100.01, "99.9", True, 99.123456, 0.000001],
+)
 def test_slo_schema_rejects_invalid_target_percentages(target):
     with pytest.raises(ValidationError):
         ServiceLevelObjectiveCreate.model_validate(objective_payload(target_percentage=target))
@@ -83,9 +100,42 @@ def test_slo_schemas_reject_unknown_and_tenant_ownership_fields():
         ServiceLevelObjectiveCreate.model_validate(objective_payload(unexpected="value"))
     with pytest.raises(ValidationError):
         ServiceLevelObjectiveUpdate.model_validate({"organization_id": "some-org"})
+    with pytest.raises(ValidationError):
+        ServiceLevelObjectiveOut.model_validate(
+            {
+                "id": "objective",
+                "organization_id": "some-org",
+                "service_id": "service",
+                "name": "Availability",
+                "description": None,
+                "indicator_type": "availability",
+                "target_percentage": Decimal("99.9"),
+                "window_days": 30,
+                "latency_threshold_ms": None,
+                "is_enabled": True,
+                "created_at": datetime.now(UTC),
+                "updated_at": datetime.now(UTC),
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"target_percentage": 99.99},
+        {"description": None},
+        {"is_enabled": False},
+        {"indicator_type": "availability", "latency_threshold_ms": None},
+        {"indicator_type": "latency", "latency_threshold_ms": 1},
+    ],
+)
+def test_slo_partial_updates_have_valid_patch_contract(patch):
+    assert ServiceLevelObjectiveUpdate.model_validate(patch)
 
 
 def test_slo_update_rejects_incomplete_indicator_change():
+    with pytest.raises(ValidationError):
+        ServiceLevelObjectiveUpdate.model_validate({})
     with pytest.raises(ValidationError):
         ServiceLevelObjectiveUpdate.model_validate({"indicator_type": "latency"})
     with pytest.raises(ValidationError):
@@ -99,6 +149,8 @@ def test_slo_update_rejects_incomplete_indicator_change():
         ServiceLevelObjectiveUpdate.model_validate({"indicator_type": None})
     with pytest.raises(ValidationError):
         ServiceLevelObjectiveUpdate.model_validate({"latency_threshold_ms": None})
+    with pytest.raises(ValidationError):
+        ServiceLevelObjectiveUpdate.model_validate({"latency_threshold_ms": 300})
 
 
 def test_slo_permissions_and_role_mapping():
