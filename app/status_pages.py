@@ -16,12 +16,16 @@ from sqlalchemy.orm import Session
 
 from app.auth import Principal
 from app.database import get_session
-from app.identity import require_roles
+from app.identity import record_audit_event, require_roles
 from app.models import Incident, PublicStatusPage, Service, ServiceCheck
 
 router = APIRouter(tags=["public-status-pages"])
 SLUG_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
-WINDOWS = {"24h": timedelta(hours=24), "7d": timedelta(days=7), "30d": timedelta(days=30)}
+WINDOWS = {
+    "24h": timedelta(hours=24),
+    "7d": timedelta(days=7),
+    "30d": timedelta(days=30),
+}
 
 
 class PublicStatusPageCreate(BaseModel):
@@ -68,7 +72,9 @@ class PublicStatusPageCreate(BaseModel):
 class PublicStatusPageUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    slug: StrictStr | None = Field(default=None, min_length=2, max_length=63, pattern=SLUG_PATTERN.pattern)
+    slug: StrictStr | None = Field(
+        default=None, min_length=2, max_length=63, pattern=SLUG_PATTERN.pattern
+    )
     name: StrictStr | None = Field(default=None, min_length=2, max_length=120)
     description: StrictStr | None = Field(default=None, max_length=500)
     logo_url: StrictStr | None = Field(default=None, max_length=2048)
@@ -111,7 +117,12 @@ class PublicStatusPageUpdate(BaseModel):
     def require_update(self):
         if not self.model_fields_set:
             raise ValueError("At least one field must be provided")
-        if any(getattr(self, key) is None for key in ("slug", "name", "enabled") if key in self.model_fields_set):
+        required_fields = ("slug", "name", "enabled")
+        if any(
+            getattr(self, field) is None
+            for field in required_fields
+            if field in self.model_fields_set
+        ):
             raise ValueError("Slug, name and enabled cannot be cleared")
         if "service_ids" in self.model_fields_set and self.service_ids is None:
             raise ValueError("Service IDs cannot be null")
@@ -131,7 +142,6 @@ class PublicStatusPageOut(BaseModel):
 
 
 class PublicStatusServiceOut(BaseModel):
-    id: str
     name: str
     status: Literal["up", "down", "unknown"]
     last_checked_at: datetime | None
@@ -159,25 +169,42 @@ class PublicStatusPageView(BaseModel):
 
 def _page_out(page: PublicStatusPage) -> PublicStatusPageOut:
     return PublicStatusPageOut(
-        id=page.id, slug=page.slug, name=page.name, description=page.description,
-        logo_url=page.logo_url, enabled=page.enabled, service_ids=page.service_ids or [],
-        created_at=page.created_at, updated_at=page.updated_at,
+        id=page.id,
+        slug=page.slug,
+        name=page.name,
+        description=page.description,
+        logo_url=page.logo_url,
+        enabled=page.enabled,
+        service_ids=page.service_ids or [],
+        created_at=page.created_at,
+        updated_at=page.updated_at,
     )
 
 
 def _managed_page(db: Session, page_id: str, organization_id: str) -> PublicStatusPage:
-    page = db.scalar(select(PublicStatusPage).where(
-        PublicStatusPage.id == page_id, PublicStatusPage.organization_id == organization_id
-    ))
+    page = db.scalar(
+        select(PublicStatusPage).where(
+            PublicStatusPage.id == page_id,
+            PublicStatusPage.organization_id == organization_id,
+        )
+    )
     if page is None:
         raise HTTPException(status_code=404, detail="Status page not found")
     return page
 
 
 def _validate_services(db: Session, organization_id: str, service_ids: list[str]) -> None:
-    if service_ids and set(db.scalars(select(Service.id).where(
-        Service.organization_id == organization_id, Service.id.in_(service_ids)
-    ))) != set(service_ids):
+    if not service_ids:
+        return
+    owned_ids = set(
+        db.scalars(
+            select(Service.id).where(
+                Service.organization_id == organization_id,
+                Service.id.in_(service_ids),
+            )
+        )
+    )
+    if owned_ids != set(service_ids):
         raise HTTPException(status_code=404, detail="One or more services were not found")
 
 
@@ -186,9 +213,11 @@ def list_status_pages(
     db: Session = Depends(get_session),
     principal: Principal = Depends(require_roles("owner", "admin")),
 ) -> list[PublicStatusPageOut]:
-    pages = db.scalars(select(PublicStatusPage).where(
-        PublicStatusPage.organization_id == principal.organization_id
-    ).order_by(PublicStatusPage.created_at.desc()))
+    pages = db.scalars(
+        select(PublicStatusPage)
+        .where(PublicStatusPage.organization_id == principal.organization_id)
+        .order_by(PublicStatusPage.created_at.desc())
+    )
     return [_page_out(page) for page in pages]
 
 
@@ -200,11 +229,25 @@ def create_status_page(
 ) -> PublicStatusPageOut:
     _validate_services(db, principal.organization_id, payload.service_ids)
     page = PublicStatusPage(
-        id=str(uuid.uuid4()), organization_id=principal.organization_id,
-        slug=payload.slug, name=payload.name, description=payload.description,
-        logo_url=payload.logo_url, service_ids=payload.service_ids, enabled=payload.enabled,
+        id=str(uuid.uuid4()),
+        organization_id=principal.organization_id,
+        slug=payload.slug,
+        name=payload.name,
+        description=payload.description,
+        logo_url=payload.logo_url,
+        service_ids=payload.service_ids,
+        enabled=payload.enabled,
     )
     db.add(page)
+    record_audit_event(
+        db,
+        principal.organization_id,
+        "status_page.created",
+        "status_page",
+        page.id,
+        principal=principal,
+        details={"slug": page.slug, "service_count": len(page.service_ids)},
+    )
     try:
         db.commit()
     except IntegrityError as exc:
@@ -228,6 +271,15 @@ def update_status_page(
     for key, value in values.items():
         setattr(page, key, value)
     page.updated_at = datetime.now(UTC)
+    record_audit_event(
+        db,
+        principal.organization_id,
+        "status_page.updated",
+        "status_page",
+        page.id,
+        principal=principal,
+        details={"slug": page.slug, "service_count": len(page.service_ids or [])},
+    )
     try:
         db.commit()
     except IntegrityError as exc:
@@ -244,6 +296,15 @@ def delete_status_page(
     principal: Principal = Depends(require_roles("owner", "admin")),
 ) -> None:
     page = _managed_page(db, page_id, principal.organization_id)
+    record_audit_event(
+        db,
+        principal.organization_id,
+        "status_page.deleted",
+        "status_page",
+        page.id,
+        principal=principal,
+        details={"slug": page.slug},
+    )
     db.delete(page)
     db.commit()
 
@@ -254,70 +315,136 @@ def get_public_status_page(
     window: Literal["24h", "7d", "30d"] = Query(default="24h"),
     db: Session = Depends(get_session),
 ) -> PublicStatusPageView:
-    page = db.scalar(select(PublicStatusPage).where(
-        PublicStatusPage.slug == slug, PublicStatusPage.enabled.is_(True)
-    ))
+    page = db.scalar(
+        select(PublicStatusPage).where(
+            PublicStatusPage.slug == slug,
+            PublicStatusPage.enabled.is_(True),
+        )
+    )
     if page is None:
         raise HTTPException(status_code=404, detail="Status page not found")
+
     now = datetime.now(UTC)
     service_ids = page.service_ids or []
-    services = list(db.scalars(select(Service).where(
-        Service.organization_id == page.organization_id, Service.id.in_(service_ids)
-    ))) if service_ids else []
+    services = []
+    if service_ids:
+        services = list(
+            db.scalars(
+                select(Service)
+                .where(
+                    Service.organization_id == page.organization_id,
+                    Service.id.in_(service_ids),
+                )
+                .order_by(Service.created_at, Service.id)
+            )
+        )
+
     cutoff = now - WINDOWS[window]
     counts = {}
     if service_ids:
-        rows = db.execute(select(
-            ServiceCheck.service_id, func.count(ServiceCheck.id),
-            func.coalesce(func.sum(case((ServiceCheck.status == "up", 1), else_=0)), 0),
-        ).join(Service, Service.id == ServiceCheck.service_id).where(
-            Service.organization_id == page.organization_id,
-            ServiceCheck.service_id.in_(service_ids),
-            ServiceCheck.created_at >= cutoff, ServiceCheck.created_at <= now,
-        ).group_by(ServiceCheck.service_id))
-        counts = {sid: (int(total), int(good)) for sid, total, good in rows}
+        rows = db.execute(
+            select(
+                ServiceCheck.service_id,
+                func.count(ServiceCheck.id),
+                func.coalesce(
+                    func.sum(case((ServiceCheck.status == "up", 1), else_=0)),
+                    0,
+                ),
+            )
+            .join(Service, Service.id == ServiceCheck.service_id)
+            .where(
+                Service.organization_id == page.organization_id,
+                ServiceCheck.service_id.in_(service_ids),
+                ServiceCheck.created_at >= cutoff,
+                ServiceCheck.created_at <= now,
+            )
+            .group_by(ServiceCheck.service_id)
+        )
+        counts = {
+            service_id: (int(total), int(good))
+            for service_id, total, good in rows
+        }
+
     public_services = []
     for service in services:
         total, good = counts.get(service.id, (0, 0))
-        public_services.append(PublicStatusServiceOut(
-            id=service.id, name=service.name,
-            status=service.current_status if service.monitor_enabled and service.current_status in {"up", "down"} else "unknown",
-            last_checked_at=service.last_checked_at,
-            uptime_percentage=round(good * 100 / total, 3) if total else None,
-            total_checks=total, good_checks=good,
-        ))
+        current_status = (
+            service.current_status
+            if service.monitor_enabled and service.current_status in {"up", "down"}
+            else "unknown"
+        )
+        public_services.append(
+            PublicStatusServiceOut(
+                name=service.name,
+                status=current_status,
+                last_checked_at=service.last_checked_at,
+                uptime_percentage=round(good * 100 / total, 3) if total else None,
+                total_checks=total,
+                good_checks=good,
+            )
+        )
+
     incidents = []
     if service_ids:
-        rows = db.execute(select(Incident, Service.name).join(
-            Service, Service.id == Incident.service_id
-        ).where(
-            Incident.organization_id == page.organization_id,
-            Service.organization_id == page.organization_id,
-            Incident.service_id.in_(service_ids),
-            (Incident.status.in_(("open", "acknowledged"))) |
-            ((Incident.status == "resolved") & (Incident.resolved_at >= now - timedelta(days=30))),
-        ).order_by(Incident.started_at.desc()).limit(50))
-        incidents = [PublicStatusIncidentOut(
-            service_name=name, status=incident.status, started_at=incident.started_at,
-            resolved_at=incident.resolved_at,
-        ) for incident, name in rows]
+        rows = db.execute(
+            select(Incident, Service.name)
+            .join(Service, Service.id == Incident.service_id)
+            .where(
+                Incident.organization_id == page.organization_id,
+                Service.organization_id == page.organization_id,
+                Incident.service_id.in_(service_ids),
+                (Incident.status.in_(("open", "acknowledged")))
+                | (
+                    (Incident.status == "resolved")
+                    & (Incident.resolved_at >= now - timedelta(days=30))
+                ),
+            )
+            .order_by(Incident.started_at.desc())
+            .limit(50)
+        )
+        incidents = [
+            PublicStatusIncidentOut(
+                service_name=service_name,
+                status=incident.status,
+                started_at=incident.started_at,
+                resolved_at=incident.resolved_at,
+            )
+            for incident, service_name in rows
+        ]
+
     return PublicStatusPageView(
-        name=page.name, description=page.description, logo_url=page.logo_url,
-        generated_at=now, window=window, services=public_services, incidents=incidents,
+        name=page.name,
+        description=page.description,
+        logo_url=page.logo_url,
+        generated_at=now,
+        window=window,
+        services=public_services,
+        incidents=incidents,
     )
 
 
 @router.get("/status/{slug}", include_in_schema=False)
-def public_status_page(slug: str, db: Session = Depends(get_session)) -> FileResponse:
-    exists = db.scalar(select(PublicStatusPage.id).where(
-        PublicStatusPage.slug == slug, PublicStatusPage.enabled.is_(True)
-    ))
+def public_status_page(
+    slug: str,
+    db: Session = Depends(get_session),
+) -> FileResponse:
+    exists = db.scalar(
+        select(PublicStatusPage.id).where(
+            PublicStatusPage.slug == slug,
+            PublicStatusPage.enabled.is_(True),
+        )
+    )
     if exists is None:
         raise HTTPException(status_code=404, detail="Status page not found")
+
     return FileResponse(
         Path(__file__).parent / "static" / "public-status.html",
         headers={
-            "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+            "Content-Security-Policy": (
+                "default-src 'self'; script-src 'self'; style-src 'self'; "
+                "img-src 'self' https:; connect-src 'self'; object-src 'none'; "
+                "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+            ),
             "X-Content-Type-Options": "nosniff",
             "Referrer-Policy": "no-referrer",
             "Cache-Control": "no-store",
