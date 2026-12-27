@@ -3,7 +3,8 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Literal, Sequence
+from collections.abc import Sequence
+from typing import Literal
 
 from sqlalchemy import and_, case, func, select
 from sqlalchemy.orm import Session
@@ -85,7 +86,10 @@ def calculate_burn_rate(
     requested_windows = tuple(windows)
     if not requested_windows:
         raise ValueError("At least one burn-rate window is required")
-    if any(not isinstance(window, timedelta) or window <= timedelta(0) for window in requested_windows):
+    if any(
+        not isinstance(window, timedelta) or window <= timedelta(0)
+        for window in requested_windows
+    ):
         raise ValueError("Burn-rate windows must be positive timedeltas")
     if len(set(requested_windows)) != len(requested_windows):
         raise ValueError("Burn-rate windows must be unique")
