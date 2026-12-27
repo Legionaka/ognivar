@@ -2,24 +2,36 @@
 
 ## SLO configuration
 
-The service_level_objectives table stores tenant-owned SLO configuration against an existing monitored service. Objective names are unique within an organisation/service pair. Targets are exact decimals greater than 0 and less than 100; rolling windows are 7, 30 or 90 days.
+The `service_level_objectives` table stores tenant-owned SLO configuration against an existing monitored service. Objective names are unique within an organisation/service pair. Targets are exact decimals greater than 0 and less than 100; rolling windows are 7, 30 or 90 days.
 
-Availability objectives have no latency threshold. Latency objectives require a positive integer latency_threshold_ms. An update that changes either the indicator type or latency threshold must provide both fields together; empty update objects are rejected.
+Availability objectives have no latency threshold. Latency objectives require a positive integer `latency_threshold_ms`. An update that changes either the indicator type or latency threshold must provide both fields together; empty update objects are rejected.
+
+## Management API
+
+All routes require an organisation credential and enforce the dedicated `slos:read` or `slos:write` permission. Owner, Admin and Member sessions have both permissions; Viewer sessions have read-only access. API keys must carry the corresponding explicit scope.
+
+| Method | Endpoint | Permission | Purpose |
+|---|---|---|---|
+| POST | `/api/v1/services/{service_id}/slos` | `slos:write` | Create an objective |
+| GET | `/api/v1/services/{service_id}/slos` | `slos:read` | List objectives for a service |
+| GET | `/api/v1/services/{service_id}/slos/{slo_id}` | `slos:read` | Retrieve one objective |
+| PATCH | `/api/v1/services/{service_id}/slos/{slo_id}` | `slos:write` | Update an objective |
+| DELETE | `/api/v1/services/{service_id}/slos/{slo_id}` | `slos:write` | Delete an objective |
+| GET | `/api/v1/services/{service_id}/slos/{slo_id}/sli` | `slos:read` | Calculate its current SLI |
+
+The service and objective are both resolved inside the authenticated organisation. Cross-tenant or mismatched service/objective identifiers return 404. Duplicate objective names within a service return 409. Creation, updates and deletion create organisation-scoped audit events. Disabled objectives cannot be evaluated and return 409 from the SLI route.
 
 ## Probe-based SLI calculation
 
-The first SLI engine calculates directly from historical service_checks rows. It does not create scheduled aggregates, cached rollups or new database tables.
+The SLI route calculates directly from historical `service_checks` rows on demand. It does not create scheduled aggregates, cached rollups or new database tables.
 
 For an objective's rolling window, only recorded probes are observations. The window includes checks at its start and calculation time. Missed or unscheduled probes are not synthesized as failures.
 
-- **Availability:** up checks divided by all recorded checks, multiplied by 100. A successful check remains available for this indicator even if its latency value is absent.
-- **Latency:** up checks with a finite, non-negative latency_ms at or below the configured threshold, divided by all recorded checks, multiplied by 100. Failed checks and checks with missing or unusable latency count as bad observations.
-- **Insufficient data:** a window with no recorded checks returns status=insufficient_data, with no percentage and no target result. It must never be represented as 100% reliability.
+- **Availability:** `up` checks divided by all recorded checks, multiplied by 100. A successful check remains available for this indicator even if its latency value is absent.
+- **Latency:** `up` checks with a finite, non-negative `latency_ms` at or below the configured threshold, divided by all recorded checks, multiplied by 100. Failed checks and checks with missing or unusable latency count as bad observations.
+- **Insufficient data:** a window with no recorded checks returns `status=insufficient_data`, with no percentage and no target result. It must never be represented as 100% reliability.
 
-Calculated percentages are rounded to five decimal places using decimal arithmetic before comparison with the objective's exact-decimal target. This is a probe-based indicator, not end-user request availability or a latency percentile. Histogram/percentile semantics, error budgets, burn rates, scheduled evaluation, reporting endpoints and dashboards remain separate future work.
+Calculated percentages are rounded to five decimal places using decimal arithmetic before comparison with the objective's exact-decimal target. This is a probe-based indicator, not end-user request availability or a latency percentile. Histogram/percentile semantics, error budgets, burn rates, scheduled evaluation, dashboards and public status pages remain separate future work.
 
-The calculation module is an internal service layer in this milestone. Tenant-scoped SLO management and reporting endpoints are not introduced here.
+The SLI endpoint returns the calculation timestamp/window, total and good observation counts, calculated percentage, configured target, status and whether the target is met. Results are calculated on demand and are not persisted.
 
-## Permissions
-
-The permission names reserved for SLO operations are slos:read and slos:write. Owner, Admin and Member sessions have both; Viewer sessions have read-only access. API keys require explicitly assigned scopes.
