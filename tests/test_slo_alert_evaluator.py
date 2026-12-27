@@ -4,12 +4,14 @@ from decimal import Decimal
 from sqlalchemy import select
 
 from app.models import (
+    NotificationDelivery,
     Service,
     ServiceCheck,
     ServiceLevelObjective,
     SLOAlertEvent,
     SLOAlertPolicy,
     SLOAlertState,
+    WebhookEndpoint,
 )
 from app.slo_alerts import evaluate_due_slo_alerts
 
@@ -232,3 +234,64 @@ def test_non_due_and_zero_sized_batches_do_not_evaluate(session_factory):
     )
     assert evaluate_due_slo_alerts(session_factory, batch_size=0, now=NOW) == 0
     assert len(_read_events(session_factory, policy_id)) == 1
+
+
+def test_firing_and_resolution_transitions_enqueue_slo_webhooks(session_factory):
+    policy_id, _, service_id = _create_policy(session_factory)
+    with session_factory() as session:
+        endpoint = WebhookEndpoint(
+            organization_id=ORGANIZATION_ID,
+            name="SLO lifecycle receiver",
+            url="https://hooks.example.com/slo",
+            event_types=["slo.alert.firing", "slo.alert.resolved"],
+            enabled=True,
+            created_at=NOW,
+            updated_at=NOW,
+        )
+        session.add(endpoint)
+        session.commit()
+        endpoint_id = endpoint.id
+
+    _add_checks(session_factory, service_id, _failing_checks())
+    assert evaluate_due_slo_alerts(session_factory, now=NOW) == 1
+
+    with session_factory() as session:
+        deliveries = list(
+            session.scalars(
+                select(NotificationDelivery).where(NotificationDelivery.endpoint_id == endpoint_id)
+            )
+        )
+        assert len(deliveries) == 1
+        assert deliveries[0].incident_id is None
+        assert deliveries[0].slo_alert_event_id is not None
+        assert deliveries[0].event_type == "slo.alert.firing"
+        assert deliveries[0].idempotency_key.startswith("slo-alert:")
+        assert deliveries[0].payload["slo_alert"]["policy_id"] == policy_id
+        assert deliveries[0].payload["slo_alert"]["service_name"] == "SLO alert evaluator"
+
+    _add_checks(
+        session_factory,
+        service_id,
+        [("up", NOW + timedelta(seconds=index)) for index in range(60)],
+    )
+    assert (
+        evaluate_due_slo_alerts(
+            session_factory,
+            now=NOW + timedelta(seconds=61),
+        )
+        == 1
+    )
+
+    with session_factory() as session:
+        deliveries = list(
+            session.scalars(
+                select(NotificationDelivery)
+                .where(NotificationDelivery.endpoint_id == endpoint_id)
+                .order_by(NotificationDelivery.created_at, NotificationDelivery.id)
+            )
+        )
+        assert [delivery.event_type for delivery in deliveries] == [
+            "slo.alert.firing",
+            "slo.alert.resolved",
+        ]
+        assert len({delivery.idempotency_key for delivery in deliveries}) == 2

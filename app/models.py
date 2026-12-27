@@ -840,6 +840,11 @@ class NotificationDelivery(Base):
             name="ck_notification_deliveries_status",
         ),
         CheckConstraint("attempt_count >= 0", name="ck_notification_deliveries_attempt_count"),
+        CheckConstraint(
+            "(incident_id IS NOT NULL AND slo_alert_event_id IS NULL) OR "
+            "(incident_id IS NULL AND slo_alert_event_id IS NOT NULL)",
+            name="ck_notification_deliveries_exactly_one_subject",
+        ),
         UniqueConstraint(
             "endpoint_id",
             "idempotency_key",
@@ -860,8 +865,11 @@ class NotificationDelivery(Base):
     endpoint_id: Mapped[str] = mapped_column(
         ForeignKey("webhook_endpoints.id", ondelete="CASCADE"), nullable=False
     )
-    incident_id: Mapped[str] = mapped_column(
-        ForeignKey("incidents.id", ondelete="CASCADE"), nullable=False
+    incident_id: Mapped[str | None] = mapped_column(
+        ForeignKey("incidents.id", ondelete="CASCADE"), nullable=True
+    )
+    slo_alert_event_id: Mapped[str | None] = mapped_column(
+        ForeignKey("slo_alert_events.id", ondelete="CASCADE"), nullable=True
     )
     event_type: Mapped[str] = mapped_column(String(40), nullable=False)
     idempotency_key: Mapped[str] = mapped_column(String(180), nullable=False)

@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import Incident, NotificationDelivery, WebhookEndpoint
+from app.models import Incident, NotificationDelivery, Service, WebhookEndpoint
 from app.ssrf import PinnedHTTPSConnection, resolve_public_target
 
 
@@ -75,6 +75,69 @@ def enqueue_incident_event(
                 organization_id=incident.organization_id,
                 endpoint_id=endpoint.id,
                 incident_id=incident.id,
+                event_type=event_type,
+                idempotency_key=idempotency_key,
+                payload=payload,
+                status="queued",
+                attempt_count=0,
+                available_at=occurred_at,
+                created_at=occurred_at,
+                updated_at=occurred_at,
+            )
+        )
+        enqueued += 1
+    return enqueued
+
+
+def enqueue_slo_alert_event(
+    session: Session,
+    *,
+    policy,
+    objective,
+    alert_event,
+    occurred_at: datetime,
+) -> int:
+    """Enqueue one durable SLO lifecycle event for each matching endpoint."""
+    event_type = "slo.alert.firing" if alert_event.event_type == "firing" else "slo.alert.resolved"
+    service = session.get(Service, policy.service_id)
+    idempotency_key = f"slo-alert:{alert_event.id}"
+    payload = {
+        "id": idempotency_key,
+        "event": event_type,
+        "occurred_at": occurred_at.isoformat(),
+        "slo_alert": {
+            "event_id": alert_event.id,
+            "state_id": alert_event.alert_state_id,
+            "transition_number": alert_event.transition_number,
+            "status": alert_event.event_type,
+            "policy_id": policy.id,
+            "policy_name": policy.name,
+            "severity": policy.severity,
+            "slo_id": objective.id,
+            "slo_name": objective.name,
+            "service_id": policy.service_id,
+            "service_name": service.name if service is not None else None,
+            "details": alert_event.details,
+        },
+    }
+    endpoints = list(
+        session.scalars(
+            select(WebhookEndpoint).where(
+                WebhookEndpoint.organization_id == policy.organization_id,
+                WebhookEndpoint.enabled.is_(True),
+            )
+        )
+    )
+    enqueued = 0
+    for endpoint in endpoints:
+        if event_type not in endpoint.event_types:
+            continue
+        session.add(
+            NotificationDelivery(
+                organization_id=policy.organization_id,
+                endpoint_id=endpoint.id,
+                incident_id=None,
+                slo_alert_event_id=alert_event.id,
                 event_type=event_type,
                 idempotency_key=idempotency_key,
                 payload=payload,

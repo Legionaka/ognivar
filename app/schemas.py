@@ -882,6 +882,8 @@ WebhookEventType = Literal[
     "incident.opened",
     "incident.acknowledged",
     "incident.resolved",
+    "slo.alert.firing",
+    "slo.alert.resolved",
 ]
 
 
@@ -965,7 +967,8 @@ class NotificationDeliveryOut(BaseModel):
 
     id: str
     endpoint_id: str
-    incident_id: str
+    incident_id: str | None
+    slo_alert_event_id: str | None
     event_type: WebhookEventType
     idempotency_key: str
     status: Literal["queued", "delivering", "delivered", "dead", "cancelled"]
