@@ -23,13 +23,27 @@ def upgrade() -> None:
         sa.Column("enabled", sa.Boolean(), nullable=False, server_default=sa.true()),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
-        sa.CheckConstraint("slug ~ '^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$'", name="ck_public_status_pages_slug"),
-        sa.ForeignKeyConstraint(["organization_id"], ["organizations.id"], ondelete="CASCADE"),
+        sa.CheckConstraint(
+            "slug ~ '^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$'",
+            name="ck_public_status_pages_slug",
+        ),
+        sa.ForeignKeyConstraint(
+            ["organization_id"],
+            ["organizations.id"],
+            ondelete="CASCADE",
+        ),
         sa.UniqueConstraint("slug", name="uq_public_status_pages_slug"),
     )
-    op.create_index("ix_public_status_pages_organization_created", "public_status_pages", ["organization_id", "created_at"])
+    op.create_index(
+        "ix_public_status_pages_organization_created",
+        "public_status_pages",
+        ["organization_id", "created_at"],
+    )
 
 
 def downgrade() -> None:
-    op.drop_index("ix_public_status_pages_organization_created", table_name="public_status_pages")
+    op.drop_index(
+        "ix_public_status_pages_organization_created",
+        table_name="public_status_pages",
+    )
     op.drop_table("public_status_pages")
