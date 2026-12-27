@@ -296,7 +296,6 @@ def test_slo_alert_policy_routes_hide_other_tenants_and_mismatched_parents(clien
     assert client.delete(policy_path).status_code == 404
 
 
-
 def _alert_state_path(service_id, slo_id, policy_id):
     return f"{_policy_path(service_id, slo_id, policy_id)}/state"
 

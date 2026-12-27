@@ -869,9 +869,7 @@ def create_app() -> FastAPI:
             policy_id,
             principal.organization_id,
         )
-        state = db.scalar(
-            select(SLOAlertState).where(SLOAlertState.policy_id == policy.id)
-        )
+        state = db.scalar(select(SLOAlertState).where(SLOAlertState.policy_id == policy.id))
         if state is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -902,11 +900,14 @@ def create_app() -> FastAPI:
             policy_id,
             principal.organization_id,
         )
-        total = db.scalar(
-            select(func.count(SLOAlertEvent.id))
-            .join(SLOAlertState, SLOAlertEvent.alert_state_id == SLOAlertState.id)
-            .where(SLOAlertState.policy_id == policy.id)
-        ) or 0
+        total = (
+            db.scalar(
+                select(func.count(SLOAlertEvent.id))
+                .join(SLOAlertState, SLOAlertEvent.alert_state_id == SLOAlertState.id)
+                .where(SLOAlertState.policy_id == policy.id)
+            )
+            or 0
+        )
         events = list(
             db.scalars(
                 select(SLOAlertEvent)
