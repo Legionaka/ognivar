@@ -506,6 +506,557 @@ class ServiceCheck(Base):
     service: Mapped[Service] = relationship(back_populates="checks")
 
 
+class PublicStatusPage(Base):
+    __tablename__ = "public_status_pages"
+    __table_args__ = (
+        CheckConstraint(
+            "slug ~ '^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?
+    __tablename__ = "telemetry_metrics"
+    __table_args__ = (
+        CheckConstraint(
+            "metric_type IN ('gauge', 'counter')",
+            name="ck_telemetry_metrics_type",
+        ),
+        UniqueConstraint(
+            "organization_id",
+            "service_id",
+            "name",
+            name="uq_telemetry_metrics_organization_service_name",
+        ),
+        Index(
+            "ix_telemetry_metrics_service_created",
+            "organization_id",
+            "service_id",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    service_id: Mapped[str] = mapped_column(
+        ForeignKey("services.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    metric_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    unit: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class TelemetrySeries(Base):
+    __tablename__ = "telemetry_series"
+    __table_args__ = (
+        UniqueConstraint(
+            "metric_id",
+            "attributes_hash",
+            name="uq_telemetry_series_metric_attributes",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    metric_id: Mapped[str] = mapped_column(
+        ForeignKey("telemetry_metrics.id", ondelete="CASCADE"), nullable=False
+    )
+    attributes: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    attributes_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
+class TelemetryPoint(Base):
+    __tablename__ = "telemetry_points"
+    __table_args__ = (
+        UniqueConstraint(
+            "series_id",
+            "observed_at",
+            name="uq_telemetry_points_series_observed",
+        ),
+        Index("ix_telemetry_points_observed", "observed_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    series_id: Mapped[str] = mapped_column(
+        ForeignKey("telemetry_series.id", ondelete="CASCADE"), nullable=False
+    )
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    value: Mapped[float] = mapped_column(Float, nullable=False)
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
+class CheckJob(Base):
+    __tablename__ = "check_jobs"
+    __table_args__ = (Index("ix_check_jobs_claim", "status", "run_after", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    service_id: Mapped[str] = mapped_column(
+        ForeignKey("services.id", ondelete="CASCADE"), nullable=False
+    )
+    status: Mapped[str] = mapped_column(String(16), default="queued", nullable=False)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    run_after: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    service: Mapped[Service] = relationship(back_populates="jobs")
+
+
+class Incident(Base):
+    __tablename__ = "incidents"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('open', 'acknowledged', 'resolved')",
+            name="ck_incidents_status",
+        ),
+        CheckConstraint("failure_count >= 1", name="ck_incidents_failure_count"),
+        Index(
+            "ix_incidents_organization_status_started",
+            "organization_id",
+            "status",
+            "started_at",
+        ),
+        Index(
+            "uq_incidents_active_service",
+            "service_id",
+            unique=True,
+            postgresql_where=text("status IN ('open', 'acknowledged')"),
+            sqlite_where=text("status IN ('open', 'acknowledged')"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    service_id: Mapped[str] = mapped_column(
+        ForeignKey("services.id", ondelete="CASCADE"), nullable=False
+    )
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="open")
+    failure_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_failure_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    acknowledged_by_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_check_id: Mapped[str | None] = mapped_column(
+        ForeignKey("service_checks.id", ondelete="SET NULL"), nullable=True
+    )
+    resolution_check_id: Mapped[str | None] = mapped_column(
+        ForeignKey("service_checks.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    events: Mapped[list["IncidentEvent"]] = relationship(
+        back_populates="incident",
+        cascade="all, delete-orphan",
+        order_by="IncidentEvent.created_at",
+    )
+
+
+class IncidentEvent(Base):
+    __tablename__ = "incident_events"
+    __table_args__ = (
+        CheckConstraint(
+            "event_type IN ('opened', 'acknowledged', 'resolved')",
+            name="ck_incident_events_type",
+        ),
+        Index("ix_incident_events_incident_created", "incident_id", "created_at"),
+        Index("ix_incident_events_organization_created", "organization_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    incident_id: Mapped[str] = mapped_column(
+        ForeignKey("incidents.id", ondelete="CASCADE"), nullable=False
+    )
+    service_check_id: Mapped[str | None] = mapped_column(
+        ForeignKey("service_checks.id", ondelete="SET NULL"), nullable=True
+    )
+    actor_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    event_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    message: Mapped[str] = mapped_column(String(255), nullable=False)
+    details: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+    incident: Mapped[Incident] = relationship(back_populates="events")
+
+
+class IncidentPostmortem(Base):
+    __tablename__ = "incident_postmortems"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('draft', 'published')",
+            name="ck_incident_postmortems_status",
+        ),
+        UniqueConstraint("incident_id", name="uq_incident_postmortems_incident"),
+        Index(
+            "ix_incident_postmortems_organization_status_created",
+            "organization_id",
+            "status",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    incident_id: Mapped[str] = mapped_column(
+        ForeignKey("incidents.id", ondelete="CASCADE"), nullable=False
+    )
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    impact: Mapped[str | None] = mapped_column(Text, nullable=True)
+    root_cause: Mapped[str | None] = mapped_column(Text, nullable=True)
+    contributing_factors: Mapped[str | None] = mapped_column(Text, nullable=True)
+    detection: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolution: Mapped[str | None] = mapped_column(Text, nullable=True)
+    lessons_learned: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")
+    created_by_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    updated_by_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    published_by_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class PostmortemAction(Base):
+    __tablename__ = "postmortem_actions"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('open', 'in_progress', 'completed', 'cancelled')",
+            name="ck_postmortem_actions_status",
+        ),
+        Index(
+            "ix_postmortem_actions_organization_postmortem_status",
+            "organization_id",
+            "postmortem_id",
+            "status",
+        ),
+        Index(
+            "ix_postmortem_actions_organization_due",
+            "organization_id",
+            "due_at",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    postmortem_id: Mapped[str] = mapped_column(
+        ForeignKey("incident_postmortems.id", ondelete="CASCADE"), nullable=False
+    )
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    assignee_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="open")
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_by_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_by_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    updated_by_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class WebhookEndpoint(Base):
+    __tablename__ = "webhook_endpoints"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "name", name="uq_webhook_endpoints_organization_name"),
+        Index("ix_webhook_endpoints_organization_created", "organization_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    event_types: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class NotificationDelivery(Base):
+    __tablename__ = "notification_deliveries"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued', 'delivering', 'delivered', 'dead', 'cancelled')",
+            name="ck_notification_deliveries_status",
+        ),
+        CheckConstraint("attempt_count >= 0", name="ck_notification_deliveries_attempt_count"),
+        CheckConstraint(
+            "(incident_id IS NOT NULL AND slo_alert_event_id IS NULL) OR "
+            "(incident_id IS NULL AND slo_alert_event_id IS NOT NULL)",
+            name="ck_notification_deliveries_exactly_one_subject",
+        ),
+        UniqueConstraint(
+            "endpoint_id",
+            "idempotency_key",
+            name="uq_notification_deliveries_endpoint_idempotency",
+        ),
+        Index("ix_notification_deliveries_claim", "status", "available_at", "created_at"),
+        Index(
+            "ix_notification_deliveries_organization_created",
+            "organization_id",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    endpoint_id: Mapped[str] = mapped_column(
+        ForeignKey("webhook_endpoints.id", ondelete="CASCADE"), nullable=False
+    )
+    incident_id: Mapped[str | None] = mapped_column(
+        ForeignKey("incidents.id", ondelete="CASCADE"), nullable=True
+    )
+    slo_alert_event_id: Mapped[str | None] = mapped_column(
+        ForeignKey("slo_alert_events.id", ondelete="CASCADE"), nullable=True
+    )
+    event_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(180), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="queued")
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    manual_retry_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    response_status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class GitHubIntegration(Base):
+    __tablename__ = "github_integrations"
+    __table_args__ = (
+        UniqueConstraint(
+            "organization_id",
+            "service_id",
+            "repository",
+            name="uq_github_integrations_org_service_repository",
+        ),
+        Index("ix_github_integrations_organization_created", "organization_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    service_id: Mapped[str] = mapped_column(
+        ForeignKey("services.id", ondelete="CASCADE"), nullable=False
+    )
+    repository: Mapped[str] = mapped_column(String(255), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    deployments: Mapped[list["GitHubDeployment"]] = relationship(
+        back_populates="integration", cascade="all, delete-orphan"
+    )
+
+    @property
+    def webhook_path(self) -> str:
+        return f"/api/v1/github-integrations/{self.id}/webhook"
+
+
+class GitHubDeployment(Base):
+    __tablename__ = "github_deployments"
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('queued', 'pending', 'in_progress', 'success', 'failure', "
+            "'error', 'inactive')",
+            name="ck_github_deployments_state",
+        ),
+        UniqueConstraint(
+            "integration_id",
+            "github_deployment_id",
+            name="uq_github_deployments_integration_deployment",
+        ),
+        Index("ix_github_deployments_organization_created", "organization_id", "created_at"),
+        Index("ix_github_deployments_service_created", "service_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    service_id: Mapped[str] = mapped_column(
+        ForeignKey("services.id", ondelete="CASCADE"), nullable=False
+    )
+    integration_id: Mapped[str] = mapped_column(
+        ForeignKey("github_integrations.id", ondelete="CASCADE"), nullable=False
+    )
+    github_deployment_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    repository: Mapped[str] = mapped_column(String(255), nullable=False)
+    sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    environment: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    task: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    description: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    creator: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    state: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    target_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    environment_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    status_description: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    github_created_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    github_updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    integration: Mapped[GitHubIntegration] = relationship(back_populates="deployments")
+    events: Mapped[list["GitHubDeploymentEvent"]] = relationship(
+        back_populates="deployment",
+        cascade="all, delete-orphan",
+        order_by="GitHubDeploymentEvent.received_at",
+    )
+
+
+class GitHubDeploymentEvent(Base):
+    __tablename__ = "github_deployment_events"
+    __table_args__ = (
+        CheckConstraint(
+            "event_type IN ('deployment', 'deployment_status')",
+            name="ck_github_deployment_events_type",
+        ),
+        UniqueConstraint(
+            "integration_id",
+            "github_delivery_id",
+            name="uq_github_deployment_events_integration_delivery",
+        ),
+        Index(
+            "ix_github_deployment_events_deployment_received",
+            "deployment_id",
+            "received_at",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    integration_id: Mapped[str] = mapped_column(
+        ForeignKey("github_integrations.id", ondelete="CASCADE"), nullable=False
+    )
+    deployment_id: Mapped[str] = mapped_column(
+        ForeignKey("github_deployments.id", ondelete="CASCADE"), nullable=False
+    )
+    github_delivery_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    state: Mapped[str] = mapped_column(String(32), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    target_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    environment_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+    deployment: Mapped[GitHubDeployment] = relationship(back_populates="events")
+",
+            name="ck_public_status_pages_slug",
+        ),
+        Index("ix_public_status_pages_organization_created", "organization_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    slug: Mapped[str] = mapped_column(String(63), nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    logo_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    service_ids: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
 class TelemetryMetric(Base):
     __tablename__ = "telemetry_metrics"
     __table_args__ = (

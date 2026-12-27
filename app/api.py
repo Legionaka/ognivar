@@ -99,6 +99,7 @@ from app.schemas import (
 )
 from app.sli import calculate_sli
 from app.telemetry import router as telemetry_router
+from app.status_pages import router as status_pages_router
 
 FULL_SCOPES = sorted(API_KEY_SCOPES)
 MAX_MANUAL_NOTIFICATION_RETRIES = 3
@@ -292,6 +293,7 @@ def create_app() -> FastAPI:
 
     application.include_router(identity_router)
     application.include_router(telemetry_router)
+    application.include_router(status_pages_router)
 
     @application.get("/health", tags=["system"])
     def health() -> dict[str, str]:

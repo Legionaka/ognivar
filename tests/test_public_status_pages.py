@@ -1,0 +1,67 @@
+from datetime import UTC, datetime, timedelta
+
+from app.auth import hash_token
+from app.models import Incident, OrganizationMembership, PublicStatusPage, Service, ServiceCheck, User, UserSession
+
+
+def _owner_headers(session_factory):
+    now = datetime.now(UTC)
+    token = "ogns_public-status-test-session"
+    with session_factory() as session:
+        user = User(id="public-status-owner", email="status-owner@example.test", display_name="Status Owner", password_hash="unused", created_at=now)
+        session.add(user)
+        session.flush()
+        session.add(OrganizationMembership(id="public-status-membership", organization_id="test-default-organization", user_id=user.id, role="owner", created_at=now, updated_at=now))
+        session.add(UserSession(id="public-status-session", user_id=user.id, organization_id="test-default-organization", token_hash=hash_token(token), created_at=now, expires_at=now + timedelta(hours=1)))
+        session.commit()
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_public_status_page_is_opt_in_tenant_safe_and_privacy_limited(client, session_factory):
+    owner = _owner_headers(session_factory)
+    service = client.post("/api/v1/services", json={"name": "Public API", "url": "https://private-internal.example/health"}).json()
+    now = datetime.now(UTC)
+    with session_factory() as session:
+        session.add_all([
+            ServiceCheck(service_id=service["id"], status="up", status_code=200, latency_ms=12.5, error_message=None, created_at=now - timedelta(minutes=5)),
+            ServiceCheck(service_id=service["id"], status="down", status_code=503, latency_ms=20.0, error_message="PRIVATE_CHECK_ERROR", created_at=now - timedelta(minutes=2)),
+            Incident(organization_id="test-default-organization", service_id=service["id"], status="open", failure_count=1, started_at=now - timedelta(minutes=2), last_failure_at=now - timedelta(minutes=2), created_at=now - timedelta(minutes=2), updated_at=now),
+        ])
+        session.commit()
+    created = client.post("/api/v1/status-pages", headers=owner, json={"slug":"example-status","name":"Example Status","description":"Public service health","service_ids":[service["id"]]})
+    assert created.status_code == 201, created.text
+    response = client.get("/api/v1/public/status-pages/example-status?window=24h")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["services"][0]["total_checks"] == 2
+    assert body["services"][0]["good_checks"] == 1
+    assert body["services"][0]["uptime_percentage"] == 50.0
+    assert body["incidents"][0]["status"] == "open"
+    for private_value in ("private-internal.example", "PRIVATE_CHECK_ERROR", "test-default-organization"):
+        assert private_value not in response.text
+    page = client.get("/status/example-status")
+    assert page.status_code == 200 and "public-status.js" in page.text
+    assert page.headers["content-security-policy"].startswith("default-src 'self'")
+    assert client.get("/api/v1/public/status-pages/example-status?window=365d").status_code == 422
+
+
+def test_public_status_page_management_requires_owner_and_rejects_cross_tenant_service(client, session_factory):
+    denied = client.post("/api/v1/status-pages", json={"slug":"denied-page","name":"Denied Page"})
+    assert denied.status_code == 403
+    owner = _owner_headers(session_factory)
+    other = client.post("/api/v1/organizations", headers={"X-OGNIVAR-Bootstrap-Key":"test-bootstrap-secret"}, json={"name":"Other Tenant","slug":"other-tenant"}).json()
+    client.headers["X-API-Key"] = other["api_key"]["key"]
+    service = client.post("/api/v1/services", json={"name":"Other service","url":"https://example.org"}).json()
+    client.headers.pop("X-API-Key")
+    invalid = client.post("/api/v1/status-pages", headers=owner, json={"slug":"cross-tenant","name":"Cross Tenant","service_ids":[service["id"]]})
+    assert invalid.status_code == 404
+
+
+def test_disabled_status_page_is_not_publicly_discoverable(client, session_factory):
+    owner = _owner_headers(session_factory)
+    created = client.post("/api/v1/status-pages", headers=owner, json={"slug":"maintenance-status","name":"Maintenance"})
+    assert created.status_code == 201
+    disabled = client.patch(f"/api/v1/status-pages/{created.json()['id']}", headers=owner, json={"enabled":False})
+    assert disabled.status_code == 200
+    assert client.get("/api/v1/public/status-pages/maintenance-status").status_code == 404
+    assert client.get("/status/maintenance-status").status_code == 404
