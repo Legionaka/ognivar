@@ -46,8 +46,8 @@ from app.models import (
     WebhookEndpoint,
 )
 from app.notifications import derive_signing_secret, enqueue_incident_event
-from app.reliability import build_reliability_overview
 from app.rate_limiting import consume_rate_limit, get_rate_limit_policy
+from app.reliability import build_reliability_overview
 from app.schemas import (
     APIKeyCreate,
     APIKeyIssuedOut,
