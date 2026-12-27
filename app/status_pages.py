@@ -360,10 +360,7 @@ def get_public_status_page(
             )
             .group_by(ServiceCheck.service_id)
         )
-        counts = {
-            service_id: (int(total), int(good))
-            for service_id, total, good in rows
-        }
+        counts = {service_id: (int(total), int(good)) for service_id, total, good in rows}
 
     public_services = []
     for service in services:
