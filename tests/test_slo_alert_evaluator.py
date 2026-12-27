@@ -295,3 +295,55 @@ def test_firing_and_resolution_transitions_enqueue_slo_webhooks(session_factory)
             "slo.alert.resolved",
         ]
         assert len({delivery.idempotency_key for delivery in deliveries}) == 2
+
+
+def test_slo_delivery_history_is_paginated_filtered_and_tenant_scoped(client, session_factory):
+    path = "/api/v1/slo-notification-deliveries"
+    policy_id, _, service_id = _create_policy(session_factory)
+    with session_factory() as session:
+        endpoint = WebhookEndpoint(
+            organization_id=ORGANIZATION_ID,
+            name="History receiver",
+            url="https://hooks.example.com/history",
+            event_types=["slo.alert.firing", "slo.alert.resolved"],
+            enabled=True,
+            created_at=NOW,
+            updated_at=NOW,
+        )
+        session.add(endpoint)
+        session.commit()
+        endpoint_id = endpoint.id
+    _add_checks(session_factory, service_id, _failing_checks())
+    assert evaluate_due_slo_alerts(session_factory, now=NOW) == 1
+    _add_checks(
+        session_factory, service_id, [("up", NOW + timedelta(seconds=i)) for i in range(60)]
+    )
+    assert evaluate_due_slo_alerts(session_factory, now=NOW + timedelta(seconds=61)) == 1
+
+    page = client.get(path, params={"limit": 1, "offset": 0})
+    assert page.status_code == 200
+    body = page.json()
+    assert body["total"] == 2
+    assert body["items"][0]["event_type"] == "slo.alert.resolved"
+    assert "payload" not in body["items"][0]
+    assert "signing_secret" not in body["items"][0]
+    second = client.get(path, params={"limit": 1, "offset": 1}).json()
+    assert second["items"][0]["event_type"] == "slo.alert.firing"
+    assert second["items"][0]["id"] != body["items"][0]["id"]
+    assert client.get(path, params={"event_type": "slo.alert.firing"}).json()["total"] == 1
+    assert client.get(path, params={"status": "dead"}).json()["total"] == 0
+    assert client.get(path, params={"endpoint_id": endpoint_id}).json()["total"] == 2
+    assert client.get(path, params={"endpoint_id": "missing"}).json()["total"] == 0
+    assert client.get(path, params={"limit": 0}).status_code == 422
+    assert client.get(path, params={"offset": -1}).status_code == 422
+    assert client.get(path, params={"event_type": "incident.opened"}).status_code == 422
+
+    tenant = client.post(
+        "/api/v1/organizations",
+        headers={"X-OGNIVAR-Bootstrap-Key": "test-bootstrap-secret"},
+        json={"name": "History Tenant", "slug": "history-tenant"},
+    ).json()
+    headers = {"X-API-Key": tenant["api_key"]["key"]}
+    assert client.get(path, headers=headers).json()["total"] == 0
+    assert client.get(path, headers=headers, params={"endpoint_id": endpoint_id}).json()["total"] == 0
+    assert policy_id
