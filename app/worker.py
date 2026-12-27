@@ -16,6 +16,7 @@ from app.models import AuditEvent, CheckJob, Incident, IncidentEvent, Service, S
 from app.monitor import CheckResult, check_url
 from app.notification_worker import process_one_notification
 from app.notifications import enqueue_incident_event
+from app.telemetry import prune_expired_telemetry
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("ognivar_monitor.worker")
@@ -260,6 +261,13 @@ def run_once(
     settings = get_settings()
     started_at = time.monotonic()
     deadline = started_at + max_runtime_seconds
+    pruned_telemetry_points = prune_expired_telemetry(
+        session_factory,
+        retention_days=settings.telemetry_retention_days,
+        batch_size=1000,
+    )
+    if pruned_telemetry_points:
+        logger.info("Pruned %s expired telemetry points", pruned_telemetry_points)
     scheduled_checks = schedule_due_checks(session_factory, settings.max_check_batch)
     processed_check_jobs = 0
     processed_notifications = 0
@@ -310,8 +318,19 @@ def run_forever(
     settings = get_settings()
     stop_event = stop_event or Event()
     logger.info("OGNIVAR Monitor worker started")
+    last_telemetry_cleanup = 0.0
     while not stop_event.is_set():
         try:
+            now_monotonic = time.monotonic()
+            if now_monotonic - last_telemetry_cleanup >= 300:
+                pruned = prune_expired_telemetry(
+                    session_factory,
+                    retention_days=settings.telemetry_retention_days,
+                    batch_size=1000,
+                )
+                last_telemetry_cleanup = time.monotonic()
+                if pruned:
+                    logger.info("Pruned %s expired telemetry points", pruned)
             scheduled = schedule_due_checks(session_factory, settings.max_check_batch)
             if stop_event.is_set():
                 break

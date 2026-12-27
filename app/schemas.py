@@ -1,7 +1,17 @@
+import math
+import re
 from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 
 from app.ssrf import parse_monitor_url, parse_webhook_url
 
@@ -13,6 +23,8 @@ APIKeyScope = Literal[
     "notifications:manage",
     "deployments:read",
     "deployments:manage",
+    "telemetry:read",
+    "telemetry:write",
 ]
 OrganizationRole = Literal["owner", "admin", "member", "viewer"]
 
@@ -254,6 +266,114 @@ class ServiceOut(BaseModel):
     last_latency_ms: float | None
     next_check_at: datetime
     created_at: datetime
+
+
+TelemetryMetricType = Literal["gauge", "counter"]
+TELEMETRY_NAME_PATTERN = r"^[A-Za-z][A-Za-z0-9_.-]*$"
+TELEMETRY_ATTRIBUTE_KEY_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
+
+
+class TelemetryPointCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=128, pattern=TELEMETRY_NAME_PATTERN)
+    metric_type: TelemetryMetricType = Field(alias="type")
+    unit: str | None = Field(default=None, max_length=32)
+    value: float
+    observed_at: datetime
+    attributes: dict[StrictStr, StrictStr] = Field(default_factory=dict)
+
+    @field_validator("unit")
+    @classmethod
+    def clean_unit(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Metric unit cannot be blank")
+        return cleaned
+
+    @field_validator("value", mode="before")
+    @classmethod
+    def validate_finite_value(cls, value: object) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("Telemetry values must be numeric")
+        try:
+            numeric_value = float(value)
+        except (OverflowError, ValueError) as exc:
+            raise ValueError("Telemetry values must be finite numbers") from exc
+        if not math.isfinite(numeric_value):
+            raise ValueError("Telemetry values must be finite numbers")
+        return numeric_value
+
+    @field_validator("observed_at")
+    @classmethod
+    def normalize_observed_at(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Observation timestamp must include a timezone")
+        return value.astimezone(UTC)
+
+    @field_validator("attributes")
+    @classmethod
+    def validate_attributes(cls, value: dict[str, str]) -> dict[str, str]:
+        if len(value) > 10:
+            raise ValueError("A telemetry series may contain at most 10 attributes")
+        for key, item in value.items():
+            if not TELEMETRY_ATTRIBUTE_KEY_PATTERN.fullmatch(key):
+                raise ValueError(f"Invalid telemetry attribute key: {key}")
+            if len(item) > 128:
+                raise ValueError("Telemetry attribute values cannot exceed 128 characters")
+        return value
+
+    @model_validator(mode="after")
+    def validate_counter(self):
+        if self.metric_type == "counter" and self.value < 0:
+            raise ValueError("Cumulative counter values must be non-negative")
+        return self
+
+
+class TelemetryBatchCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    points: list[TelemetryPointCreate] = Field(min_length=1, max_length=500)
+
+
+class TelemetryIngestOut(BaseModel):
+    accepted: int
+    duplicates: int
+    metrics_created: int
+    series_created: int
+    received_at: datetime
+
+
+class TelemetryMetricOut(BaseModel):
+    id: str
+    name: str
+    type: TelemetryMetricType
+    unit: str | None
+    created_at: datetime
+    updated_at: datetime
+    series_count: int
+    first_sample_at: datetime | None
+    last_sample_at: datetime | None
+
+
+class TelemetryPointOut(BaseModel):
+    id: str
+    metric_id: str
+    series_id: str
+    metric_name: str
+    type: TelemetryMetricType
+    unit: str | None
+    attributes: dict[str, str]
+    observed_at: datetime
+    value: float
+    received_at: datetime
+
+
+class TelemetryPointsOut(BaseModel):
+    points: list[TelemetryPointOut]
+    next_cursor: str | None
 
 
 class CheckOut(BaseModel):

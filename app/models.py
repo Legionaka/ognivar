@@ -245,6 +245,91 @@ class ServiceCheck(Base):
     service: Mapped[Service] = relationship(back_populates="checks")
 
 
+class TelemetryMetric(Base):
+    __tablename__ = "telemetry_metrics"
+    __table_args__ = (
+        CheckConstraint(
+            "metric_type IN ('gauge', 'counter')",
+            name="ck_telemetry_metrics_type",
+        ),
+        UniqueConstraint(
+            "organization_id",
+            "service_id",
+            "name",
+            name="uq_telemetry_metrics_organization_service_name",
+        ),
+        Index(
+            "ix_telemetry_metrics_service_created",
+            "organization_id",
+            "service_id",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    service_id: Mapped[str] = mapped_column(
+        ForeignKey("services.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    metric_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    unit: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class TelemetrySeries(Base):
+    __tablename__ = "telemetry_series"
+    __table_args__ = (
+        UniqueConstraint(
+            "metric_id",
+            "attributes_hash",
+            name="uq_telemetry_series_metric_attributes",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    metric_id: Mapped[str] = mapped_column(
+        ForeignKey("telemetry_metrics.id", ondelete="CASCADE"), nullable=False
+    )
+    attributes: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    attributes_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
+class TelemetryPoint(Base):
+    __tablename__ = "telemetry_points"
+    __table_args__ = (
+        UniqueConstraint(
+            "series_id",
+            "observed_at",
+            name="uq_telemetry_points_series_observed",
+        ),
+        Index("ix_telemetry_points_observed", "observed_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    series_id: Mapped[str] = mapped_column(
+        ForeignKey("telemetry_series.id", ondelete="CASCADE"), nullable=False
+    )
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    value: Mapped[float] = mapped_column(Float, nullable=False)
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
 class CheckJob(Base):
     __tablename__ = "check_jobs"
     __table_args__ = (Index("ix_check_jobs_claim", "status", "run_after", "created_at"),)

@@ -47,6 +47,8 @@ def session_factory():
                     "notifications:manage",
                     "deployments:read",
                     "deployments:manage",
+                    "telemetry:read",
+                    "telemetry:write",
                 ],
                 created_at=datetime.now(UTC),
             )

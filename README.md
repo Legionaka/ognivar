@@ -2,7 +2,7 @@
 
 **An OGNIVAR Systems product.** OGNIVAR Monitor is an application reliability foundation for engineering teams. It registers HTTP/HTTPS services, schedules health checks, records availability history and processes monitoring work through a durable background queue.
 
-> **Current milestone: telemetry and SLO foundations (next).** OGNIVAR Monitor now includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook notifications, GitHub deployment event ingestion, and tenant-scoped incident postmortems with tracked corrective actions. Telemetry ingestion, SLO analytics, deployment-to-incident correlation, dashboards and public status pages remain planned.
+> **Current milestone: telemetry ingestion (in progress).** OGNIVAR Monitor includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook notifications, GitHub deployment event ingestion, incident postmortems and the first tenant-scoped telemetry ingestion/query APIs. SLO analytics, deployment-to-incident correlation, dashboards and public status pages remain planned.
 
 ## Identity
 
@@ -24,6 +24,7 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 - Record incident opening, acknowledgement and resolution in an incident timeline and organisation audit history.
 - Expose tenant-scoped incident list, detail, status filtering and acknowledgement endpoints.
 - Create one postmortem per resolved incident, publish immutable narratives and track corrective actions with organisation-scoped assignees and due dates.
+- Ingest bounded batches of gauge and cumulative-counter telemetry, with tenant-scoped metric catalogs, time-range queries, idempotent samples and configurable retention.
 - Configure organisation-scoped HTTPS webhook endpoints for incident lifecycle events.
 - Queue signed webhook deliveries transactionally through a durable outbox with leases, idempotency keys, bounded retries and delivery history.
 - Inspect delivery details and tenant-scoped queue summaries; manually retry dead deliveries with audited, bounded recovery controls.
@@ -46,7 +47,7 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 |---|---|
 | API | Python 3.12, FastAPI, Pydantic |
 | Identity | Argon2id, opaque bearer sessions, organisation role-based access |
-| Database | PostgreSQL 17, SQLAlchemy 2, Alembic |
+| Database | PostgreSQL 17, SQLAlchemy 2, Alembic; telemetry metrics, series and timestamped samples |
 | Outbound checks | DNS-pinned sockets, Python `http.client` and TLS |
 | Jobs | PostgreSQL-backed queue, `SKIP LOCKED` claiming and worker leases |
 | Runtime | Docker Compose |
@@ -183,8 +184,13 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 | POST | `/api/v1/github-integrations/{id}/webhook` | Receive signed GitHub deployment events |
 | GET | `/api/v1/deployments` | Read tenant-scoped deployment history |
 | GET | `/api/v1/deployments/{id}` | Read a deployment and its event timeline |
+| POST | `/api/v1/services/{id}/telemetry` | Ingest a bounded batch of gauge/counter samples (requires `telemetry:write`) |
+| GET | `/api/v1/services/{id}/telemetry/metrics` | List tenant-scoped metric definitions and sample coverage (requires `telemetry:read`) |
+| GET | `/api/v1/services/{id}/telemetry/points` | Query raw samples by metric and bounded time range (requires `telemetry:read`) |
 
-The normal monitoring API accepts either `X-API-Key` or `Authorization: Bearer`. API keys retain their scope restrictions; user sessions receive permissions from their current organisation role. Supply only one credential type per request.
+The normal monitoring API accepts either `X-API-Key` or `Authorization: Bearer`. API keys retain their scope restrictions; user sessions receive permissions from their current organisation role. Telemetry uses dedicated `telemetry:read` and `telemetry:write` scopes: Owner/Admin/Member roles receive both and Viewer receives read-only access. Supply only one credential type per request.
+
+Telemetry accepts gauges and cumulative counters. A metric's type and unit cannot change after registration. Samples are grouped into attribute series and are unique by series and observation timestamp; identical retries are idempotent and conflicting values return 409. Each service may register up to 100 metrics, each metric up to 100 series, and each batch up to 500 points. Query ranges are limited to 31 days and use keyset pagination. The worker removes expired samples in bounded batches using the configured `TELEMETRY_RETENTION_DAYS` value (default 90 days, allowed range 7–365). Telemetry ingestion is JSON API only in this release; OTLP/Prometheus remote-write, histograms and SLO calculations are future work.
 
 ## One-shot worker execution
 
@@ -310,7 +316,7 @@ The API does not yet provide email delivery, email verification, password reset,
 3. User accounts, invitations, member roles and audit events
 4. Incident detection, deduplication, state transitions and history
 5. Signed webhook notifications, GitHub deployment ingestion and incident postmortems
-6. Telemetry ingestion, SLO analytics and deployment-to-incident correlation (next)
+6. Telemetry ingestion (in progress), followed by SLO analytics and deployment-to-incident correlation (next)
 7. Web dashboard, public status pages and production deployment
 
 

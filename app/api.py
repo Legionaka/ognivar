@@ -73,6 +73,7 @@ from app.schemas import (
     WebhookEndpointOut,
     WebhookEndpointUpdate,
 )
+from app.telemetry import router as telemetry_router
 
 FULL_SCOPES = sorted(API_KEY_SCOPES)
 MAX_MANUAL_NOTIFICATION_RETRIES = 3
@@ -188,6 +189,7 @@ def create_app() -> FastAPI:
         description="Multi-tenant application health monitoring and reliability API.",
     )
     application.include_router(identity_router)
+    application.include_router(telemetry_router)
 
     @application.get("/health", tags=["system"])
     def health() -> dict[str, str]:
