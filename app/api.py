@@ -97,7 +97,6 @@ def _tenant_service(db: Session, service_id: str, organization_id: str) -> Servi
     return service
 
 
-
 def _tenant_slo(
     db: Session,
     service_id: str,
@@ -515,7 +514,6 @@ def create_app() -> FastAPI:
         db.commit()
         db.refresh(service)
         return service
-
 
     @application.post(
         "/api/v1/services/{service_id}/slos",
