@@ -33,7 +33,9 @@ from app.models import (
     Service,
     ServiceCheck,
     ServiceLevelObjective,
+    SLOAlertEvent,
     SLOAlertPolicy,
+    SLOAlertState,
     User,
     WebhookEndpoint,
 )
@@ -74,9 +76,11 @@ from app.schemas import (
     ServiceOut,
     ServiceUpdate,
     SLIResultOut,
+    SLOAlertEventPageOut,
     SLOAlertPolicyCreate,
     SLOAlertPolicyOut,
     SLOAlertPolicyUpdate,
+    SLOAlertStateOut,
     WebhookEndpointCreate,
     WebhookEndpointIssuedOut,
     WebhookEndpointOut,
@@ -842,6 +846,83 @@ def create_app() -> FastAPI:
             slo_id,
             policy_id,
             principal.organization_id,
+        )
+
+    @application.get(
+        "/api/v1/services/{service_id}/slos/{slo_id}/alert-policies/{policy_id}/state",
+        response_model=SLOAlertStateOut,
+        tags=["slos"],
+    )
+    def get_slo_alert_state(
+        service_id: str,
+        slo_id: str,
+        policy_id: str,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("slos:read")),
+    ) -> SLOAlertState:
+        _tenant_service(db, service_id, principal.organization_id)
+        _tenant_slo(db, service_id, slo_id, principal.organization_id)
+        policy = _tenant_slo_alert_policy(
+            db,
+            service_id,
+            slo_id,
+            policy_id,
+            principal.organization_id,
+        )
+        state = db.scalar(select(SLOAlertState).where(SLOAlertState.policy_id == policy.id))
+        if state is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="SLO alert state not found; the policy has not been evaluated yet",
+            )
+        return state
+
+    @application.get(
+        "/api/v1/services/{service_id}/slos/{slo_id}/alert-policies/{policy_id}/events",
+        response_model=SLOAlertEventPageOut,
+        tags=["slos"],
+    )
+    def list_slo_alert_events(
+        service_id: str,
+        slo_id: str,
+        policy_id: str,
+        limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("slos:read")),
+    ) -> SLOAlertEventPageOut:
+        _tenant_service(db, service_id, principal.organization_id)
+        _tenant_slo(db, service_id, slo_id, principal.organization_id)
+        policy = _tenant_slo_alert_policy(
+            db,
+            service_id,
+            slo_id,
+            policy_id,
+            principal.organization_id,
+        )
+        total = (
+            db.scalar(
+                select(func.count(SLOAlertEvent.id))
+                .join(SLOAlertState, SLOAlertEvent.alert_state_id == SLOAlertState.id)
+                .where(SLOAlertState.policy_id == policy.id)
+            )
+            or 0
+        )
+        events = list(
+            db.scalars(
+                select(SLOAlertEvent)
+                .join(SLOAlertState, SLOAlertEvent.alert_state_id == SLOAlertState.id)
+                .where(SLOAlertState.policy_id == policy.id)
+                .order_by(SLOAlertEvent.transition_number.desc())
+                .offset(offset)
+                .limit(limit)
+            )
+        )
+        return SLOAlertEventPageOut(
+            items=events,
+            total=total,
+            limit=limit,
+            offset=offset,
         )
 
     @application.patch(

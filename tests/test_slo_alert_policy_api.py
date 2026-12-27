@@ -1,6 +1,9 @@
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
 from sqlalchemy import select
 
-from app.models import AuditEvent
+from app.models import AuditEvent, SLOAlertEvent, SLOAlertPolicy, SLOAlertState
 
 
 def _create_service(client, name="Alert policy service"):
@@ -291,3 +294,167 @@ def test_slo_alert_policy_routes_hide_other_tenants_and_mismatched_parents(clien
     assert client.get(policy_path).status_code == 404
     assert client.patch(policy_path, json={"is_enabled": False}).status_code == 404
     assert client.delete(policy_path).status_code == 404
+
+
+def _alert_state_path(service_id, slo_id, policy_id):
+    return f"{_policy_path(service_id, slo_id, policy_id)}/state"
+
+
+def _alert_events_path(service_id, slo_id, policy_id):
+    return f"{_policy_path(service_id, slo_id, policy_id)}/events"
+
+
+def _persist_alert_history(session_factory, policy_id, *, event_count=5):
+    now = datetime.now(UTC)
+    with session_factory() as session:
+        policy = session.get(SLOAlertPolicy, policy_id)
+        assert policy is not None
+        state = SLOAlertState(
+            policy_id=policy.id,
+            status="firing",
+            short_burn_rate=Decimal("12.50000"),
+            long_burn_rate=Decimal("7.25000"),
+            short_total_checks=12,
+            long_total_checks=24,
+            last_evaluated_at=now,
+            next_evaluation_at=now + timedelta(seconds=60),
+            fired_at=now,
+            resolved_at=None,
+            transition_count=event_count,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(state)
+        session.flush()
+        session.add_all(
+            [
+                SLOAlertEvent(
+                    alert_state_id=state.id,
+                    transition_number=number,
+                    event_type="firing" if number % 2 else "resolved",
+                    details={"sequence": number, "policy_id": policy_id},
+                    created_at=now + timedelta(seconds=number),
+                )
+                for number in range(1, event_count + 1)
+            ]
+        )
+        session.commit()
+        return state.id
+
+
+def test_slo_alert_state_and_transition_history_are_readable_and_paginated(
+    client,
+    session_factory,
+):
+    service_id = _create_service(client)["id"]
+    objective = _create_slo(client, service_id)
+    policy = client.post(
+        _policy_path(service_id, objective["id"]),
+        json=_policy_payload(),
+    ).json()
+    state_path = _alert_state_path(service_id, objective["id"], policy["id"])
+    events_path = _alert_events_path(service_id, objective["id"], policy["id"])
+
+    # The evaluator creates the state on its first run; before that, the state
+    # resource is not yet available and its transition collection is empty.
+    assert client.get(state_path).status_code == 404
+    empty_history = client.get(events_path)
+    assert empty_history.status_code == 200
+    assert empty_history.json() == {
+        "items": [],
+        "total": 0,
+        "limit": 50,
+        "offset": 0,
+    }
+
+    _persist_alert_history(session_factory, policy["id"], event_count=5)
+
+    state_response = client.get(state_path)
+    assert state_response.status_code == 200
+    state = state_response.json()
+    assert state["policy_id"] == policy["id"]
+    assert state["status"] == "firing"
+    assert state["short_burn_rate"] == "12.50000"
+    assert state["long_burn_rate"] == "7.25000"
+    assert state["short_total_checks"] == 12
+    assert state["long_total_checks"] == 24
+    assert state["transition_count"] == 5
+    assert state["fired_at"] is not None
+
+    first_page = client.get(events_path, params={"limit": 2, "offset": 1})
+    assert first_page.status_code == 200
+    page = first_page.json()
+    assert page["total"] == 5
+    assert page["limit"] == 2
+    assert page["offset"] == 1
+    assert [item["transition_number"] for item in page["items"]] == [4, 3]
+    assert [item["details"]["sequence"] for item in page["items"]] == [4, 3]
+    assert [item["event_type"] for item in page["items"]] == ["resolved", "firing"]
+
+    final_page = client.get(events_path, params={"limit": 2, "offset": 4})
+    assert [item["transition_number"] for item in final_page.json()["items"]] == [1]
+
+
+def test_slo_alert_state_and_history_enforce_read_scope(client, session_factory):
+    service_id = _create_service(client)["id"]
+    objective = _create_slo(client, service_id)
+    policy = client.post(
+        _policy_path(service_id, objective["id"]),
+        json=_policy_payload(),
+    ).json()
+    _persist_alert_history(session_factory, policy["id"])
+
+    read_key = client.post(
+        "/api/v1/api-keys",
+        json={"name": "SLO alert history reader", "scopes": ["slos:read"]},
+    ).json()
+    write_key = client.post(
+        "/api/v1/api-keys",
+        json={"name": "SLO alert history writer", "scopes": ["slos:write"]},
+    ).json()
+    state_path = _alert_state_path(service_id, objective["id"], policy["id"])
+    events_path = _alert_events_path(service_id, objective["id"], policy["id"])
+
+    assert client.get(state_path, headers={"X-API-Key": read_key["key"]}).status_code == 200
+    assert client.get(events_path, headers={"X-API-Key": read_key["key"]}).status_code == 200
+    assert client.get(state_path, headers={"X-API-Key": write_key["key"]}).status_code == 403
+    assert client.get(events_path, headers={"X-API-Key": write_key["key"]}).status_code == 403
+
+
+def test_slo_alert_state_and_history_hide_other_tenants_and_validate_pagination(
+    client,
+    session_factory,
+):
+    service_id = _create_service(client)["id"]
+    objective = _create_slo(client, service_id)
+    policy = client.post(
+        _policy_path(service_id, objective["id"]),
+        json=_policy_payload(),
+    ).json()
+    _persist_alert_history(session_factory, policy["id"])
+
+    state_path = _alert_state_path(service_id, objective["id"], policy["id"])
+    events_path = _alert_events_path(service_id, objective["id"], policy["id"])
+    assert client.get(events_path, params={"limit": 0}).status_code == 422
+    assert client.get(events_path, params={"limit": 201}).status_code == 422
+    assert client.get(events_path, params={"offset": -1}).status_code == 422
+
+    other_service_id = _create_service(client, name="Other tenant-local service")["id"]
+    assert (
+        client.get(_alert_state_path(other_service_id, objective["id"], policy["id"])).status_code
+        == 404
+    )
+    assert (
+        client.get(_alert_events_path(other_service_id, objective["id"], policy["id"])).status_code
+        == 404
+    )
+
+    provisioned = client.post(
+        "/api/v1/organizations",
+        headers={"X-OGNIVAR-Bootstrap-Key": "test-bootstrap-secret"},
+        json={"name": "SLO History Tenant", "slug": "slo-history-tenant"},
+    )
+    assert provisioned.status_code == 201
+    tenant_headers = {"X-API-Key": provisioned.json()["api_key"]["key"]}
+    assert client.get(state_path, headers=tenant_headers).status_code == 404
+    assert client.get(events_path, headers=tenant_headers).status_code == 404

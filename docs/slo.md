@@ -99,3 +99,17 @@ A policy fires only when **both** measured windows are valid and each burn rate 
 Every transition is written to `slo_alert_events` with a monotonically increasing per-policy transition number, a timestamp and the threshold/measurement snapshot (or an explicit disable reason). The unique state/transition constraint prevents duplicate history entries. Repeated evaluations while an alert remains firing update measurements but do not create additional firing events. Disabling a policy or its SLO resolves an active state with a recorded reason. Deleting a policy cascades to its state and transition history.
 
 This milestone persists alert lifecycle state and transition history inside the worker. It does not yet send SLO alert webhooks or expose alert-history API routes; those are separate integrations. Incident webhook delivery remains unchanged.
+
+
+## SLO alert state and transition read API
+
+The evaluator's current state and append-only transition history are available through tenant-scoped read-only routes under the owning service, SLO and alert policy. Both endpoints require the existing `slos:read` permission; API keys containing only `slos:write` cannot read the state or history.
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/api/v1/services/{service_id}/slos/{slo_id}/alert-policies/{policy_id}/state` | Retrieve the latest evaluator state and measurements |
+| GET | `/api/v1/services/{service_id}/slos/{slo_id}/alert-policies/{policy_id}/events` | Retrieve firing/resolution transitions |
+
+The state endpoint returns 404 until the worker has evaluated the policy for the first time. The events endpoint returns an empty page before any transition exists. Event pages are ordered newest-first and support `limit` (default 50, maximum 200) and `offset` (default 0) parameters. The response includes the total event count and the requested page bounds.
+
+Both routes resolve the service, SLO and alert policy within the authenticated organisation before querying state or events. State and event rows are reached through the policy's foreign-key relationship, preventing cross-tenant identifiers from exposing another organisation's alert lifecycle.
