@@ -123,6 +123,12 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
                     "WHERE type = 'table' AND name = 'notification_deliveries'"
                 )
             ).scalar_one()
+            slo_alert_policies_exists = connection.execute(
+                text(
+                    "SELECT COUNT(*) FROM sqlite_master "
+                    "WHERE type = 'table' AND name = 'slo_alert_policies'"
+                )
+            ).scalar_one()
             notification_delivery_columns = {
                 row[1]
                 for row in connection.execute(text("PRAGMA table_info(notification_deliveries)"))
@@ -181,6 +187,7 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
         assert incident_events_exists == 1
         assert webhook_endpoints_exists == 1
         assert notification_deliveries_exists == 1
+        assert slo_alert_policies_exists == 1
         assert "manual_retry_count" in notification_delivery_columns
         assert github_integrations_exists == 1
         assert github_deployments_exists == 1
@@ -231,12 +238,17 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
         assert "0007_github_deployments -> 0008_incident_postmortems" in generated_sql
         assert "0008_incident_postmortems -> 0009_telemetry_ingestion" in generated_sql
         assert "0009_telemetry_ingestion -> 0010_service_level_objectives" in generated_sql
+        assert "0010_service_level_objectives -> 0011_slo_alert_policies" in generated_sql
         assert "CREATE TABLE incident_postmortems" in generated_sql
         assert "CREATE TABLE postmortem_actions" in generated_sql
         assert "CREATE TABLE telemetry_metrics" in generated_sql
         assert "CREATE TABLE telemetry_series" in generated_sql
         assert "CREATE TABLE telemetry_points" in generated_sql
         assert "CREATE TABLE service_level_objectives" in generated_sql
+        assert "CREATE TABLE slo_alert_policies" in generated_sql
+        assert "uq_slos_id_organization_service" in generated_sql
+        assert "fk_slo_alert_policies_slo_tenant_service" in generated_sql
+        assert "ck_slo_alert_policies_window_order" in generated_sql
         assert "uq_incident_postmortems_incident" in generated_sql
         assert "uq_telemetry_points_series_observed" in generated_sql
         assert "ck_postmortem_actions_status" in generated_sql
@@ -251,7 +263,7 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
 
         output.seek(0)
         output.truncate(0)
-        command.downgrade(config, "0010_service_level_objectives:0004_incidents", sql=True)
+        command.downgrade(config, "0011_slo_alert_policies:0004_incidents", sql=True)
         generated_sql = output.getvalue()
         assert "jsonb_array_elements" in generated_sql
         assert "'\"deployments:manage\"'::jsonb" in generated_sql
@@ -455,6 +467,7 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
             "telemetry_series",
             "telemetry_points",
             "service_level_objectives",
+            "slo_alert_policies",
         ):
             assert inspect(migration_engine).has_table(table_name)
 
@@ -473,6 +486,7 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
                 "telemetry_series",
                 "telemetry_points",
                 "service_level_objectives",
+                "slo_alert_policies",
             ):
                 assert (
                     connection.execute(
@@ -497,6 +511,7 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
                 "telemetry_series",
                 "telemetry_points",
                 "service_level_objectives",
+                "slo_alert_policies",
             ):
                 assert (
                     connection.execute(
@@ -908,6 +923,237 @@ def test_postgresql_17_slo_migration_upgrade_downgrade_and_reupgrade(monkeypatch
                 text("SELECT COUNT(*) FROM service_level_objectives")
             ).scalar_one()
         assert remaining_objectives == 0
+    finally:
+        get_settings.cache_clear()
+        if migration_engine is not None:
+            migration_engine.dispose()
+        with admin_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
+        admin_engine.dispose()
+
+
+
+def test_postgresql_17_slo_alert_policy_migration_upgrade_downgrade_and_reupgrade(monkeypatch):
+    database_url = os.getenv("OGNIVAR_TEST_POSTGRES_URL")
+    if not database_url:
+        pytest.skip("OGNIVAR_TEST_POSTGRES_URL is not configured.")
+
+    from app.config import get_settings
+
+    schema_name = f"ognivar_alert_policy_migration_test_{uuid.uuid4().hex}"
+    admin_engine = create_engine(database_url)
+    migration_engine = None
+    get_settings.cache_clear()
+
+    try:
+        with admin_engine.begin() as connection:
+            server_version = str(connection.execute(text("SHOW server_version_num")).scalar_one())
+            assert server_version.startswith("17"), (
+                "Online SLO alert policy migration tests require PostgreSQL 17"
+            )
+            connection.execute(text(f'CREATE SCHEMA "{schema_name}"'))
+
+        isolated_url = make_url(database_url).update_query_dict(
+            {"options": f"-csearch_path={schema_name}"}
+        )
+        isolated_database_url = isolated_url.render_as_string(hide_password=False)
+        monkeypatch.setenv("DATABASE_URL", isolated_database_url)
+        monkeypatch.setenv("DATABASE_URL_UNPOOLED", isolated_database_url)
+        get_settings.cache_clear()
+
+        repository_root = Path(__file__).resolve().parents[1]
+        config = Config(str(repository_root / "alembic.ini"))
+        config.set_main_option("script_location", str(repository_root / "alembic"))
+        migration_engine = create_engine(isolated_database_url)
+        command.upgrade(config, "0010_service_level_objectives")
+
+        organization_id = "00000000-0000-4000-8000-000000000001"
+        service_id = str(uuid.uuid4())
+        other_service_id = str(uuid.uuid4())
+        slo_id = str(uuid.uuid4())
+        now = datetime.now(UTC)
+        with migration_engine.begin() as connection:
+            for current_service_id, service_name in (
+                (service_id, "Alert policy owner"),
+                (other_service_id, "Different service"),
+            ):
+                connection.execute(
+                    text(
+                        """
+                        INSERT INTO services (
+                            id, organization_id, name, url, monitor_interval_seconds,
+                            timeout_seconds, monitor_enabled, current_status, next_check_at,
+                            created_at, updated_at
+                        ) VALUES (
+                            :id, :organization_id, :name, 'https://example.test',
+                            60, 8.0, true, 'unknown', :next_check_at, :created_at, :updated_at
+                        )
+                        """
+                    ),
+                    {
+                        "id": current_service_id,
+                        "organization_id": organization_id,
+                        "name": service_name,
+                        "next_check_at": now,
+                        "created_at": now,
+                        "updated_at": now,
+                    },
+                )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO service_level_objectives (
+                        id, organization_id, service_id, name, indicator_type,
+                        target_percentage, window_days, latency_threshold_ms, is_enabled,
+                        created_at, updated_at
+                    ) VALUES (
+                        :id, :organization_id, :service_id, 'Core API', 'availability',
+                        99.90000, 30, NULL, true, :created_at, :updated_at
+                    )
+                    """
+                ),
+                {
+                    "id": slo_id,
+                    "organization_id": organization_id,
+                    "service_id": service_id,
+                    "created_at": now,
+                    "updated_at": now,
+                },
+            )
+
+        assert not inspect(migration_engine).has_table("slo_alert_policies")
+        command.upgrade(config, "head")
+        inspector = inspect(migration_engine)
+        assert inspector.has_table("slo_alert_policies")
+
+        columns = {
+            column["name"]: column for column in inspector.get_columns("slo_alert_policies")
+        }
+        for column_name in ("short_burn_rate_threshold", "long_burn_rate_threshold"):
+            assert columns[column_name]["type"].precision == 9
+            assert columns[column_name]["type"].scale == 4
+
+        foreign_keys = {
+            (
+                tuple(foreign_key["constrained_columns"]),
+                foreign_key["referred_table"],
+                tuple(foreign_key["referred_columns"]),
+                foreign_key["options"].get("ondelete"),
+            )
+            for foreign_key in inspector.get_foreign_keys("slo_alert_policies")
+        }
+        assert foreign_keys == {
+            (
+                ("slo_id", "organization_id", "service_id"),
+                "service_level_objectives",
+                ("id", "organization_id", "service_id"),
+                "CASCADE",
+            )
+        }
+        checks = {
+            constraint["name"]
+            for constraint in inspector.get_check_constraints("slo_alert_policies")
+        }
+        assert checks == {
+            "ck_slo_alert_policies_severity",
+            "ck_slo_alert_policies_short_window_positive",
+            "ck_slo_alert_policies_window_order",
+            "ck_slo_alert_policies_short_threshold_positive",
+            "ck_slo_alert_policies_long_threshold_positive",
+        }
+        assert "uq_slo_alert_policies_organization_slo_name" in {
+            constraint["name"]
+            for constraint in inspector.get_unique_constraints("slo_alert_policies")
+        }
+        assert "ix_slo_alert_policies_organization_service_enabled" in {
+            index["name"] for index in inspector.get_indexes("slo_alert_policies")
+        }
+        assert "uq_slos_id_organization_service" in {
+            index["name"] for index in inspector.get_indexes("service_level_objectives")
+        }
+
+        insert_policy = text(
+            """
+            INSERT INTO slo_alert_policies (
+                id, organization_id, service_id, slo_id, name, severity,
+                short_window_seconds, long_window_seconds,
+                short_burn_rate_threshold, long_burn_rate_threshold,
+                is_enabled, created_at, updated_at
+            ) VALUES (
+                :id, :organization_id, :service_id, :slo_id, :name, :severity,
+                :short_window_seconds, :long_window_seconds,
+                :short_burn_rate_threshold, :long_burn_rate_threshold,
+                true, :created_at, :updated_at
+            )
+            """
+        )
+        valid_policy = {
+            "id": str(uuid.uuid4()),
+            "organization_id": organization_id,
+            "service_id": service_id,
+            "slo_id": slo_id,
+            "name": "Fast burn warning",
+            "severity": "warning",
+            "short_window_seconds": 300,
+            "long_window_seconds": 3600,
+            "short_burn_rate_threshold": "14.4000",
+            "long_burn_rate_threshold": "6.0000",
+            "created_at": now,
+            "updated_at": now,
+        }
+        with migration_engine.begin() as connection:
+            connection.execute(insert_policy, valid_policy)
+            saved_threshold = connection.execute(
+                text(
+                    "SELECT short_burn_rate_threshold FROM slo_alert_policies "
+                    "WHERE id = :id"
+                ),
+                {"id": valid_policy["id"]},
+            ).scalar_one()
+        assert str(saved_threshold) == "14.4000"
+
+        invalid_policies = [
+            {"severity": "info", "name": "Bad severity"},
+            {"short_window_seconds": 0, "name": "Bad short window"},
+            {"long_window_seconds": 300, "name": "Equal windows"},
+            {"long_window_seconds": 7_776_001, "name": "Longer than ninety days"},
+            {"short_burn_rate_threshold": "0", "name": "Zero short threshold"},
+            {"long_burn_rate_threshold": "-1", "name": "Negative long threshold"},
+            {"service_id": other_service_id, "name": "Wrong service"},
+        ]
+        for overrides in invalid_policies:
+            override_values = {key: value for key, value in overrides.items() if key != "name"}
+            parameters = valid_policy | {
+                "id": str(uuid.uuid4()),
+                "name": "Invalid " + overrides["name"],
+            } | override_values
+            with pytest.raises(IntegrityError):
+                with migration_engine.begin() as connection:
+                    connection.execute(insert_policy, parameters)
+
+        with pytest.raises(IntegrityError):
+            with migration_engine.begin() as connection:
+                connection.execute(insert_policy, valid_policy | {"id": str(uuid.uuid4())})
+
+        with migration_engine.begin() as connection:
+            connection.execute(
+                text("DELETE FROM service_level_objectives WHERE id = :id"),
+                {"id": slo_id},
+            )
+            remaining = connection.execute(
+                text("SELECT COUNT(*) FROM slo_alert_policies")
+            ).scalar_one()
+        assert remaining == 0
+
+        command.downgrade(config, "0010_service_level_objectives")
+        assert not inspect(migration_engine).has_table("slo_alert_policies")
+        assert "uq_slos_id_organization_service" not in {
+            index["name"]
+            for index in inspect(migration_engine).get_indexes("service_level_objectives")
+        }
+
+        command.upgrade(config, "head")
+        assert inspect(migration_engine).has_table("slo_alert_policies")
     finally:
         get_settings.cache_clear()
         if migration_engine is not None:
