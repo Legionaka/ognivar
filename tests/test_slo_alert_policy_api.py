@@ -233,14 +233,30 @@ def test_slo_alert_policy_routes_enforce_read_and_write_scopes(client):
         ).status_code
         == 403
     )
-    assert (
-        client.post(
-            path,
-            headers={"X-API-Key": write_key["key"]},
-            json=_policy_payload(name="Denied reader policy"),
-        ).status_code
-        == 403
+    writer_created = client.post(
+        path,
+        headers={"X-API-Key": write_key["key"]},
+        json=_policy_payload(name="Writer policy"),
     )
+    assert writer_created.status_code == 201
+    writer_policy_path = _policy_path(
+        service_id,
+        objective["id"],
+        writer_created.json()["id"],
+    )
+    assert client.get(
+        writer_policy_path,
+        headers={"X-API-Key": write_key["key"]},
+    ).status_code == 403
+    assert client.patch(
+        writer_policy_path,
+        headers={"X-API-Key": write_key["key"]},
+        json={"severity": "critical"},
+    ).status_code == 200
+    assert client.delete(
+        writer_policy_path,
+        headers={"X-API-Key": write_key["key"]},
+    ).status_code == 204
 
 
 def test_slo_alert_policy_routes_hide_other_tenants_and_mismatched_parents(client):
