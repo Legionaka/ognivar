@@ -406,6 +406,118 @@ class ServiceLevelObjectiveOut(BaseModel):
     updated_at: datetime
 
 
+SLOAlertSeverity = Literal["warning", "critical"]
+
+
+def _parse_burn_rate_threshold(value: object) -> Decimal:
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        raise ValueError("Burn-rate thresholds must be JSON numbers")
+    return Decimal(str(value))
+
+
+class SLOAlertPolicyCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: StrictStr = Field(min_length=1, max_length=120)
+    severity: SLOAlertSeverity
+    short_window_seconds: int = Field(gt=0, le=7_776_000, strict=True)
+    long_window_seconds: int = Field(gt=0, le=7_776_000, strict=True)
+    short_burn_rate_threshold: Decimal = Field(
+        gt=Decimal("0"), max_digits=9, decimal_places=4
+    )
+    long_burn_rate_threshold: Decimal = Field(
+        gt=Decimal("0"), max_digits=9, decimal_places=4
+    )
+    is_enabled: bool = Field(default=True, strict=True)
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Alert policy name cannot be blank")
+        return cleaned
+
+    @field_validator("short_burn_rate_threshold", "long_burn_rate_threshold", mode="before")
+    @classmethod
+    def parse_threshold(cls, value: object) -> Decimal:
+        return _parse_burn_rate_threshold(value)
+
+    @model_validator(mode="after")
+    def validate_windows(self):
+        if self.short_window_seconds >= self.long_window_seconds:
+            raise ValueError("The short window must be shorter than the long window")
+        return self
+
+
+class SLOAlertPolicyUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: StrictStr | None = Field(default=None, min_length=1, max_length=120)
+    severity: SLOAlertSeverity | None = None
+    short_window_seconds: int | None = Field(
+        default=None, gt=0, le=7_776_000, strict=True
+    )
+    long_window_seconds: int | None = Field(
+        default=None, gt=0, le=7_776_000, strict=True
+    )
+    short_burn_rate_threshold: Decimal | None = Field(
+        default=None, gt=Decimal("0"), max_digits=9, decimal_places=4
+    )
+    long_burn_rate_threshold: Decimal | None = Field(
+        default=None, gt=Decimal("0"), max_digits=9, decimal_places=4
+    )
+    is_enabled: bool | None = Field(default=None, strict=True)
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Alert policy name cannot be blank")
+        return cleaned
+
+    @field_validator("short_burn_rate_threshold", "long_burn_rate_threshold", mode="before")
+    @classmethod
+    def parse_threshold(cls, value: object) -> Decimal | None:
+        if value is None:
+            return None
+        return _parse_burn_rate_threshold(value)
+
+    @model_validator(mode="after")
+    def validate_update(self):
+        if not self.model_fields_set:
+            raise ValueError("An alert policy update must include at least one field")
+        if any(getattr(self, field) is None for field in self.model_fields_set):
+            raise ValueError("Alert policy fields cannot be cleared")
+        if (
+            self.short_window_seconds is not None
+            and self.long_window_seconds is not None
+            and self.short_window_seconds >= self.long_window_seconds
+        ):
+            raise ValueError("The short window must be shorter than the long window")
+        return self
+
+
+class SLOAlertPolicyOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True, extra="forbid", strict=True)
+
+    id: str
+    service_id: str
+    slo_id: str
+    name: str
+    severity: SLOAlertSeverity
+    short_window_seconds: int
+    long_window_seconds: int
+    short_burn_rate_threshold: Decimal
+    long_burn_rate_threshold: Decimal
+    is_enabled: bool
+    created_at: datetime
+    updated_at: datetime
+
+
 TelemetryMetricType = Literal["gauge", "counter"]
 TELEMETRY_NAME_PATTERN = r"^[A-Za-z][A-Za-z0-9_.-]*$"
 TELEMETRY_ATTRIBUTE_KEY_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
