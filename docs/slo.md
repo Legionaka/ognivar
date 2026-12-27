@@ -128,3 +128,18 @@ Both calculations are available on demand through tenant-scoped, read-only route
 Both endpoints require `slos:read`, return 404 for cross-tenant or mismatched service/objective identifiers, and return 409 when the objective is disabled. Insufficient-data windows retain null measurements rather than being represented as healthy. Error-budget values may be negative when the objective has exceeded its allowance.
 
 The burn-rate response includes four independent rolling windows: 1 hour, 6 hours, 24 hours and 3 days. Each window reports its duration in seconds, observation counts, observed and allowed error rates, burn-rate ratio and calculation status. These are probe-based measurements, not request-based SLOs or latency percentiles.
+
+
+## SLO webhook delivery history
+
+`GET /api/v1/slo-notification-deliveries` requires `notifications:read` and returns
+only the authenticated organisation's SLO alert webhook outbox records. Incident
+deliveries are excluded. Optional filters: `status` (queued, delivering, delivered,
+dead or cancelled), `event_type` (slo.alert.firing or slo.alert.resolved), and
+`endpoint_id`. Pagination uses `limit` (1–200, default 50) and `offset` (default 0);
+the response includes items, total, limit and offset. Results are ordered by
+creation time and delivery ID, descending. Offset pages may shift when new records
+arrive. List records expose status, attempt counts, timestamps, response status and
+the existing sanitized error field, but not webhook payloads or signing secrets.
+The existing tenant-scoped notification delivery detail and manual retry routes
+remain unchanged. This is outbox history, not an immutable per-attempt audit log.
