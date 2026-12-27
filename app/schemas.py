@@ -510,6 +510,48 @@ class SLOAlertPolicyOut(BaseModel):
     updated_at: datetime
 
 
+SLOAlertStateStatus = Literal["normal", "firing"]
+SLOAlertEventType = Literal["firing", "resolved"]
+
+
+class SLOAlertStateOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True, extra="forbid", strict=True)
+
+    id: str
+    policy_id: str
+    status: SLOAlertStateStatus
+    short_burn_rate: Decimal | None
+    long_burn_rate: Decimal | None
+    short_total_checks: int
+    long_total_checks: int
+    last_evaluated_at: datetime
+    next_evaluation_at: datetime
+    fired_at: datetime | None
+    resolved_at: datetime | None
+    transition_count: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class SLOAlertEventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True, extra="forbid", strict=True)
+
+    id: str
+    transition_number: int
+    event_type: SLOAlertEventType
+    details: dict
+    created_at: datetime
+
+
+class SLOAlertEventPageOut(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    items: list[SLOAlertEventOut]
+    total: int
+    limit: int
+    offset: int
+
+
 TelemetryMetricType = Literal["gauge", "counter"]
 TELEMETRY_NAME_PATTERN = r"^[A-Za-z][A-Za-z0-9_.-]*$"
 TELEMETRY_ATTRIBUTE_KEY_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
