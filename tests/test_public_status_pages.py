@@ -47,9 +47,7 @@ def _owner_headers(session_factory):
     return {"Authorization": f"Bearer {token}"}
 
 
-def test_public_status_page_is_opt_in_tenant_safe_and_privacy_limited(
-    client, session_factory
-):
+def test_public_status_page_is_opt_in_tenant_safe_and_privacy_limited(client, session_factory):
     owner = _owner_headers(session_factory)
     service = client.post(
         "/api/v1/services",
@@ -124,9 +122,7 @@ def test_public_status_page_is_opt_in_tenant_safe_and_privacy_limited(
     assert page.status_code == 200
     assert "public-status.js" in page.text
     assert page.headers["content-security-policy"].startswith("default-src 'self'")
-    invalid_window = client.get(
-        "/api/v1/public/status-pages/example-status?window=365d"
-    )
+    invalid_window = client.get("/api/v1/public/status-pages/example-status?window=365d")
     assert invalid_window.status_code == 422
 
 
