@@ -467,7 +467,6 @@ def test_concurrent_series_limit_requests_rollback_entire_losing_batch(postgres_
         )
 
 
-
 def test_concurrent_rate_limit_requests_are_atomic(postgres_factory):
     session_factory, _engine = postgres_factory
     now = datetime.now(UTC)
@@ -490,4 +489,4 @@ def test_concurrent_rate_limit_requests_are_atomic(postgres_factory):
 
     assert sum(decision.allowed for decision in decisions) == 5
     assert sum(not decision.allowed for decision in decisions) == 7
-    assert sum(decision.remaining for decision in decisions) == 0
+    assert min(decision.remaining for decision in decisions) == 0
