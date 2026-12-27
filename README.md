@@ -2,7 +2,7 @@
 
 **An OGNIVAR Systems product.** OGNIVAR Monitor is an application reliability foundation for engineering teams. It registers HTTP/HTTPS services, schedules health checks, records availability history and processes monitoring work through a durable background queue.
 
-> **Telemetry ingestion, SLI calculations, tenant-scoped SLO APIs and the internal error-budget calculation engine are implemented; next: burn-rate analytics.** OGNIVAR Monitor includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, tenant-scoped telemetry ingestion/query APIs and probe-based availability/latency SLI calculations. Burn rates, dashboards and public status pages remain future work, as does deployment-to-incident correlation.
+> **The reliability dashboard overview API is implemented.** OGNIVAR Monitor includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, tenant-scoped telemetry ingestion/query APIs, probe-based SLI and error-budget calculations, multi-window burn rates, scheduled SLO alert evaluation, alert lifecycle history and SLO webhook delivery analytics. The browser dashboard, public status pages and deployment-to-incident correlation remain future work.
 
 ## Identity
 
@@ -28,6 +28,7 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 - Calculate rolling probe-based availability and latency SLIs from historical service checks, with explicit insufficient-data results.
 - Manage per-service SLOs through tenant-scoped create, list, retrieve, update and delete endpoints; retrieve on-demand SLI results through a read-scoped reporting endpoint.
 - Calculate remaining error budgets from rolling probe-based SLI observations using exact decimal arithmetic, preserving negative budgets when an allowance is exceeded.
+- Aggregate tenant-scoped service health, incident activity, SLO compliance and firing SLO alerts through a bounded reliability overview endpoint.
 - Configure organisation-scoped HTTPS webhook endpoints for incident lifecycle events.
 - Queue signed webhook deliveries transactionally through a durable outbox with leases, idempotency keys, bounded retries and delivery history.
 - Inspect delivery details and tenant-scoped queue summaries; manually retry dead deliveries with audited, bounded recovery controls.
@@ -156,6 +157,7 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 | DELETE | `/api/v1/api-keys/{id}` | Revoke a key in the current organisation |
 | POST | `/api/v1/services` | Register a service |
 | GET | `/api/v1/services` | List current-organisation services |
+| GET | `/api/v1/reliability/overview` | Read tenant-wide reliability summaries and the 10 most recent active incidents (requires `monitor:read` and `slos:read`) |
 | GET | `/api/v1/services/{id}` | Read service details |
 | PATCH | `/api/v1/services/{id}` | Enable or pause monitoring |
 | POST | `/api/v1/services/{id}/checks` | Queue an immediate check |
@@ -193,7 +195,7 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 
 The normal monitoring API accepts either `X-API-Key` or `Authorization: Bearer`. API keys retain their scope restrictions; user sessions receive permissions from their current organisation role. Telemetry uses dedicated `telemetry:read` and `telemetry:write` scopes: Owner/Admin/Member roles receive both and Viewer receives read-only access. Supply only one credential type per request.
 
-Telemetry accepts gauges and cumulative counters. A metric's type and unit cannot change after registration. Samples are grouped into attribute series and are unique by series and observation timestamp; identical retries are idempotent and conflicting values return 409. Each service may register up to 100 metrics, each metric up to 100 series, and each batch up to 500 points. Query ranges are limited to 31 days and use keyset pagination. The worker removes expired samples in bounded batches using the configured `TELEMETRY_RETENTION_DAYS` value (default 90 days, allowed range 7–365). Telemetry ingestion is JSON API only in this release; OTLP/Prometheus remote-write and histograms remain future work. The internal SLI engine calculates probe-based availability and latency against persisted SLO objectives. SLO management/reporting endpoints, the internal error-budget calculation engine, an on-demand multi-window burn-rate engine, the tenant-safe SLO alert-policy data model and its scoped CRUD API are implemented; scheduled evaluation, alert-state handling and notification integrations remain future work.
+Telemetry accepts gauges and cumulative counters. A metric's type and unit cannot change after registration. Samples are grouped into attribute series and are unique by series and observation timestamp; identical retries are idempotent and conflicting values return 409. Each service may register up to 100 metrics, each metric up to 100 series, and each batch up to 500 points. Query ranges are limited to 31 days and use keyset pagination. The worker removes expired samples in bounded batches using the configured `TELEMETRY_RETENTION_DAYS` value (default 90 days, allowed range 7–365). Telemetry ingestion is JSON API only in this release; OTLP/Prometheus remote-write and histograms remain future work. The internal SLI engine calculates probe-based availability and latency against persisted SLO objectives. SLO management/reporting, error-budget and multi-window burn-rate calculations, alert-policy management, scheduled evaluation, alert-state history, SLO webhook delivery and delivery analytics are implemented. The reliability overview API aggregates tenant-scoped service health, incidents, SLO compliance and currently firing alerts; the browser dashboard remains future work.
 
 ## One-shot worker execution
 
@@ -300,7 +302,7 @@ Most API tests use isolated SQLite databases. Migration coverage also generates 
 app/                 FastAPI app, identity, target validation, database and worker
 alembic/             Database migrations
 tests/               API, identity, tenant isolation, migration, worker and SSRF tests
-docs/                Brand guide, architecture and verification records
+docs/                Brand guide, architecture, reliability API and verification records
 .github/workflows/   CI
 Dockerfile
 docker-compose.yml
@@ -319,8 +321,8 @@ The API does not yet provide email delivery, email verification, password reset,
 3. User accounts, invitations, member roles and audit events
 4. Incident detection, deduplication, state transitions and history
 5. Signed webhook notifications, GitHub deployment ingestion and incident postmortems
-6. Telemetry ingestion (complete); SLO analytics (next), beginning with review of the persistent data-model foundation
-7. Web dashboard, public status pages and production deployment
+6. Telemetry ingestion, SLO analytics and reliability dashboard overview API (complete)
+7. Browser dashboard, public status pages and production deployment
 
 
 ### Webhook notifications
