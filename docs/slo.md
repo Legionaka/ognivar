@@ -143,3 +143,21 @@ arrive. List records expose status, attempt counts, timestamps, response status 
 the existing sanitized error field, but not webhook payloads or signing secrets.
 The existing tenant-scoped notification delivery detail and manual retry routes
 remain unchanged. This is outbox history, not an immutable per-attempt audit log.
+
+
+## SLO webhook delivery analytics
+
+`GET /api/v1/slo-notification-deliveries/analytics` requires `notifications:read`.
+It returns current outbox status counts for SLO alert deliveries in the authenticated
+organisation, excluding incident deliveries. Optional filters: `event_type`
+(`slo.alert.firing` or `slo.alert.resolved`) and `endpoint_id`.
+
+The response includes total, queued, delivering, delivered, dead, cancelled and terminal
+counts. Terminal means currently delivered or dead; success rate is delivered divided
+by terminal, expressed as a percentage rounded to two decimal places. It is null when
+no terminal deliveries exist. Cancelled and in-flight records are excluded from the
+denominator. Manual retries can change the current status, so this is not an immutable
+historical success rate. Retried deliveries have more than one recorded attempt;
+extra attempts sum attempts beyond the first, and manual retries sum the outbox retry
+counter. Empty or unmatched filters return zero counts and a null rate. No time-window
+filter or per-attempt audit history is provided.

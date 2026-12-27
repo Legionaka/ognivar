@@ -1005,6 +1005,20 @@ class NotificationDeliverySummaryOut(BaseModel):
     oldest_delivering_since: datetime | None
 
 
+class SLODeliveryAnalyticsOut(BaseModel):
+    total: int
+    queued: int
+    delivering: int
+    delivered: int
+    dead: int
+    cancelled: int
+    terminal: int
+    success_rate_percent: float | None
+    retried_deliveries: int
+    extra_attempts: int
+    manual_retries: int
+
+
 class GitHubIntegrationCreate(BaseModel):
     service_id: str = Field(min_length=1, max_length=36)
     repository: str = Field(min_length=3, max_length=255)

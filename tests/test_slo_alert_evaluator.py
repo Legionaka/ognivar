@@ -348,3 +348,100 @@ def test_slo_delivery_history_is_paginated_filtered_and_tenant_scoped(client, se
     assert (
         client.get(path, headers=headers, params={"endpoint_id": endpoint_id}).json()["total"] == 0
     )
+
+
+def test_slo_delivery_analytics_counts_current_outbox_state(client, session_factory):
+    path = "/api/v1/slo-notification-deliveries/analytics"
+    empty = client.get(path)
+    assert empty.status_code == 200
+    assert empty.json() == {
+        "total": 0,
+        "queued": 0,
+        "delivering": 0,
+        "delivered": 0,
+        "dead": 0,
+        "cancelled": 0,
+        "terminal": 0,
+        "success_rate_percent": None,
+        "retried_deliveries": 0,
+        "extra_attempts": 0,
+        "manual_retries": 0,
+    }
+    _, _, service_id = _create_policy(session_factory)
+    with session_factory() as session:
+        endpoint = WebhookEndpoint(
+            organization_id=ORGANIZATION_ID,
+            name="Analytics receiver",
+            url="https://hooks.example.com/analytics",
+            event_types=["slo.alert.firing"],
+            enabled=True,
+            created_at=NOW,
+            updated_at=NOW,
+        )
+        session.add(endpoint)
+        session.commit()
+        endpoint_id = endpoint.id
+    _add_checks(session_factory, service_id, _failing_checks())
+    assert evaluate_due_slo_alerts(session_factory, now=NOW) == 1
+
+    with session_factory() as session:
+        original = session.scalar(select(NotificationDelivery))
+        original.status = "delivered"
+        original.attempt_count = 1
+        event_id = original.slo_alert_event_id
+        for index, (state, attempts, manual) in enumerate(
+            [("dead", 3, 1), ("queued", 0, 0), ("delivering", 1, 0), ("cancelled", 2, 2)]
+        ):
+            session.add(
+                NotificationDelivery(
+                    organization_id=ORGANIZATION_ID,
+                    endpoint_id=endpoint_id,
+                    slo_alert_event_id=event_id,
+                    event_type="slo.alert.firing",
+                    idempotency_key=f"analytics-{index}",
+                    payload={},
+                    status=state,
+                    attempt_count=attempts,
+                    manual_retry_count=manual,
+                    available_at=NOW,
+                    created_at=NOW,
+                    updated_at=NOW,
+                )
+            )
+        session.commit()
+
+    response = client.get(path, params={"endpoint_id": endpoint_id})
+    assert response.status_code == 200
+    assert response.json() == {
+        "total": 5,
+        "queued": 1,
+        "delivering": 1,
+        "delivered": 1,
+        "dead": 1,
+        "cancelled": 1,
+        "terminal": 2,
+        "success_rate_percent": 50.0,
+        "retried_deliveries": 2,
+        "extra_attempts": 3,
+        "manual_retries": 3,
+    }
+    assert client.get(path, params={"event_type": "slo.alert.resolved"}).json() == empty.json()
+    assert client.get(path, params={"endpoint_id": "missing"}).json() == empty.json()
+    assert client.get(path, params={"event_type": "incident.opened"}).status_code == 422
+    assert client.get(path, params={"endpoint_id": ""}).status_code == 422
+    assert client.get(path, headers={"X-API-Key": "invalid"}).status_code == 401
+
+    read_only = client.post(
+        "/api/v1/api-keys",
+        json={"name": "Analytics denied", "scopes": ["monitor:read"]},
+    ).json()
+    assert client.get(path, headers={"X-API-Key": read_only["key"]}).status_code == 403
+
+    tenant = client.post(
+        "/api/v1/organizations",
+        headers={"X-OGNIVAR-Bootstrap-Key": "test-bootstrap-secret"},
+        json={"name": "Analytics Tenant", "slug": "analytics-tenant"},
+    ).json()
+    headers = {"X-API-Key": tenant["api_key"]["key"]}
+    assert client.get(path, headers=headers).json() == empty.json()
+    assert client.get(path, headers=headers, params={"endpoint_id": endpoint_id}).json() == empty.json()

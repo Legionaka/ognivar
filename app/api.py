@@ -3,7 +3,7 @@ import uuid
 from datetime import UTC, datetime
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
-from sqlalchemy import func, select, text
+from sqlalchemy import case, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -63,6 +63,7 @@ from app.schemas import (
     NotificationDeliveryOut,
     NotificationDeliveryPageOut,
     NotificationDeliverySummaryOut,
+    SLODeliveryAnalyticsOut,
     OrganizationCreate,
     OrganizationOut,
     OrganizationProvisionedOut,
@@ -1840,6 +1841,65 @@ def create_app() -> FastAPI:
         )
         return NotificationDeliveryPageOut(
             items=list(db.scalars(statement)), total=total, limit=limit, offset=offset
+        )
+
+    @application.get(
+        "/api/v1/slo-notification-deliveries/analytics",
+        response_model=SLODeliveryAnalyticsOut,
+        tags=["notifications"],
+    )
+    def summarize_slo_delivery_analytics(
+        event_type: str | None = Query(default=None, pattern="^slo[.]alert[.](firing|resolved)$"),
+        endpoint_id: str | None = Query(default=None, min_length=1, max_length=36),
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("notifications:read")),
+    ) -> SLODeliveryAnalyticsOut:
+        filters = [
+            NotificationDelivery.organization_id == principal.organization_id,
+            NotificationDelivery.slo_alert_event_id.is_not(None),
+        ]
+        if event_type is not None:
+            filters.append(NotificationDelivery.event_type == event_type)
+        if endpoint_id is not None:
+            filters.append(NotificationDelivery.endpoint_id == endpoint_id)
+
+        def status_count(value: str):
+            return func.sum(case((NotificationDelivery.status == value, 1), else_=0))
+
+        row = db.execute(
+            select(
+                func.count(),
+                status_count("queued"),
+                status_count("delivering"),
+                status_count("delivered"),
+                status_count("dead"),
+                status_count("cancelled"),
+                func.sum(case((NotificationDelivery.attempt_count > 1, 1), else_=0)),
+                func.sum(
+                    case(
+                        (NotificationDelivery.attempt_count > 1, NotificationDelivery.attempt_count - 1),
+                        else_=0,
+                    )
+                ),
+                func.sum(NotificationDelivery.manual_retry_count),
+            ).where(*filters)
+        ).one()
+        total, queued, delivering, delivered, dead, cancelled, retried, extra, manual = (
+            value or 0 for value in row
+        )
+        terminal = delivered + dead
+        return SLODeliveryAnalyticsOut(
+            total=total,
+            queued=queued,
+            delivering=delivering,
+            delivered=delivered,
+            dead=dead,
+            cancelled=cancelled,
+            terminal=terminal,
+            success_rate_percent=round(delivered * 100 / terminal, 2) if terminal else None,
+            retried_deliveries=retried,
+            extra_attempts=extra,
+            manual_retries=manual,
         )
 
     @application.get(
