@@ -68,13 +68,11 @@ def calculate_error_budget(
         )
 
     bad_checks = sli.total_checks - sli.good_checks
-    allowed_bad_checks = (
-        Decimal(sli.total_checks) * (_HUNDRED - sli.target_percentage) / _HUNDRED
-    )
+    allowed_bad_checks = Decimal(sli.total_checks) * (_HUNDRED - sli.target_percentage) / _HUNDRED
     remaining_bad_checks = allowed_bad_checks - Decimal(bad_checks)
-    remaining_percentage = (
-        remaining_bad_checks / allowed_bad_checks * _HUNDRED
-    ).quantize(_PERCENTAGE_QUANTUM, rounding=ROUND_HALF_UP)
+    remaining_percentage = (remaining_bad_checks / allowed_bad_checks * _HUNDRED).quantize(
+        _PERCENTAGE_QUANTUM, rounding=ROUND_HALF_UP
+    )
 
     return ErrorBudgetResult(
         objective_id=sli.objective_id,
