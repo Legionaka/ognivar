@@ -230,6 +230,8 @@ def evaluate_due_slo_alerts(
                     event_type="resolved",
                     details=details | {"reason": "burn_rate_thresholds_cleared"},
                     occurred_at=evaluated_at,
+                    policy=policy,
+                    objective=objective,
                 )
 
         session.commit()

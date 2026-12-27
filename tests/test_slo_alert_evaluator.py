@@ -5,9 +5,9 @@ from sqlalchemy import select
 
 from app.models import (
     Service,
+    NotificationDelivery,
     ServiceCheck,
     ServiceLevelObjective,
-    NotificationDelivery,
     SLOAlertEvent,
     SLOAlertPolicy,
     SLOAlertState,
@@ -234,7 +234,6 @@ def test_non_due_and_zero_sized_batches_do_not_evaluate(session_factory):
     )
     assert evaluate_due_slo_alerts(session_factory, batch_size=0, now=NOW) == 0
     assert len(_read_events(session_factory, policy_id)) == 1
-
 
 
 def test_firing_and_resolution_transitions_enqueue_slo_webhooks(session_factory):
