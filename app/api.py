@@ -98,6 +98,7 @@ from app.schemas import (
     WebhookEndpointUpdate,
 )
 from app.sli import calculate_sli
+from app.status_pages import router as status_pages_router
 from app.telemetry import router as telemetry_router
 
 FULL_SCOPES = sorted(API_KEY_SCOPES)
@@ -292,6 +293,7 @@ def create_app() -> FastAPI:
 
     application.include_router(identity_router)
     application.include_router(telemetry_router)
+    application.include_router(status_pages_router)
 
     @application.get("/health", tags=["system"])
     def health() -> dict[str, str]:

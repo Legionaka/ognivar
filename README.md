@@ -2,7 +2,7 @@
 
 **An OGNIVAR Systems product.** OGNIVAR Monitor is an application reliability foundation for engineering teams. It registers HTTP/HTTPS services, schedules health checks, records availability history and processes monitoring work through a durable background queue.
 
-> **The reliability dashboard overview API is implemented.** OGNIVAR Monitor includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, tenant-scoped telemetry ingestion/query APIs, probe-based SLI and error-budget calculations, multi-window burn rates, scheduled SLO alert evaluation, alert lifecycle history and SLO webhook delivery analytics. The browser dashboard, public status pages and deployment-to-incident correlation remain future work.
+> **The reliability dashboard overview API is implemented.** OGNIVAR Monitor includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, tenant-scoped telemetry ingestion/query APIs, probe-based SLI and error-budget calculations, multi-window burn rates, scheduled SLO alert evaluation, alert lifecycle history and SLO webhook delivery analytics. The browser reliability dashboard and opt-in public status pages are implemented. Deployment-to-incident correlation remains future work.
 
 ## Identity
 
@@ -29,6 +29,7 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 - Manage per-service SLOs through tenant-scoped create, list, retrieve, update and delete endpoints; retrieve on-demand SLI results through a read-scoped reporting endpoint.
 - Calculate remaining error budgets from rolling probe-based SLI observations using exact decimal arithmetic, preserving negative budgets when an allowance is exceeded.
 - Aggregate tenant-scoped service health, incident activity, SLO compliance and firing SLO alerts through a bounded reliability overview endpoint.
+- Publish opt-in public status pages with explicit service selection, safe incident summaries and aggregated 24-hour, 7-day or 30-day uptime.
 - Configure organisation-scoped HTTPS webhook endpoints for incident lifecycle events.
 - Queue signed webhook deliveries transactionally through a durable outbox with leases, idempotency keys, bounded retries and delivery history.
 - Inspect delivery details and tenant-scoped queue summaries; manually retry dead deliveries with audited, bounded recovery controls.
@@ -158,6 +159,10 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 | POST | `/api/v1/services` | Register a service |
 | GET | `/api/v1/services` | List current-organisation services |
 | GET | `/api/v1/reliability/overview` | Read tenant-wide reliability summaries and the 10 most recent active incidents (requires `monitor:read` and `slos:read`) |
+| GET/POST | `/api/v1/status-pages` | List or create public pages (owner/admin session required) |
+| PATCH/DELETE | `/api/v1/status-pages/{id}` | Update or remove a public page (owner/admin session required) |
+| GET | `/api/v1/public/status-pages/{slug}` | Anonymous public status data |
+| GET | `/status/{slug}` | Public status page website |
 | GET | `/api/v1/services/{id}` | Read service details |
 | PATCH | `/api/v1/services/{id}` | Enable or pause monitoring |
 | POST | `/api/v1/services/{id}/checks` | Queue an immediate check |

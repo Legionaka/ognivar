@@ -506,6 +506,34 @@ class ServiceCheck(Base):
     service: Mapped[Service] = relationship(back_populates="checks")
 
 
+class PublicStatusPage(Base):
+    __tablename__ = "public_status_pages"
+    __table_args__ = (
+        CheckConstraint(
+            "length(slug) >= 2 AND length(slug) <= 63",
+            name="ck_public_status_pages_slug_length",
+        ),
+        Index("ix_public_status_pages_organization_created", "organization_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    slug: Mapped[str] = mapped_column(String(63), nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    logo_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    service_ids: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
 class TelemetryMetric(Base):
     __tablename__ = "telemetry_metrics"
     __table_args__ = (
