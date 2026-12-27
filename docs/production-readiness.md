@@ -24,10 +24,11 @@ The following controls remain external or incomplete and must be implemented and
 ## Findings from the repository review
 
 1. **Rate limiting is layered.** The application now applies shared PostgreSQL-backed fixed-window limits to login, bootstrap and invitation acceptance. A trusted edge must still enforce global and per-client limits before traffic reaches FastAPI; the application limiter uses the transport peer and does not provide account-level abuse detection.
-2. **The Neon Compose port is broadly published by default.** The Compose configuration maps host port 8000 without a loopback-only bind. Treat this as an application port, not a public listener: firewall it so only the reverse proxy can reach it, or adapt the binding to the selected proxy topology.
-3. **Outbound destination validation is not a firewall.** DNS pinning rejects non-public targets at the application layer, but production network policy must independently deny internal and metadata ranges. Apply the policy to every process that can initiate user-influenced outbound requests, especially the worker.
-4. **No restore rehearsal is encoded in CI.** CI validates Compose, builds the runtime image, runs tests and smoke-tests imports; it does not prove that a production backup can be restored. The operator must run and record a restore drill.
-5. **The dashboard uses tab-scoped bearer storage.** The browser dashboard stores its session token in sessionStorage, not an HttpOnly cookie. Use it only over HTTPS on trusted devices, sign out when finished, and do not treat this as equivalent to an HttpOnly-cookie/CSRF design.
+2. **Bootstrap provisioning is disabled by default in production.** `OGNIVAR_BOOTSTRAP_ENABLED=false` blocks default-key issuance, organisation creation and first-owner setup even when a valid bootstrap key is supplied. Enable it only for a controlled provisioning window, then disable it again and restart the API. Development remains enabled by default.
+3. **The Neon Compose port is broadly published by default.** The Compose configuration maps host port 8000 without a loopback-only bind. Treat this as an application port, not a public listener: firewall it so only the reverse proxy can reach it, or adapt the binding to the selected proxy topology.
+4. **Outbound destination validation is not a firewall.** DNS pinning rejects non-public targets at the application layer, but production network policy must independently deny internal and metadata ranges. Apply the policy to every process that can initiate user-influenced outbound requests, especially the worker.
+5. **No restore rehearsal is encoded in CI.** CI validates Compose, builds the runtime image, runs tests and smoke-tests imports; it does not prove that a production backup can be restored. The operator must run and record a restore drill.
+6. **The dashboard uses tab-scoped bearer storage.** The browser dashboard stores its session token in sessionStorage, not an HttpOnly cookie. Use it only over HTTPS on trusted devices, sign out when finished, and do not treat this as equivalent to an HttpOnly-cookie/CSRF design.
 
 ## Required ingress controls
 
@@ -91,7 +92,7 @@ Do not enable proxy-header trust for arbitrary client networks. Uvicorn must tru
 
 ## Secret management and rotation
 
-Required secrets include DATABASE_URL, DATABASE_URL_UNPOOLED for migrations only, OGNIVAR_BOOTSTRAP_KEY, OGNIVAR_WEBHOOK_SIGNING_KEY and OGNIVAR_GITHUB_INTEGRATION_KEY.
+Required secrets include DATABASE_URL, DATABASE_URL_UNPOOLED for migrations only, OGNIVAR_BOOTSTRAP_KEY, OGNIVAR_BOOTSTRAP_ENABLED, OGNIVAR_WEBHOOK_SIGNING_KEY and OGNIVAR_GITHUB_INTEGRATION_KEY.
 
 - Generate secrets with a cryptographically secure generator; do not use example placeholders.
 - Inject secrets from the deployment secret manager, not source control, image layers, command-line arguments or public build logs.
@@ -99,7 +100,7 @@ Required secrets include DATABASE_URL, DATABASE_URL_UNPOOLED for migrations only
 - Assign an owner and rotation procedure for every secret.
 - Treat signing-key rotation as coordinated: existing derived webhook secrets depend on the configured signing key, so coordinate receiver updates and verify deliveries after rotation.
 - Rotate database credentials and revoke old credentials after confirming the new credentials work.
-- Restrict bootstrap endpoints at the network edge. Keep the bootstrap secret out of the worker environment; after provisioning, rotate it according to the deployment policy and confirm no future provisioning action depends on the old value.
+- Restrict bootstrap endpoints at the network edge. Keep the bootstrap secret out of the worker environment. Production defaults to `OGNIVAR_BOOTSTRAP_ENABLED=false`; enable it only during a controlled provisioning window, disable it again and restart the API after provisioning. Rotate the bootstrap secret according to deployment policy.
 - Never paste production secrets into issues, pull requests, logs or chat.
 
 ## Database and migration safeguards
@@ -120,7 +121,7 @@ Do not mark the service production-ready until an operator has checked every ite
 - [ ] Ingress is the only public network entry point; direct API listener access is blocked.
 - [ ] Forwarded headers are overwritten by the trusted proxy and only trusted proxy addresses are accepted.
 - [ ] Global and route-specific ingress throttles return 429 under controlled tests; application-backed limits are also verified against the shared database.
-- [ ] Bootstrap routes are network-restricted and bootstrap secrets are rotated after provisioning.
+- [ ] Bootstrap routes are network-restricted, `OGNIVAR_BOOTSTRAP_ENABLED=false` is verified after provisioning, and bootstrap secrets are rotated.
 - [ ] API and worker egress restrictions are tested against private and metadata destinations.
 - [ ] Runtime and migration database credentials are separate and least-privilege.
 - [ ] Production secrets are stored in a secret manager and rotation ownership is assigned.

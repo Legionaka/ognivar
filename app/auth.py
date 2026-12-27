@@ -166,7 +166,13 @@ def require_scope(scope: str) -> Callable:
 def require_bootstrap_key(
     x_bootstrap_key: str | None = Header(default=None, alias="X-OGNIVAR-Bootstrap-Key"),
 ) -> None:
-    expected = get_settings().ognivar_bootstrap_key
+    settings = get_settings()
+    if not settings.bootstrap_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Bootstrap provisioning is disabled",
+        )
+    expected = settings.ognivar_bootstrap_key
     if not expected:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
