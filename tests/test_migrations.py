@@ -721,7 +721,7 @@ def test_postgresql_17_slo_migration_upgrade_downgrade_and_reupgrade(monkeypatch
                 service_id,
                 "Bad target",
                 "availability",
-                "100",
+                "0",
                 30,
                 None,
             ),
