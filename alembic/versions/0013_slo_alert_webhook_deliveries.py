@@ -39,9 +39,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     # SLO deliveries cannot be represented by the incident-only schema.
-    op.execute(
-        sa.text("DELETE FROM notification_deliveries WHERE incident_id IS NULL")
-    )
+    op.execute(sa.text("DELETE FROM notification_deliveries WHERE incident_id IS NULL"))
     op.drop_constraint(
         "ck_notification_deliveries_exactly_one_subject",
         "notification_deliveries",

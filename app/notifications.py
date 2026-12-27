@@ -98,9 +98,7 @@ def enqueue_slo_alert_event(
     occurred_at: datetime,
 ) -> int:
     """Enqueue one durable SLO lifecycle event for each matching endpoint."""
-    event_type = (
-        "slo.alert.firing" if alert_event.event_type == "firing" else "slo.alert.resolved"
-    )
+    event_type = "slo.alert.firing" if alert_event.event_type == "firing" else "slo.alert.resolved"
     service = session.get(Service, policy.service_id)
     idempotency_key = f"slo-alert:{alert_event.id}"
     payload = {

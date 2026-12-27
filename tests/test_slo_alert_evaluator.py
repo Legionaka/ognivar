@@ -258,9 +258,7 @@ def test_firing_and_resolution_transitions_enqueue_slo_webhooks(session_factory)
     with session_factory() as session:
         deliveries = list(
             session.scalars(
-                select(NotificationDelivery).where(
-                    NotificationDelivery.endpoint_id == endpoint_id
-                )
+                select(NotificationDelivery).where(NotificationDelivery.endpoint_id == endpoint_id)
             )
         )
         assert len(deliveries) == 1
@@ -276,10 +274,13 @@ def test_firing_and_resolution_transitions_enqueue_slo_webhooks(session_factory)
         service_id,
         [("up", NOW + timedelta(seconds=index)) for index in range(60)],
     )
-    assert evaluate_due_slo_alerts(
-        session_factory,
-        now=NOW + timedelta(seconds=61),
-    ) == 1
+    assert (
+        evaluate_due_slo_alerts(
+            session_factory,
+            now=NOW + timedelta(seconds=61),
+        )
+        == 1
+    )
 
     with session_factory() as session:
         deliveries = list(
