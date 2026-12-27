@@ -47,8 +47,8 @@ def get_rate_limit_policy(method: str, path: str) -> RateLimitPolicy | None:
 
 
 def _bucket_digest(bucket_name: str, client_address: str, hash_key: str) -> str:
-    message = f"{bucket_name}:{client_address}".encode("utf-8")
-    return hmac.new(hash_key.encode("utf-8"), message, hashlib.sha256).hexdigest()
+    message = f"{bucket_name}:{client_address}".encode()
+    return hmac.new(hash_key.encode(), message, hashlib.sha256).hexdigest()
 
 
 def consume_rate_limit(
