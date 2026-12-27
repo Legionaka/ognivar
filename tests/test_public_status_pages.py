@@ -49,13 +49,15 @@ def _owner_headers(session_factory):
 
 def test_public_status_page_is_opt_in_tenant_safe_and_privacy_limited(client, session_factory):
     owner = _owner_headers(session_factory)
-    service = client.post(
+    service_response = client.post(
         "/api/v1/services",
         json={
             "name": "Public API",
-            "url": "https://private-internal.example/health",
+            "url": "https://example.com/private-health",
         },
-    ).json()
+    )
+    assert service_response.status_code == 201, service_response.text
+    service = service_response.json()
     now = datetime.now(UTC)
     with session_factory() as session:
         session.add_all(
@@ -111,7 +113,7 @@ def test_public_status_page_is_opt_in_tenant_safe_and_privacy_limited(client, se
     assert body["services"][0]["uptime_percentage"] == 50.0
     assert body["incidents"][0]["status"] == "open"
     private_values = (
-        "private-internal.example",
+        "example.com/private-health",
         "PRIVATE_CHECK_ERROR",
         "test-default-organization",
     )
