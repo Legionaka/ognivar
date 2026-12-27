@@ -1092,7 +1092,6 @@ class SLIResultOut(BaseModel):
     meets_target: bool | None
 
 
-
 class ErrorBudgetResultOut(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
