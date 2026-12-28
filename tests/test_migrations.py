@@ -76,6 +76,15 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
                         'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
                         '["monitor:read", "monitor:write", "keys:manage"]',
                         '2026-12-23 00:00:00'
+                    ),
+                    (
+                        'legacy-narrow-oncall-key',
+                        '00000000-0000-4000-8000-000000000001',
+                        'Legacy on-call read only',
+                        'legacy-oncall',
+                        'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
+                        '["oncall:read"]',
+                        '2026-12-23 00:00:00'
                     )
                     """
                 )
@@ -103,6 +112,11 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
             legacy_full_scopes = json.loads(
                 connection.execute(
                     text("SELECT scopes FROM api_keys WHERE id = 'legacy-full-admin-key'")
+                ).scalar_one()
+            )
+            legacy_narrow_oncall_scopes = json.loads(
+                connection.execute(
+                    text("SELECT scopes FROM api_keys WHERE id = 'legacy-narrow-oncall-key'")
                 ).scalar_one()
             )
             users_exists = connection.execute(
@@ -135,6 +149,19 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
                     "WHERE type = 'table' AND name = 'slo_alert_policies'"
                 )
             ).scalar_one()
+            on_call_tables = {
+                table_name: connection.execute(
+                    text("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = :name"),
+                    {"name": table_name},
+                ).scalar_one()
+                for table_name in (
+                    "on_call_schedules",
+                    "on_call_schedule_members",
+                    "incident_escalation_policies",
+                    "incident_escalation_steps",
+                    "incident_escalations",
+                )
+            }
             notification_delivery_columns = {
                 row[1]
                 for row in connection.execute(text("PRAGMA table_info(notification_deliveries)"))
@@ -181,8 +208,9 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
         assert service.flapping_transition_threshold == 4
         assert service.is_flapping == 0
         assert service.flapping_since is None
-        assert api_key_count == 2
+        assert api_key_count == 3
         assert set(legacy_scopes) == {"keys:manage"}
+        assert set(legacy_narrow_oncall_scopes) == {"oncall:read"}
         assert set(legacy_full_scopes) == {
             "monitor:read",
             "monitor:write",
@@ -195,6 +223,8 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
             "telemetry:write",
             "slos:read",
             "slos:write",
+            "oncall:read",
+            "oncall:manage",
         }
         assert users_exists == 1
         assert membership_exists == 1
@@ -203,6 +233,7 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
         assert webhook_endpoints_exists == 1
         assert notification_deliveries_exists == 1
         assert slo_alert_policies_exists == 1
+        assert set(on_call_tables.values()) == {1}
         assert "manual_retry_count" in notification_delivery_columns
         assert github_integrations_exists == 1
         assert github_deployments_exists == 1
@@ -218,6 +249,13 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
                 ).scalar_one()
             )
         assert set(downgraded_scopes) == {"monitor:read", "monitor:write", "keys:manage"}
+        with engine.connect() as connection:
+            narrow_downgraded_scopes = json.loads(
+                connection.execute(
+                    text("SELECT scopes FROM api_keys WHERE id = 'legacy-narrow-oncall-key'")
+                ).scalar_one()
+            )
+        assert set(narrow_downgraded_scopes) == {"oncall:read"}
     finally:
         if engine is not None:
             engine.dispose()
@@ -285,6 +323,16 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
         assert "fk_incident_deployments_incident_tenant" in generated_sql
         assert "fk_incident_deployments_deployment_tenant" in generated_sql
         assert "deployment_correlated" in generated_sql
+        assert "0017_deployment_correlation -> 0018_oncall_escalation" in generated_sql
+        assert "CREATE TABLE on_call_schedules" in generated_sql
+        assert "CREATE TABLE on_call_schedule_members" in generated_sql
+        assert "CREATE TABLE incident_escalation_policies" in generated_sql
+        assert "CREATE TABLE incident_escalation_steps" in generated_sql
+        assert "CREATE TABLE incident_escalations" in generated_sql
+        assert "fk_on_call_schedule_members_membership_tenant" in generated_sql
+        assert "fk_incident_escalations_incident_tenant" in generated_sql
+        assert "oncall:read" in generated_sql
+        assert "oncall:manage" in generated_sql
 
         output.seek(0)
         output.truncate(0)
@@ -294,6 +342,7 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
         assert "'\"deployments:manage\"'::jsonb" in generated_sql
         assert "'\"telemetry:write\"'::jsonb" in generated_sql
         assert "'\"slos:write\"'::jsonb" in generated_sql
+        assert "'\"oncall:manage\"'::jsonb" in generated_sql
     finally:
         get_settings.cache_clear()
 
@@ -332,6 +381,84 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
 
         command.upgrade(config, "head")
         inspector = inspect(migration_engine)
+        on_call_tables = {
+            "on_call_schedules",
+            "on_call_schedule_members",
+            "incident_escalation_policies",
+            "incident_escalation_steps",
+            "incident_escalations",
+        }
+        assert all(inspector.has_table(table_name) for table_name in on_call_tables)
+
+        on_call_member_foreign_keys = {
+            (
+                tuple(foreign_key["constrained_columns"]),
+                foreign_key["referred_table"],
+                tuple(foreign_key["referred_columns"]),
+                foreign_key["options"].get("ondelete"),
+            )
+            for foreign_key in inspector.get_foreign_keys("on_call_schedule_members")
+        }
+        assert on_call_member_foreign_keys == {
+            (
+                ("organization_id", "schedule_id"),
+                "on_call_schedules",
+                ("organization_id", "id"),
+                "CASCADE",
+            ),
+            (
+                ("organization_id", "user_id"),
+                "organization_memberships",
+                ("organization_id", "user_id"),
+                "CASCADE",
+            ),
+        }
+        escalation_foreign_keys = {
+            (
+                tuple(foreign_key["constrained_columns"]),
+                foreign_key["referred_table"],
+                tuple(foreign_key["referred_columns"]),
+                foreign_key["options"].get("ondelete"),
+            )
+            for foreign_key in inspector.get_foreign_keys("incident_escalations")
+        }
+        assert escalation_foreign_keys == {
+            (
+                ("incident_id", "organization_id"),
+                "incidents",
+                ("id", "organization_id"),
+                "CASCADE",
+            ),
+            (
+                ("organization_id", "policy_id"),
+                "incident_escalation_policies",
+                ("organization_id", "id"),
+                "CASCADE",
+            ),
+        }
+        escalation_constraints = {
+            constraint["name"]
+            for table_name in (
+                "on_call_schedules",
+                "on_call_schedule_members",
+                "incident_escalation_steps",
+                "incident_escalations",
+            )
+            for constraint in inspector.get_check_constraints(table_name)
+        }
+        assert escalation_constraints == {
+            "ck_on_call_schedules_rotation_interval",
+            "ck_on_call_schedule_members_position",
+            "ck_incident_escalation_steps_number",
+            "ck_incident_escalation_steps_delay",
+            "ck_incident_escalations_status",
+            "ck_incident_escalations_current_step",
+            "ck_incident_escalations_state_timestamps",
+        }
+        assert "ck_incident_events_type" in {
+            constraint["name"] for constraint in inspector.get_check_constraints("incident_events")
+        }
+
         postmortem_foreign_keys = {
             (
                 "incident_postmortems",
