@@ -252,7 +252,11 @@ def process_one_escalation(
                 continue
 
             if incident.status != "open":
-                reason = "incident_acknowledged" if incident.status == "acknowledged" else "incident_resolved"
+                reason = (
+                    "incident_acknowledged"
+                    if incident.status == "acknowledged"
+                    else "incident_resolved"
+                )
                 cancel_incident_escalation(session, incident, now, reason)
                 session.commit()
                 return True
