@@ -31,6 +31,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Resolve and validate the dependency lock
+        run: uv lock
+      - name: Preserve resolved lockfile for repository commit
+        uses: actions/upload-artifact@v4
+        with:
+          name: ognivar-uv-lock
+          path: uv.lock
+          if-no-files-found: error
       - run: python -m pip install --upgrade pip
       - run: pip install -e . pytest pytest-cov ruff
       - run: ruff check app tests alembic
