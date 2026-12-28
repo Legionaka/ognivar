@@ -34,7 +34,9 @@ class JsonLogFormatter(logging.Formatter):
             if value is not None:
                 payload[key] = value
         if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
+            # Keep diagnostic classification without serialising exception text that
+            # may contain a connection URL, remote target or provider response.
+            payload["error_type"] = record.exc_info[0].__name__
         return json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
 
 
