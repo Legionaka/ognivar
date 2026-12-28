@@ -97,7 +97,7 @@ def test_opted_in_incident_email_uses_live_address_and_durable_delivery(
 
     service_response = client.post(
         "/api/v1/services",
-        json={"name": "Communications API", "url": "https://example.test/health"},
+        json={"name": "Communications API", "url": "https://example.com/health"},
     )
     assert service_response.status_code == 201, service_response.text
     service = service_response.json()
@@ -172,7 +172,7 @@ def test_pending_email_is_cancelled_after_recipient_opts_out(client, session_fac
 
     service_response = client.post(
         "/api/v1/services",
-        json={"name": "Opt-out API", "url": "https://example.test/health"},
+        json={"name": "Opt-out API", "url": "https://example.com/health"},
     )
     service = service_response.json()
     headers = _user_headers(session_factory, user_id="communications-optout")
@@ -225,7 +225,7 @@ def test_pending_email_is_cancelled_after_recipient_opts_out(client, session_fac
 def test_member_cannot_publish_public_incident_updates(client, session_factory):
     service_response = client.post(
         "/api/v1/services",
-        json={"name": "Member API", "url": "https://example.test/health"},
+        json={"name": "Member API", "url": "https://example.com/health"},
     )
     service = service_response.json()
     now = datetime.now(UTC)
