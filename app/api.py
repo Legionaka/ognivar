@@ -12,6 +12,7 @@ from app.auth import API_KEY_SCOPES, Principal, issue_api_key, require_bootstrap
 from app.burn_rate import calculate_burn_rate
 from app.config import get_settings
 from app.database import SessionLocal, get_session
+from app.deployment_correlation import correlate_deployment_to_recent_incidents
 from app.error_budget import calculate_error_budget
 from app.github import (
     MAX_GITHUB_WEBHOOK_BYTES,
@@ -29,6 +30,7 @@ from app.models import (
     GitHubDeploymentEvent,
     GitHubIntegration,
     Incident,
+    IncidentDeployment,
     IncidentEvent,
     IncidentPostmortem,
     NotificationDelivery,
@@ -1305,7 +1307,10 @@ def create_app() -> FastAPI:
     ) -> Incident:
         incident = db.scalar(
             select(Incident)
-            .options(selectinload(Incident.events))
+            .options(
+                selectinload(Incident.events),
+                selectinload(Incident.deployments).selectinload(IncidentDeployment.deployment),
+            )
             .where(
                 Incident.id == incident_id,
                 Incident.organization_id == principal.organization_id,
@@ -2401,6 +2406,20 @@ def create_app() -> FastAPI:
         if existing_event is not None:
             return GitHubWebhookAcceptedOut(accepted=True, duplicate=True, ignored=False)
 
+        service = db.scalar(
+            select(Service)
+            .where(
+                Service.id == integration.service_id,
+                Service.organization_id == integration.organization_id,
+            )
+            .with_for_update()
+        )
+        if service is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="GitHub integration service not found",
+            )
+
         deployment = db.scalar(
             select(GitHubDeployment)
             .where(
@@ -2470,6 +2489,7 @@ def create_app() -> FastAPI:
                 received_at=now,
             )
         )
+        correlate_deployment_to_recent_incidents(db, deployment, now)
         try:
             db.commit()
         except IntegrityError as exc:
@@ -2530,7 +2550,12 @@ def create_app() -> FastAPI:
                 GitHubDeployment.id == deployment_id,
                 GitHubDeployment.organization_id == principal.organization_id,
             )
-            .options(selectinload(GitHubDeployment.events))
+            .options(
+                selectinload(GitHubDeployment.events),
+                selectinload(GitHubDeployment.incident_links).selectinload(
+                    IncidentDeployment.incident
+                ),
+            )
         )
         if deployment is None:
             raise HTTPException(status_code=404, detail="GitHub deployment not found")
