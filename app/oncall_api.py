@@ -74,7 +74,7 @@ def _validate_schedule_users(
     if eligible_ids != set(user_ids):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Every on-call member must be an active Owner, Admin or Member of this organisation",
+            detail="On-call members must be active organisation Owners, Admins or Members",
         )
 
 
