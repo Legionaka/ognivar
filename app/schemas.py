@@ -1152,7 +1152,7 @@ class GitHubDeploymentOut(BaseModel):
 
 class GitHubDeploymentDetailOut(GitHubDeploymentOut):
     events: list[GitHubDeploymentEventOut]
-    incidents: list[DeploymentIncidentOut]
+    incidents: list[DeploymentIncidentOut] = Field(validation_alias="incident_links")
 
 
 class GitHubWebhookAcceptedOut(BaseModel):
