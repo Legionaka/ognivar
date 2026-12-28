@@ -986,6 +986,7 @@ class WebhookEndpointCreate(BaseModel):
             "incident.opened",
             "incident.acknowledged",
             "incident.resolved",
+            "incident.escalated",
         ],
         min_length=1,
     )
