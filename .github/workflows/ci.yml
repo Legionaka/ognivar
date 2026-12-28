@@ -40,11 +40,21 @@ jobs:
       - run: uv run ruff check app tests alembic
       - run: uv run ruff format --check app tests alembic
       - run: uv run pytest --cov=app --cov-report=term-missing
+      - name: Validate Prometheus config and alert rules
+        run: |
+          docker run --rm --entrypoint promtool -v "${{ github.workspace }}/monitoring:/etc/prometheus:ro" prom/prometheus:v3.2.1 check config /etc/prometheus/prometheus.yml
+          docker run --rm --entrypoint promtool -v "${{ github.workspace }}/monitoring:/etc/prometheus:ro" prom/prometheus:v3.2.1 check rules /etc/prometheus/alerts/ognivar-alerts.yml
+          docker run --rm --entrypoint promtool -v "${{ github.workspace }}/monitoring:/etc/prometheus:ro" prom/prometheus:v3.2.1 test rules /etc/prometheus/tests/ognivar-alerts.test.yml
       - name: Validate local and Neon Compose configurations
         run: |
           cp .env.example .env
           cp .env.neon.example .env.neon
           docker compose config --quiet
+          docker compose --profile monitoring config --quiet
+          if docker compose config --services | grep -qx prometheus; then
+            echo "Prometheus must be gated behind the optional monitoring profile." >&2
+            exit 1
+          fi
           docker compose --env-file .env.neon -f docker-compose.neon.yml config --quiet
           default_services="$(docker compose --env-file .env.neon -f docker-compose.neon.yml config --services)"
           if ! printf '%s\n' "$default_services" | grep -qx worker; then

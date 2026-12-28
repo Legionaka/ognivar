@@ -421,12 +421,21 @@ def create_app() -> FastAPI:
         return {"status": "ok", "service": "ognivar-monitor-api"}
 
     @application.get("/ready", tags=["system"])
-    def readiness(db: Session = Depends(get_session)) -> dict[str, str]:
+    def readiness(request: Request, db: Session = Depends(get_session)) -> dict[str, str]:
         """Readiness check used by a load balancer or container health probe."""
+        http_metrics: HttpMetrics = request.app.state.http_metrics
         try:
             db.execute(text("SELECT 1"))
         except Exception as exc:
+            try:
+                http_metrics.database_ready.set(0.0)
+            except Exception:
+                pass
             raise HTTPException(status_code=503, detail="Database is unavailable") from exc
+        try:
+            http_metrics.database_ready.set(1.0)
+        except Exception:
+            pass
         return {"status": "ready", "database": "ok"}
 
     def require_metrics_access(request: Request) -> None:
