@@ -1177,14 +1177,12 @@ class OnCallScheduleUpdate(BaseModel):
 class OnCallScheduleMemberOut(BaseModel):
     user_id: str
     display_name: str
-    email: str
     position: int
 
 
 class OnCallCurrentUserOut(BaseModel):
     user_id: str
     display_name: str
-    email: str
     position: int
     rotation_started_at: datetime
     rotation_ends_at: datetime
