@@ -343,6 +343,7 @@ def create_app() -> FastAPI:
                 "request_failed",
                 extra={
                     "event": "http.request.failed",
+                    "request_id": request_id,
                     "method": request.method,
                     "path": request.url.path,
                     "status_code": status_code,
@@ -355,6 +356,7 @@ def create_app() -> FastAPI:
                 "request_completed",
                 extra={
                     "event": "http.request.completed",
+                    "request_id": request_id,
                     "method": request.method,
                     "path": request.url.path,
                     "status_code": status_code,
