@@ -39,6 +39,9 @@ def enqueue_incident_event(
     service_name: str,
     event_type: str,
     occurred_at: datetime,
+    *,
+    context: dict | None = None,
+    idempotency_suffix: str | None = None,
 ) -> int:
     """Add matching webhook deliveries inside the incident state transaction."""
     endpoints = list(
@@ -50,6 +53,8 @@ def enqueue_incident_event(
         )
     )
     idempotency_key = f"{incident.id}:{event_type}"
+    if idempotency_suffix is not None:
+        idempotency_key = f"{idempotency_key}:{idempotency_suffix}"
     payload = {
         "id": idempotency_key,
         "event": event_type,
@@ -66,6 +71,8 @@ def enqueue_incident_event(
             "resolved_at": _iso(incident.resolved_at),
         },
     }
+    if context is not None:
+        payload["context"] = context
     enqueued = 0
     for endpoint in endpoints:
         if event_type not in endpoint.event_types:
