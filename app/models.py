@@ -1123,6 +1123,8 @@ class GitHubDeploymentEvent(Base):
     )
 
     deployment: Mapped[GitHubDeployment] = relationship(back_populates="events")
+
+
 class IncidentDeployment(Base):
     """Tenant-safe association between an incident and a temporally related deployment."""
 
