@@ -74,6 +74,11 @@ class Settings:
     email_timeout_seconds: float = 8.0
     telemetry_retention_days: int = 90
     trusted_proxy_hosts: str = "127.0.0.1,::1"
+    metrics_enabled: bool = True
+    metrics_allowed_hosts: str = "127.0.0.1,::1"
+    metrics_token: str = ""
+    worker_metrics_host: str = "127.0.0.1"
+    worker_metrics_port: int = 0
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -113,23 +118,29 @@ def _telemetry_retention_days() -> int:
     return _bounded_int("TELEMETRY_RETENTION_DAYS", 90, minimum=7, maximum=365)
 
 
-def _trusted_proxy_hosts() -> str:
-    raw_value = os.getenv("OGNIVAR_TRUSTED_PROXY_HOSTS", "127.0.0.1,::1")
+def _ip_network_list(name: str, default: str) -> str:
+    raw_value = os.getenv(name, default)
     hosts = [item.strip() for item in raw_value.split(",") if item.strip()]
     if not hosts:
-        raise ValueError("OGNIVAR_TRUSTED_PROXY_HOSTS must contain at least one IP or CIDR")
+        raise ValueError(f"{name} must contain at least one IP or CIDR")
     if "*" in hosts:
-        raise ValueError("OGNIVAR_TRUSTED_PROXY_HOSTS must not contain '*'")
+        raise ValueError(f"{name} must not contain '*'")
     for host in hosts:
         try:
             network = ipaddress.ip_network(host, strict=False)
         except ValueError as exc:
-            raise ValueError(
-                "OGNIVAR_TRUSTED_PROXY_HOSTS entries must be valid IP addresses or CIDRs"
-            ) from exc
+            raise ValueError(f"{name} entries must be valid IP addresses or CIDRs") from exc
         if network.prefixlen == 0:
-            raise ValueError("OGNIVAR_TRUSTED_PROXY_HOSTS must not trust an entire address family")
+            raise ValueError(f"{name} must not trust an entire address family")
     return ",".join(dict.fromkeys(hosts))
+
+
+def _trusted_proxy_hosts() -> str:
+    return _ip_network_list("OGNIVAR_TRUSTED_PROXY_HOSTS", "127.0.0.1,::1")
+
+
+def _metrics_allowed_hosts() -> str:
+    return _ip_network_list("OGNIVAR_METRICS_ALLOWED_HOSTS", "127.0.0.1,::1")
 
 
 @lru_cache
@@ -174,4 +185,12 @@ def get_settings() -> Settings:
         email_timeout_seconds=_positive_float("EMAIL_TIMEOUT_SECONDS", 8.0, maximum=60.0),
         telemetry_retention_days=_telemetry_retention_days(),
         trusted_proxy_hosts=_trusted_proxy_hosts(),
+        metrics_enabled=_env_bool("OGNIVAR_METRICS_ENABLED", True),
+        metrics_allowed_hosts=_metrics_allowed_hosts(),
+        metrics_token=os.getenv("OGNIVAR_METRICS_TOKEN", ""),
+        worker_metrics_host=os.getenv("OGNIVAR_WORKER_METRICS_HOST", "127.0.0.1").strip()
+        or "127.0.0.1",
+        worker_metrics_port=_bounded_int(
+            "OGNIVAR_WORKER_METRICS_PORT", 0, minimum=0, maximum=65535
+        ),
     )

@@ -274,3 +274,12 @@ and only while the incident is active or recently resolved. It exposes only the
 approved message, state, service name and publication time. Internal event details,
 check errors, raw telemetry, organisation IDs and author IDs remain private.
 See [docs/incident-communications.md](incident-communications.md).
+
+## Operational metrics and diagnostics
+
+Internal runtime observability is strictly separate from customer telemetry ingestion (`/api/v1/services/{id}/telemetry`) and SLO analytics:
+
+- **API HTTP metrics (process-local):** `ognivar_http_requests_total` (Counter), `ognivar_http_request_duration_seconds` (Histogram) and `ognivar_http_requests_in_progress` (Gauge), using bounded `method`, `route` (FastAPI route template or `unmatched`) and `status_class` (`2xx`–`5xx`, `other`) labels. Request bodies, query strings, credentials, tenant IDs and raw paths are never recorded.
+- **Worker metrics (process-local):** `ognivar_worker_cycles_total` (Counter), `ognivar_worker_cycle_duration_seconds` (Histogram), `ognivar_worker_jobs_total` (Counter by supported `category` and `outcome`), `ognivar_worker_last_success_timestamp_seconds`, `ognivar_worker_last_progress_timestamp_seconds`, `ognivar_worker_consecutive_failures` and `ognivar_worker_healthy` (Gauges). A worker reports `0` until it completes a cycle without consecutive errors within the staleness window.
+- **Queue diagnostics (database-backed):** `ognivar_queue_diagnostics_available`, `ognivar_queue_pending_jobs`, `ognivar_queue_oldest_pending_age_seconds`, `ognivar_queue_expired_leases` and `ognivar_notification_deliveries_dead`, computed via bounded aggregate queries on existing status/schedule indexes without tenant identifiers.
+- **Prometheus export (`GET /metrics`):** Restricted by default to loopback (`OGNIVAR_METRICS_ALLOWED_HOSTS=127.0.0.1,::1`) with optional constant-time bearer authentication (`OGNIVAR_METRICS_TOKEN`) and explicit disable support (`OGNIVAR_METRICS_ENABLED=false` returning `503`). Process-local counters are never presented as fleet-wide totals across multiple API replicas or the separate worker process.

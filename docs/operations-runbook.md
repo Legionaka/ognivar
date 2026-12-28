@@ -161,17 +161,59 @@ Escalation steps are logical events, not delivery guarantees. The webhook outbox
 
 ## Monitoring and alert ownership
 
+### Prometheus metrics and diagnostics
+
+The API exposes a Prometheus-compatible `GET /metrics` endpoint with `Cache-Control: no-store`. Access is restricted by `OGNIVAR_METRICS_ALLOWED_HOSTS` (default `127.0.0.1,::1`) and optional `OGNIVAR_METRICS_TOKEN` bearer authentication. Because `ProxyHeadersMiddleware` resolves `X-Forwarded-For` from trusted proxies, external clients forwarded through the ingress are rejected with `403`. Block `/metrics` at the public ingress as defense in depth, and configure Prometheus to scrape over a private network or loopback.
+
+| Metric | Type | Labels | Scope & notes |
+|---|---|---|---|
+| `ognivar_http_requests_total` | Counter | `method`, `route`, `status_class` | Process-local per API replica; unmatched routes use `unmatched` |
+| `ognivar_http_request_duration_seconds` | Histogram | `method`, `route`, `status_class` | Process-local request latency in seconds |
+| `ognivar_http_requests_in_progress` | Gauge | — | Process-local active HTTP requests |
+| `ognivar_queue_diagnostics_available` | Gauge | — | `1` when DB diagnostic queries succeed; `0` on failure (queue gauges omitted) |
+| `ognivar_queue_pending_jobs` | Gauge | `category` | Shared DB count (`check_job`, `webhook_notification`, `email_notification`, `escalation`) |
+| `ognivar_queue_oldest_pending_age_seconds` | Gauge | `category` | Shared DB age of oldest pending item (`0` when empty) |
+| `ognivar_queue_expired_leases` | Gauge | `category` | Shared DB count of expired leases (`check_job`, `webhook_notification`, `email_notification`) |
+| `ognivar_notification_deliveries_dead` | Gauge | `channel` | Shared DB count of dead deliveries (`webhook`, `email`) |
+| `ognivar_worker_cycles_total` | Counter | `mode`, `outcome` | Process-local per worker (`OGNIVAR_WORKER_METRICS_PORT` if enabled) |
+| `ognivar_worker_cycle_duration_seconds` | Histogram | `mode`, `outcome` | Process-local worker cycle duration in seconds |
+| `ognivar_worker_jobs_total` | Counter | `category`, `outcome` | Process-local job outcomes (`success` / `failed`) |
+| `ognivar_worker_last_success_timestamp_seconds` | Gauge | — | Unix timestamp of last successful worker cycle (`0` if none) |
+| `ognivar_worker_last_progress_timestamp_seconds` | Gauge | — | Unix timestamp of last worker cycle that processed/scheduled work |
+| `ognivar_worker_consecutive_failures` | Gauge | — | Consecutive failed worker cycles |
+| `ognivar_worker_healthy` | Gauge | — | `1` only after a recent successful cycle with `0` consecutive failures |
+
+Example Prometheus scrape configuration (private network / loopback):
+
+```yaml
+scrape_configs:
+  - job_name: ognivar-api
+    scrape_interval: 15s
+    metrics_path: /metrics
+    # authorization:
+    #   credentials: "<OGNIVAR_METRICS_TOKEN>"
+    static_configs:
+      - targets: ["127.0.0.1:8000"]
+```
+
+Operational limitations:
+- HTTP and worker metrics are process-local. Aggregate across API replicas in Prometheus (`sum by (...)`), and do not treat a single replica's `/metrics` as fleet-wide totals.
+- Application metrics do **not** replace external synthetic monitoring, alert routing, backups or infrastructure-level host/database observability.
+
+### Recommended alerts
+
 Configure alerts in the hosting/observability platform for:
 
-- API liveness/readiness failures and elevated 5xx/429 rates.
+- `ognivar_queue_diagnostics_available == 0` (database diagnostic query failures).
+- API liveness/readiness failures and elevated 5xx/429 rates (`rate(ognivar_http_requests_total{status_class="5xx"}[5m])`).
 - TLS certificate expiry and ingress upstream failures.
-- API/worker container restarts and crash loops.
+- API/worker container restarts, crash loops, `ognivar_worker_healthy == 0` or `ognivar_worker_consecutive_failures > 0`.
 - Database availability, connection saturation, storage pressure and backup/PITR failures.
-- Oldest queued check, webhook and email-delivery age; repeated dead deliveries and worker lease churn.
+- `ognivar_queue_oldest_pending_age_seconds`, `ognivar_queue_expired_leases > 0` and `ognivar_notification_deliveries_dead`.
 - Sudden changes in monitored service count, check failure rate or telemetry ingestion volume.
 - Public status API availability and unexpected changes to published service selection.
 
-Assign an owner, severity, notification route and response target to every alert before launch. The repository does not currently ship a hosted metrics/alerting backend or define universal thresholds; set thresholds from observed baseline load and agreed SLOs.
+Assign an owner, severity, notification route and response target to every alert before launch. Set thresholds from observed baseline load and agreed SLOs.
 
 ## Operator record
 

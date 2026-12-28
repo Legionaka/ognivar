@@ -22,6 +22,6 @@ The latest main-branch CI run completed successfully.
 
 ## What this does not prove
 
-A green CI run validates the checked-in code and isolated test environment. It does not prove that a live deployment has safe ingress/egress rules, correct production secrets, configured backups, a successful restore drill, operational alert routing or acceptable production load behaviour.
+A green CI run validates the checked-in code and isolated test environment. It does not prove that a live deployment has safe ingress/egress rules, restricted `/metrics` scraping, correct production secrets, configured backups, a successful restore drill, operational alert routing or acceptable production load behaviour.
 
 Before public launch, complete the environment-specific controls in [production-readiness.md](production-readiness.md) and record the outcome using [operations-runbook.md](operations-runbook.md). Do not treat CI success as production approval.
