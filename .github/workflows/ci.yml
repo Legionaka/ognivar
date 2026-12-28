@@ -84,6 +84,11 @@ jobs:
               == "service_completed_successfully"
           )
           assert "ports" not in services["worker"]
+          assert services["api"]["ports"][0]["host_ip"] == "127.0.0.1"
+          assert services["api"]["stop_grace_period"] == "45s"
+          assert services["worker"]["stop_grace_period"] == "45s"
+          assert services["api"]["healthcheck"]["test"][0] == "CMD"
+          assert "127.0.0.1:8000/ready" in services["api"]["healthcheck"]["test"][-1]
           PY
       - name: Build runtime image
         run: docker build --tag ognivar-monitor:ci .
