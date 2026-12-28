@@ -525,25 +525,65 @@ def update_incident_escalation_policy(
 ) -> IncidentEscalationPolicy:
     policy = _load_policy(db, service_id, principal.organization_id, for_update=True)
     changes = payload.model_dump(exclude_unset=True)
+    requested_steps = changes.pop("steps", None)
     disabling = changes.get("enabled") is False and policy.enabled
-    if disabling:
-        active_runs = list(
-            db.execute(
-                select(IncidentEscalation.id, IncidentEscalation.incident_id).where(
-                    IncidentEscalation.policy_id == policy.id,
-                    IncidentEscalation.status == "active",
-                )
+    enabling = changes.get("enabled") is True and not policy.enabled
+
+    if requested_steps is not None:
+        _validate_escalation_schedules(
+            db,
+            principal.organization_id,
+            [step.schedule_id for step in requested_steps],
+        )
+    elif enabling:
+        _validate_escalation_schedules(
+            db,
+            principal.organization_id,
+            [step.schedule_id for step in policy.steps],
+        )
+
+    active_runs = list(
+        db.execute(
+            select(IncidentEscalation.id, IncidentEscalation.incident_id).where(
+                IncidentEscalation.policy_id == policy.id,
+                IncidentEscalation.status == "active",
             )
         )
+    )
+    if requested_steps is not None and active_runs and not disabling:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Disable the escalation policy before changing its steps",
+        )
+
+    if disabling:
         now = datetime.now(UTC)
         for _run_id, incident_id in active_runs:
             incident = db.scalar(
                 select(Incident)
-                .where(Incident.id == incident_id)
+                .where(
+                    Incident.id == incident_id,
+                    Incident.organization_id == principal.organization_id,
+                )
                 .with_for_update()
             )
             if incident is not None:
                 cancel_incident_escalation(db, incident, now, "policy_disabled")
+
+    if requested_steps is not None:
+        policy.steps.clear()
+        db.flush()
+        policy.steps.extend(
+            IncidentEscalationStep(
+                organization_id=principal.organization_id,
+                policy_id=policy.id,
+                schedule_id=step.schedule_id,
+                step_number=number,
+                delay_seconds=step.delay_seconds,
+            )
+            for number, step in enumerate(requested_steps, start=1)
+        )
+
     for field, value in changes.items():
         setattr(policy, field, value)
     policy.updated_at = datetime.now(UTC)
