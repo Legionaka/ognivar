@@ -151,7 +151,10 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
             ).scalar_one()
             on_call_tables = {
                 table_name: connection.execute(
-                    text("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = :name"),
+                    text(
+                        "SELECT COUNT(*) FROM sqlite_master "
+                        "WHERE type = 'table' AND name = :name"
+                    ),
                     {"name": table_name},
                 ).scalar_one()
                 for table_name in (
