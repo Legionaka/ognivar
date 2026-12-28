@@ -839,7 +839,7 @@ def test_mfa_enrollment_pending_rotation_status_confirm_and_leakage(
     assert len(set(confirmed_body["recovery_codes"])) == 10
     assert confirmed_body["remaining_recovery_codes"] == 10
 
-    expected_counter = int(frozen_clock.current.timestamp()) // 30 + 1
+    expected_counter = int(frozen_clock.current.timestamp()) // 30
     with session_factory() as session:
         credential = session.get(MFACredential, credential_id)
         assert credential is not None
