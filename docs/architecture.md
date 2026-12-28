@@ -5,13 +5,13 @@
 
 ## Scope
 
-This document describes the current backend architecture: organisation identity and access control, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, first-party telemetry ingestion, tenant-scoped SLO configuration and management/reporting APIs, an internal probe-based SLI service, on-demand error-budget and multi-window burn-rate engines, tenant-safe SLO alert-policy configuration, scheduled alert evaluation and lifecycle history, SLO webhook delivery analytics, and the tenant-scoped reliability overview API. API-key authentication remains supported alongside organisation-scoped user sessions. The reliability overview and opt-in public status read models are implemented as JSON APIs; no first-party browser frontend is shipped. GitHub deployment-to-incident temporal correlation is implemented.
+This document describes the current backend architecture: organisation identity and access control, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion and temporal incident correlation, on-call rotations and timed incident escalation, incident postmortems, first-party telemetry ingestion, tenant-scoped SLO configuration and management/reporting APIs, an internal probe-based SLI service, on-demand error-budget and multi-window burn-rate engines, tenant-safe SLO alert-policy configuration, scheduled alert evaluation and lifecycle history, SLO webhook delivery analytics, and the tenant-scoped reliability overview API. API-key authentication remains supported alongside organisation-scoped user sessions. The reliability overview and opt-in public status read models are implemented as JSON APIs; no first-party browser frontend is shipped. GitHub deployment-to-incident temporal correlation is implemented.
 
 ## Runtime components
 
 - **FastAPI API:** authenticates either organisation API keys or user sessions and enforces scopes or membership roles.
 - **PostgreSQL:** stores organisations, users, memberships, sessions, invitations, audit events, API-key metadata, services, SLO definitions and alert policies, jobs, immutable check results, and tenant-scoped telemetry metric definitions, attribute series and timestamped samples.
-- **Worker:** claims due jobs with row locks, executes bounded HTTP checks, persists results, evaluates SLO alert policies, dispatches signed webhook deliveries, and performs bounded telemetry and rate-limit retention cleanup.
+- **Worker:** claims due jobs with row locks, executes bounded HTTP checks, persists results, evaluates SLO alert policies, advances durable incident escalation steps, dispatches signed webhook deliveries, and performs bounded telemetry and rate-limit retention cleanup.
 - **Alembic:** owns schema evolution; API startup does not mutate the schema.
 
 The worker claims jobs with `SELECT ... FOR UPDATE SKIP LOCKED`, allowing additional worker replicas without intentionally claiming the same queued row. A lease timestamp makes a job eligible for reclaim if a worker dies after claiming it.
@@ -83,7 +83,8 @@ Monitoring results drive incident state in the same database transaction that pe
 - Flapping detection evaluates recent up/down transitions in a configurable 60–3,600-second window (default 600 seconds); four or more transitions (configurable 2–20) mark the service as flapping. State changes are audited and exposed on the service read model. Detection is diagnostic: it never suppresses a sustained outage; failure/recovery hysteresis prevents brief oscillations from repeatedly opening and resolving incidents.
 - Acknowledgement is a manual transition from open to acknowledged. It does not stop failure tracking and does not suppress automatic recovery.
 - A resolved incident cannot be acknowledged. Repeated acknowledgement requests are idempotent.
-- Each incident has a compact event timeline for opening, acknowledgement, resolution and temporally correlated deployments. Lifecycle transitions are also written to the organisation audit log; deployment links are explicitly context, not confirmed causes.
+- Each incident has a compact event timeline for opening, acknowledgement, resolution, deployment correlation and escalation. Lifecycle transitions are also written to the organisation audit log; deployment links are explicitly context, not confirmed causes.
+- When an enabled service escalation policy exists, incident creation stores an escalation cursor in the same transaction. The worker processes due steps while locking the incident before its escalation cursor, so acknowledgement and recovery serialize with paging. Acknowledgement, automatic resolution or policy disable cancels the pending cursor.
 
 The database enforces one active incident per service with a partial unique index covering open and acknowledged rows. Service threshold counters and flapping state are updated transactionally while the parent service row is locked, and flapping start/stop audit events are written only on state changes. Before inspecting or mutating the active incident, the worker locks the parent service row. This serializes incident transitions from concurrent workers; the unique index is the final database-level guard. A worker also fences stale job attempts so a worker whose lease was reclaimed cannot overwrite the newer attempt's result.
 
@@ -99,6 +100,24 @@ Incident reads and acknowledgement are scoped by the authenticated organisation.
 | GET | `/api/v1/incidents/{id}` | Read incident, lifecycle events and correlated deployments |
 | POST | `/api/v1/incidents/{id}/acknowledge` | Acknowledge an active incident |
 
+
+
+
+### On-call rotations and escalation
+
+An on-call schedule belongs to one organisation and contains an ordered list of active Owner, Admin or Member memberships. Rotation hand-offs use a fixed UTC start timestamp and a fixed interval between one hour and 31 days. The current assignee is calculated from elapsed intervals modulo the eligible member count; no external calendar or time-zone database is involved. A schedule whose start is in the future, is disabled or has no eligible members reports no current assignee.
+
+Each service can have one tenant-scoped escalation policy containing 1–10 ordered steps. A step selects an enabled same-organisation schedule and a delay from zero to seven days. The first step's delay is measured from incident opening; each later step's delay is measured from the preceding step's execution. A policy is activated for a new incident only when it is enabled at incident creation. Existing runs retain the policy identity and current step; to replace steps safely, disable the policy first, which cancels active runs.
+
+The worker processes due escalation cursors with database row locks and rechecks incident status before each step. The current on-call member is resolved when the step executes, not when the incident first opens. Each step appends an `escalated` incident event, creates an organisation audit event and enqueues `incident.escalated` in the existing signed webhook outbox. Per-step idempotency keys distinguish logical steps from delivery retries. The final configured step marks the run completed. Acknowledgement, automatic recovery, or policy disable cancels an active run and clears its due timestamp.
+
+On-call reads require `oncall:read`; schedule and policy management requires `oncall:manage`. Owner/Admin sessions and legacy full-access API keys receive management access; Member/Viewer sessions receive read access only. Every schedule member, service policy and escalation step is tenant-bound by composite foreign keys or tenant-filtered queries. OGNIVAR does not provide built-in email, SMS or push delivery: configure an HTTPS webhook receiver or paging integration subscribed to `incident.escalated` for those channels.
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST/GET | `/api/v1/on-call/schedules` | Create and list tenant-scoped rotations |
+| GET/PATCH/DELETE | `/api/v1/on-call/schedules/{id}` | Read, update or disable a rotation |
+| POST/GET/PATCH | `/api/v1/services/{id}/escalation-policy` | Create, read, enable/disable or replace a service escalation policy |
 
 ### Deployment correlation
 
@@ -177,9 +196,12 @@ Alembic revision `0008_incident_postmortems` follows `0007_github_deployments` a
 - `service_checks`: append-only results for monitoring history.
 - `incidents`: organisation-scoped service incidents, lifecycle timestamps, failure counts and recovery references.
 - `incident_deployments`: tenant-enforced, unique associations between incidents and temporally relevant GitHub deployments, with `preceding` / `during` classification and correlation timestamps.
-- `incident_events`: compact opening, acknowledgement and resolution timeline.
+- `incident_events`: compact opening, acknowledgement, resolution, deployment-correlation and escalation timeline.
 - `webhook_endpoints`: organisation-owned HTTPS destinations, subscribed incident event types and enabled state.
 - `notification_deliveries`: durable outbox rows with immutable payloads, idempotency keys, leases, automatic and manual retry counts, response metadata and retry scheduling.
+- `on_call_schedules` / `on_call_schedule_members`: organisation-owned rotation intervals and ordered, same-organisation active-member assignments.
+- `incident_escalation_policies` / `incident_escalation_steps`: one optional service policy and its ordered schedule/delay steps.
+- `incident_escalations`: one durable per-incident escalation cursor, current step, due time and completed/cancelled state.
 - `incident_postmortems`: one organisation-scoped draft or published review for each resolved incident, including narrative fields, publication metadata and user attribution.
 - `postmortem_actions`: corrective actions linked to a postmortem, with same-organisation assignees, optional due dates, progress status and completion metadata.
 - `telemetry_metrics`: organisation/service-scoped metric definitions with immutable gauge/counter type and unit.
@@ -196,7 +218,7 @@ The latest status on `services` is a fast read projection; `service_checks` rema
 2. Enforce external network egress policy in production infrastructure; application-level DNS pinning is not a firewall.
 3. Add trusted-ingress global/per-client throttling and verify trusted proxy configuration; PostgreSQL-backed application throttling is already implemented for sensitive identity/bootstrap routes.
 4. Establish and rehearse encrypted backups, restore procedures and operational alerting in the target environment.
-5. Configure and rehearse the production deployment's incident escalation, notification routing and on-call response procedures.
+5. Configure production on-call schedules and escalation policies, integrate a real paging receiver, and rehearse acknowledgement, recovery and escalation-cancellation procedures.
 
 ## Application request throttling
 
