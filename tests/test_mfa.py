@@ -701,7 +701,7 @@ def test_mfa_enrollment_pending_rotation_status_confirm_and_leakage(
     assert wrong_password_enrollment.json() == {"detail": "Invalid credentials"}
     assert _count(session_factory, MFACredential, MFACredential.user_id == user_id) == 0
 
-    second_session = _add_session(
+    _add_session(
         session_factory,
         frozen_clock,
         user_id=user_id,
