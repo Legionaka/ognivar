@@ -276,7 +276,7 @@ def login(
     # A separate HMAC-pseudonymised bucket prevents attackers rotating source
     # addresses to make unlimited guesses against one account identifier.
     try:
-        consume_rate_limit(
+        account_decision = consume_rate_limit(
             request.app.state.rate_limit_session_factory,
             bucket_name="auth-login-account",
             client_address=str(payload.email).strip().lower(),
@@ -284,6 +284,15 @@ def login(
             window_seconds=15 * 60,
             hash_key=get_settings().ognivar_rate_limit_hash_key,
         )
+        if not account_decision.allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many login attempts for this account. Try again later.",
+                headers={
+                    "Retry-After": str(account_decision.retry_after_seconds),
+                    "Cache-Control": "no-store",
+                },
+            )
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
