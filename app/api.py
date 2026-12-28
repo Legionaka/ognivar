@@ -14,6 +14,7 @@ from app.config import get_settings
 from app.database import SessionLocal, get_session
 from app.deployment_correlation import correlate_deployment_to_recent_incidents
 from app.error_budget import calculate_error_budget
+from app.escalation import cancel_incident_escalation
 from app.github import (
     MAX_GITHUB_WEBHOOK_BYTES,
     derive_github_webhook_secret,
@@ -103,6 +104,7 @@ from app.schemas import (
 from app.sli import calculate_sli
 from app.status_pages import router as status_pages_router
 from app.telemetry import router as telemetry_router
+from app.oncall_api import router as oncall_router
 
 FULL_SCOPES = sorted(API_KEY_SCOPES)
 MAX_MANUAL_NOTIFICATION_RETRIES = 3
@@ -319,6 +321,7 @@ def create_app() -> FastAPI:
     application.include_router(identity_router)
     application.include_router(telemetry_router)
     application.include_router(status_pages_router)
+    application.include_router(oncall_router)
 
     @application.get("/health", tags=["system"])
     def health() -> dict[str, str]:
@@ -1310,6 +1313,7 @@ def create_app() -> FastAPI:
             .options(
                 selectinload(Incident.events),
                 selectinload(Incident.deployments).selectinload(IncidentDeployment.deployment),
+                selectinload(Incident.escalation),
             )
             .where(
                 Incident.id == incident_id,
@@ -1364,6 +1368,7 @@ def create_app() -> FastAPI:
                     created_at=now,
                 )
             )
+            cancel_incident_escalation(db, incident, now, "incident_acknowledged")
             service = db.get(Service, incident.service_id)
             if service is not None:
                 enqueue_incident_event(
