@@ -5,7 +5,7 @@ on:
   pull_request:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   test:
@@ -97,3 +97,14 @@ jobs:
       - name: Smoke-test runtime imports
         run: |
           docker run --rm --entrypoint python ognivar-monitor:ci -c "import argon2, email_validator; from app.api import app; assert app is not None"
+      - name: Commit the validated dependency lockfile
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        run: |
+          if git status --short -- uv.lock | grep -q .; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add uv.lock
+            git commit -m "chore: lock Python dependencies"
+            branch="${GITHUB_HEAD_REF:-${GITHUB_REF#refs/heads/}}"
+            git push origin "HEAD:${branch}"
+          fi
