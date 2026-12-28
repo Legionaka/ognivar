@@ -164,7 +164,7 @@ def _ensure_schedule_not_in_enabled_policy(db: Session, schedule_id: str) -> Non
     if referenced is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Disable the service escalation policies using this schedule before disabling it",
+            detail="Disable policies that use this schedule first",
         )
 
 
