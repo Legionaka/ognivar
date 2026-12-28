@@ -184,7 +184,8 @@ The API exposes a Prometheus-compatible `GET /metrics` endpoint with `Cache-Cont
 | `ognivar_worker_consecutive_job_failures` | Gauge | — | Consecutive failed jobs (`check_job`, `escalation`, `webhook_notification`, `email_notification`) without an execution success |
 | `ognivar_worker_category_consecutive_job_failures` | Gauge | `category` | Consecutive failed jobs per execution category (not cleared by unrelated categories) |
 | `ognivar_worker_healthy` | Gauge | — | `1` on recent successful/idle cycles with `< 5` consecutive job failures (overall and per category); `0` otherwise |
-| `ognivar_database_ready` | Gauge | — | `1` when the latest `/ready` check succeeded, `0` when it failed (emitted after `/ready` is probed) |
+| `ognivar_database_ready` | Gauge | — | `1` when the latest `/ready` check succeeded, `0` when it failed (emitted once `/ready` is probed) |
+| `ognivar_database_ready_last_checked_timestamp_seconds` | Gauge | — | Unix timestamp of the latest `/ready` probe (used to detect stale/missing readiness checks) |
 
 Example Prometheus scrape configuration (private network / loopback):
 
@@ -253,18 +254,29 @@ Assign an owner, severity, notification route and response target to every alert
 
 Alert rules live in `monitoring/alerts/ognivar-alerts.yml` and are scraped by `monitoring/prometheus.yml` (using `prom/prometheus:v3.2.1`).
 
-Start the optional local monitoring stack (Prometheus is gated behind the `monitoring` Compose profile and binds to `127.0.0.1:9090`):
+Start the optional local monitoring stack (Prometheus is gated behind the `monitoring` Compose profile, binds only to `127.0.0.1:9090`, and uses static IP `172.30.10.10` on the `monitoring` bridge network `172.30.10.0/24`):
 
 ```bash
+# 1. Create a local, untracked bearer token file readable by the Prometheus container (uid 65534)
+umask 022
+printf '%s' 'replace-with-a-random-metrics-token' > monitoring/secrets/metrics_token
+
+# 2. Export the same token and enable worker metrics in the Compose environment
+export OGNIVAR_METRICS_TOKEN='replace-with-a-random-metrics-token'
+export OGNIVAR_METRICS_ALLOWED_HOSTS='127.0.0.1,::1,172.30.10.10'
+export OGNIVAR_WORKER_METRICS_HOST='0.0.0.0'
+export OGNIVAR_WORKER_METRICS_PORT='9101'
+
+# 3. Start the stack with the optional monitoring profile
 docker compose --profile monitoring up -d
 ```
 
-To allow the Compose Prometheus container to scrape `api:8000` and `worker:9101`, set `OGNIVAR_METRICS_ALLOWED_HOSTS=127.0.0.1,::1,172.16.0.0/12`, `OGNIVAR_WORKER_METRICS_PORT=9101`, `OGNIVAR_WORKER_METRICS_HOST=0.0.0.0`, and `OGNIVAR_METRICS_TOKEN` (mounting the token file to `/etc/prometheus/secrets/metrics_token` and uncommenting `authorization` in `monitoring/prometheus.yml`).
+`docker-compose.yml` mounts `monitoring/secrets/metrics_token` read-only to `/etc/prometheus/secrets/metrics_token`, configures `api` and `worker` with `OGNIVAR_METRICS_ALLOWED_HOSTS=127.0.0.1,::1,172.30.10.10`, and publishes no host ports on `worker`. Do not broaden `OGNIVAR_METRICS_ALLOWED_HOSTS` to `172.16.0.0/12` or commit `monitoring/secrets/metrics_token`.
 
-Validate configuration and synthetic alert rule tests locally:
+Validate configuration and synthetic alert rule tests locally (mounting a temporary token file for `promtool check config`):
 
 ```bash
-docker run --rm --entrypoint promtool -v "$PWD/monitoring:/etc/prometheus:ro" prom/prometheus:v3.2.1 check config /etc/prometheus/prometheus.yml
+docker run --rm --entrypoint promtool -v "$PWD/monitoring:/etc/prometheus:ro" -v "$PWD/monitoring/secrets/metrics_token:/etc/prometheus/secrets/metrics_token:ro" prom/prometheus:v3.2.1 check config /etc/prometheus/prometheus.yml
 docker run --rm --entrypoint promtool -v "$PWD/monitoring:/etc/prometheus:ro" prom/prometheus:v3.2.1 check rules /etc/prometheus/alerts/ognivar-alerts.yml
 docker run --rm --entrypoint promtool -v "$PWD/monitoring:/etc/prometheus:ro" prom/prometheus:v3.2.1 test rules /etc/prometheus/tests/ognivar-alerts.test.yml
 ```

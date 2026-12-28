@@ -978,6 +978,8 @@ def test_database_ready_gauge_reflects_readiness_endpoint(session_factory, monke
             assert client.get("/ready").status_code == 200
             parsed_ok = _parse_metrics(client.get("/metrics").text)
             assert parsed_ok["ognivar_database_ready"] == [({}, 1.0)]
+            first_ts = parsed_ok["ognivar_database_ready_last_checked_timestamp_seconds"][0][1]
+            assert first_ts > 0.0
 
             def broken_ready():
                 raise RuntimeError("db down")
@@ -997,6 +999,22 @@ def test_database_ready_gauge_reflects_readiness_endpoint(session_factory, monke
         client.app.dependency_overrides[get_session] = ok_session
         parsed_down = _parse_metrics(client.get("/metrics").text)
         assert parsed_down["ognivar_database_ready"] == [({}, 0.0)]
+        assert (
+            parsed_down["ognivar_database_ready_last_checked_timestamp_seconds"][0][1] >= first_ts
+        )
+    finally:
+        get_settings.cache_clear()
+
+
+def test_narrow_prometheus_ip_allowlist_rejects_neighbor_hosts(session_factory, monkeypatch):
+    monkeypatch.setenv("OGNIVAR_BOOTSTRAP_KEY", "test-bootstrap-secret")
+    monkeypatch.setenv("OGNIVAR_METRICS_ALLOWED_HOSTS", "127.0.0.1,::1,172.30.10.10")
+    get_settings.cache_clear()
+    try:
+        with _build_client(session_factory, client_host="172.30.10.10") as prom_client:
+            assert prom_client.get("/metrics").status_code == 200
+        with _build_client(session_factory, client_host="172.30.10.11") as neighbor_client:
+            assert neighbor_client.get("/metrics").status_code == 403
     finally:
         get_settings.cache_clear()
 

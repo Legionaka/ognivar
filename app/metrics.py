@@ -138,6 +138,11 @@ class HttpMetrics:
             "Result of the latest /ready DB check in this API process (1=ready, 0=unavailable).",
             registry=self.registry,
         )
+        self.database_ready_last_checked_timestamp_seconds = Gauge(
+            "ognivar_database_ready_last_checked_timestamp_seconds",
+            "Unix timestamp of the latest /ready DB check in this API process.",
+            registry=self.registry,
+        )
 
     def observe_request(
         self,

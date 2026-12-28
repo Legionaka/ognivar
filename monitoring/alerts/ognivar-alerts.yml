@@ -46,13 +46,22 @@ groups:
           runbook: "docs/operations-runbook.md#api-latency-elevated"
 
       - alert: OgnivarApiReadinessFailing
-        expr: ognivar_database_ready == 0
+        expr: |
+          ognivar_database_ready == 0
+          or (
+            ognivar_database_ready_last_checked_timestamp_seconds > 0
+            and (time() - ognivar_database_ready_last_checked_timestamp_seconds) > 120
+          )
+          or (
+            up{job="ognivar-api"} == 1
+            unless on(instance) ognivar_database_ready
+          )
         for: 2m
         labels:
           severity: critical
         annotations:
-          summary: "OGNIVAR API database readiness check is failing"
-          description: "The /ready endpoint on {{ $labels.instance }} reported database unavailability for 2 minutes."
+          summary: "OGNIVAR API database readiness check is failing, stale, or missing"
+          description: "The /ready endpoint on {{ $labels.instance }} reported database unavailability, stopped being probed within 120s, or has not been initialized."
           runbook: "docs/operations-runbook.md#database-or-diagnostics-failure"
 
   - name: ognivar_worker_alerts
@@ -168,14 +177,14 @@ groups:
 
       - alert: OgnivarDeadNotificationDeliveriesPresent
         expr: |
-          increase(ognivar_notification_deliveries_dead[15m]) > 0
+          ognivar_notification_deliveries_dead > 0
           and on(instance) ognivar_queue_diagnostics_available == 1
         for: 5m
         labels:
           severity: warning
         annotations:
-          summary: "New dead notification deliveries in channel {{ $labels.channel }}"
-          description: "Notification deliveries moved to dead status in channel {{ $labels.channel }}."
+          summary: "Dead notification deliveries present in channel {{ $labels.channel }}"
+          description: "Channel {{ $labels.channel }} currently has {{ $value }} dead notification deliveries requiring operator review."
           runbook: "docs/operations-runbook.md#webhook-delivery-failures"
 
       - alert: OgnivarQueueExpiredLeases
