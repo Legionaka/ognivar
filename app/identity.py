@@ -293,6 +293,8 @@ def login(
                     "Cache-Control": "no-store",
                 },
             )
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
