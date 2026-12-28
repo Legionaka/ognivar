@@ -74,10 +74,7 @@ def _validate_schedule_users(
     if eligible_ids != set(user_ids):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=(
-                "Every on-call member must be an active Owner, Admin or Member "
-                "of this organisation"
-            ),
+            detail="Every on-call member must be an active Owner, Admin or Member of this organisation",
         )
 
 
@@ -167,10 +164,7 @@ def _ensure_schedule_not_in_enabled_policy(db: Session, schedule_id: str) -> Non
     if referenced is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                "Disable the service escalation policies using this schedule "
-                "before disabling it"
-            ),
+            detail="Disable the service escalation policies using this schedule before disabling it",
         )
 
 
@@ -367,8 +361,7 @@ def _validate_escalation_schedules(
 ) -> None:
     schedules = list(
         db.scalars(
-            select(OnCallSchedule)
-            .where(
+            select(OnCallSchedule).where(
                 OnCallSchedule.organization_id == organization_id,
                 OnCallSchedule.id.in_(schedule_ids),
                 OnCallSchedule.enabled.is_(True),
@@ -386,8 +379,7 @@ def _validate_escalation_schedules(
             .join(
                 OrganizationMembership,
                 and_(
-                    OrganizationMembership.organization_id
-                    == OnCallScheduleMember.organization_id,
+                    OrganizationMembership.organization_id == OnCallScheduleMember.organization_id,
                     OrganizationMembership.user_id == OnCallScheduleMember.user_id,
                     OrganizationMembership.role.in_(("owner", "admin", "member")),
                 ),
