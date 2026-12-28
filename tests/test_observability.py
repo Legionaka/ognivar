@@ -41,8 +41,13 @@ def test_json_log_formatter_emits_stable_safe_fields():
 
 def test_http_response_includes_request_id_and_logs_request(client, caplog):
     supplied = "7a5b2a0e-7f8b-4d25-8d92-3b98b3f37f01"
-    with caplog.at_level(logging.INFO, logger="ognivar.api"):
-        response = client.get("/health", headers={"X-Request-ID": supplied})
+    api_logger = logging.getLogger("ognivar.api")
+    api_logger.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.INFO, logger="ognivar.api"):
+            response = client.get("/health", headers={"X-Request-ID": supplied})
+    finally:
+        api_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 200
     assert response.headers["X-Request-ID"] == supplied
