@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
+from app.escalation import process_one_escalation
 from app.models import (
     CheckJob,
     Incident,
@@ -15,7 +16,6 @@ from app.models import (
 )
 from app.monitor import CheckResult
 from app.worker import process_one_job
-from app.escalation import process_one_escalation
 
 ORG_ID = "test-default-organization"
 
@@ -345,6 +345,7 @@ def test_disabling_escalation_policy_cancels_current_incident_schedule(
         )
         assert escalation.status == "cancelled"
         assert escalation.cancellation_reason == "policy_disabled"
+
 
 def test_future_on_call_rotation_has_no_current_assignee(client, session_factory):
     user_id = _create_users(session_factory, count=1)[0]
