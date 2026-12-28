@@ -1181,7 +1181,7 @@ class IncidentDeployment(Base):
         back_populates="incident_links", foreign_keys=[deployment_id]
     )
 
- 
+
 class OnCallSchedule(Base):
     __tablename__ = "on_call_schedules"
     __table_args__ = (
@@ -1218,6 +1218,7 @@ class OnCallSchedule(Base):
         cascade="all, delete-orphan",
         order_by="OnCallScheduleMember.position",
     )
+
 
 class OnCallScheduleMember(Base):
     __tablename__ = "on_call_schedule_members"
@@ -1305,6 +1306,7 @@ class IncidentEscalationPolicy(Base):
         order_by="IncidentEscalationStep.step_number",
     )
 
+
 class IncidentEscalationStep(Base):
     __tablename__ = "incident_escalation_steps"
     __table_args__ = (
@@ -1346,6 +1348,8 @@ class IncidentEscalationStep(Base):
     delay_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     policy: Mapped[IncidentEscalationPolicy] = relationship(back_populates="steps")
+
+
 class IncidentEscalation(Base):
     __tablename__ = "incident_escalations"
     __table_args__ = (
