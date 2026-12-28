@@ -520,7 +520,14 @@ def run_forever(
             stop_event.wait(settings.worker_poll_seconds)
             continue
 
-        if scheduled or evaluated or processed or notification_processed or email_notification_processed or escalation_processed:
+        if (
+            scheduled
+            or evaluated
+            or processed
+            or notification_processed
+            or email_notification_processed
+            or escalation_processed
+        ):
             logger.info(
                 "worker_cycle_completed",
                 extra={
