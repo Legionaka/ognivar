@@ -791,7 +791,7 @@ class IncidentEscalationOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
-    policy_id: str | None
+    policy_id: str
     status: Literal["active", "completed", "cancelled"]
     current_step_number: int
     next_escalation_at: datetime | None
