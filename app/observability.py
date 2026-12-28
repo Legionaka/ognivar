@@ -5,7 +5,7 @@ import json
 import logging
 import sys
 from datetime import UTC, datetime
-from uuid import UUID
+from uuid import UUID, uuid4
 
 request_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
     "ognivar_request_id", default="-"
@@ -23,11 +23,24 @@ class JsonLogFormatter(logging.Formatter):
             "message": record.getMessage(),
             "request_id": getattr(record, "request_id", request_id_var.get()),
         }
-        for key in ("event", "service", "method", "path", "status_code", "duration_ms",
-                    "worker_cycle", "scheduled_checks", "processed_check_jobs",
-                    "processed_notifications", "processed_email_notifications",
-                    "processed_escalations", "evaluated_slo_alert_policies",
-                    "elapsed_seconds", "time_budget_exhausted", "error_type"):
+        for key in (
+            "event",
+            "service",
+            "method",
+            "path",
+            "status_code",
+            "duration_ms",
+            "worker_cycle",
+            "scheduled_checks",
+            "processed_check_jobs",
+            "processed_notifications",
+            "processed_email_notifications",
+            "processed_escalations",
+            "evaluated_slo_alert_policies",
+            "elapsed_seconds",
+            "time_budget_exhausted",
+            "error_type",
+        ):
             value = getattr(record, key, None)
             if value is not None:
                 payload[key] = value
@@ -60,6 +73,4 @@ def normalize_request_id(value: str | None) -> str:
             return str(UUID(value))
         except (ValueError, AttributeError):
             pass
-    from uuid import uuid4
-
     return str(uuid4())
