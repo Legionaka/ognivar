@@ -1001,15 +1001,25 @@ def test_database_ready_gauge_reflects_readiness_endpoint(session_factory, monke
         get_settings.cache_clear()
 
 
-def test_metrics_failure_isolation_and_concurrent_scrapes(session_factory, monkeypatch):
+def test_metrics_failure_isolation_and_concurrent_scrapes(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine
+
+    from app.database import Base
+
     monkeypatch.setenv("OGNIVAR_BOOTSTRAP_KEY", "test-bootstrap-secret")
     get_settings.cache_clear()
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'concurrent_metrics.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    Base.metadata.create_all(engine)
+    local_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     try:
         application = create_app()
-        application.state.rate_limit_session_factory = session_factory
+        application.state.rate_limit_session_factory = local_factory
 
         def override_session():
-            with session_factory() as session:
+            with local_factory() as session:
                 yield session
 
         application.dependency_overrides[get_session] = override_session
@@ -1039,4 +1049,6 @@ def test_metrics_failure_isolation_and_concurrent_scrapes(session_factory, monke
             assert resp.status_code == 200
             assert request_id_var.get() == "-"
     finally:
+        Base.metadata.drop_all(engine)
+        engine.dispose()
         get_settings.cache_clear()
