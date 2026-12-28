@@ -17,7 +17,7 @@ python - "$DATABASE_URL_UNPOOLED" "$RESTORE_DATABASE_URL" <<'PY'
 import sys
 from urllib.parse import urlsplit
 
-def target(value: str) -> tuple[str, str, int | None, str]:
+def target(value: str) -> tuple[str, int | None, str]:
     parsed = urlsplit(value)
     return (
         (parsed.hostname or "").lower(),
