@@ -42,7 +42,10 @@ password_hasher = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=2, 
 SESSION_LIFETIME = timedelta(hours=12)
 
 # Fixed-cost Argon2id verification for nonexistent or disabled accounts.
-DUMMY_PASSWORD_HASH = "$argon2id$v=19$m=65536,t=3,p=2$mYmNDq0Qssi9iMhgFFjNuw$JHXOyK5kW0Tv6rFavEyDpyWMC9gsyX0iH7L4u78DvXU"
+DUMMY_PASSWORD_HASH = (
+    "$argon2id$v=19$m=65536,t=3,p=2$mYmNDq0Qssi9iMhgFFjNuw$"
+    "JHXOyK5kW0Tv6rFavEyDpyWMC9gsyX0iH7L4u78DvXU"
+)
 INVITATION_LIFETIME = timedelta(hours=72)
 
 
