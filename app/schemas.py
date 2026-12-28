@@ -1239,6 +1239,9 @@ class IncidentEscalationPolicyUpdate(BaseModel):
 
     name: StrictStr | None = Field(default=None, min_length=2, max_length=120)
     enabled: bool | None = None
+    steps: list[IncidentEscalationStepCreate] | None = Field(
+        default=None, min_length=1, max_length=10
+    )
 
     @field_validator("name")
     @classmethod
@@ -1254,8 +1257,9 @@ class IncidentEscalationPolicyUpdate(BaseModel):
     def validate_update(self):
         if not self.model_fields_set:
             raise ValueError("An escalation policy update must include at least one field")
-        if any(getattr(self, field) is None for field in self.model_fields_set):
-            raise ValueError("Escalation policy fields cannot be cleared")
+        for field in self.model_fields_set:
+            if getattr(self, field) is None:
+                raise ValueError("Escalation policy fields cannot be cleared")
         return self
 
 
