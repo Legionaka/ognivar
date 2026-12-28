@@ -12,6 +12,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.config import get_settings
 from app.database import SessionLocal
+from app.deployment_correlation import correlate_recent_deployments_to_incident
 from app.models import AuditEvent, CheckJob, Incident, IncidentEvent, Service, ServiceCheck
 from app.monitor import CheckResult, check_url
 from app.notification_worker import process_one_notification
@@ -231,6 +232,11 @@ def process_one_job(
                                     },
                                     created_at=finished_at,
                                 )
+                            )
+                            correlate_recent_deployments_to_incident(
+                                session,
+                                active_incident,
+                                finished_at,
                             )
                             session.add(
                                 AuditEvent(
