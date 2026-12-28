@@ -2,7 +2,7 @@
 
 **An OGNIVAR Systems product.** OGNIVAR Monitor is an application reliability foundation for engineering teams. It registers HTTP/HTTPS services, schedules health checks, records availability history and processes monitoring work through a durable background queue.
 
-> **The reliability overview API is implemented.** OGNIVAR Monitor includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook and opt-in email notifications, owner/admin-authored public incident updates, GitHub deployment event ingestion, incident postmortems, tenant-scoped telemetry ingestion/query APIs, probe-based SLI and error-budget calculations, multi-window burn rates, scheduled SLO alert evaluation, alert lifecycle history, SLO webhook delivery analytics, configurable on-call rotations and timed incident escalation. The reliability overview and opt-in public status-page read models are implemented as JSON APIs. This repository does not ship a first-party browser frontend. GitHub deployments are temporally correlated to incidents through a preceding-release window and incident-overlap detection.
+> **The reliability overview API is implemented.** OGNIVAR Monitor includes organisation identity and access management, email verification, enumeration-safe password recovery, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook and opt-in email notifications, owner/admin-authored public incident updates, GitHub deployment event ingestion, incident postmortems, tenant-scoped telemetry ingestion/query APIs, probe-based SLI and error-budget calculations, multi-window burn rates, scheduled SLO alert evaluation, alert lifecycle history, SLO webhook delivery analytics, configurable on-call rotations and timed incident escalation. The reliability overview and opt-in public status-page read models are implemented as JSON APIs. This repository does not ship a first-party browser frontend. GitHub deployments are temporally correlated to incidents through a preceding-release window and incident-overlap detection.
 
 ## Identity
 
@@ -43,9 +43,12 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 - Provision organisations with an initial owner API key and owner account.
 - Create user accounts with Argon2id password hashes.
 - Issue organisation-bound bearer sessions with a 12-hour lifetime and hashed token storage.
+- Verify user email addresses with random, hashed, expiring, single-use tokens and extend `GET /api/v1/auth/me` with `email_verified` and `email_verified_at`.
+- Provide enumeration-safe password recovery with the existing password policy and Argon2id hashing; a completed reset revokes every session for that user across all organisations and does not sign the user in.
+- Queue identity verification and recovery emails through the existing durable Resend-backed outbox and worker, independent of tenant incident/SLO notification preferences, with a validated operator-configured public action base URL.
 - Invite users, assign Owner/Admin/Member/Viewer roles, and revoke memberships.
 - Resolve permissions from live membership records on every authenticated request.
-- Apply shared PostgreSQL-backed fixed-window throttles to login, bootstrap and invitation acceptance routes, returning HTTP 429 with retry guidance.
+- Apply shared PostgreSQL-backed fixed-window throttles to login, bootstrap, invitation acceptance, email verification and password recovery routes, returning HTTP 429 with retry guidance and failing closed with 503 when the limiter is unavailable.
 - Issue organisation-scoped API keys with `monitor:read`, `monitor:write` and `keys:manage` scopes.
 - Store only API-key hashes and prefixes; return plaintext tokens only once at issuance.
 - Record identity, membership, invitation and API-key security events in organisation-scoped audit history.
@@ -127,7 +130,9 @@ curl http://localhost:8000/api/v1/auth/me \
   -H "Authorization: Bearer ogns_your-session-token"
 ```
 
-Sessions expire after 12 hours. Log out with `POST /api/v1/auth/logout`. A user who belongs to multiple organisations signs in separately for each organisation context. Password reset, email verification, MFA and automated email delivery are not part of this milestone.
+Sessions expire after 12 hours. Log out with `POST /api/v1/auth/logout`. A user who belongs to multiple organisations signs in separately for each organisation context.
+
+Signed-in users can request email verification with `POST /api/v1/auth/email-verification/request` and confirm with `POST /api/v1/auth/email-verification/confirm`. Password recovery is available through `POST /api/v1/auth/password-reset/request` and `POST /api/v1/auth/password-reset/confirm`. Identity tokens are random, stored only as hashes, bound to the user's current email address, strictly expiring and single-use; requesting a replacement invalidates earlier tokens. Password reset is enumeration-safe, sends no message to unverified or disabled accounts, revokes all sessions for the user across organisations and requires a new sign-in. Verification and recovery messages are queued through the existing durable email outbox and worker; live delivery requires configured Resend credentials, a validated `OGNIVAR_PUBLIC_ACTION_BASE_URL` and a stable dedicated `OGNIVAR_IDENTITY_TOKEN_KEY`. Local development remains usable without live email credentials; queued identity messages are not processed until delivery is configured. See [docs/identity-lifecycle-security.md](docs/identity-lifecycle-security.md). MFA is not implemented.
 
 ## Application request throttling
 
@@ -138,6 +143,10 @@ The API applies shared PostgreSQL-backed fixed-window limits before sensitive ha
 | Login | 5 requests per transport-peer address per 60 seconds |
 | Owner bootstrap, default-key bootstrap and organisation provisioning (shared bucket) | 3 requests per transport-peer address per 5 minutes |
 | Invitation acceptance | 5 requests per transport-peer address per 5 minutes |
+| Email verification request | 5 requests per transport-peer address per 5 minutes, plus 5 per user ID per 5 minutes |
+| Email verification confirm | 10 requests per transport-peer address per 5 minutes |
+| Password reset request | 10 requests per transport-peer address per 15 minutes, plus 5 per normalised email HMAC per 15 minutes |
+| Password reset confirm | 10 requests per transport-peer address per 15 minutes |
 
 A rejected request returns HTTP 429 with `Retry-After` and rate-limit headers. If the rate-limit database operation fails, protected routes fail closed with HTTP 503. Bucket identifiers are HMAC-SHA256 digests; raw client addresses are not stored. The worker removes expired buckets in bounded batches.
 
@@ -165,8 +174,12 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 | POST | `/api/v1/bootstrap/default-key` | Issue the initial default-organisation key |
 | POST | `/api/v1/auth/bootstrap-owner` | Create the first owner account for an organisation |
 | POST | `/api/v1/auth/login` | Create an organisation-scoped user session |
-| GET | `/api/v1/auth/me` | Read the current user and organisation role |
+| GET | `/api/v1/auth/me` | Read the current user (including `email_verified`) and organisation role |
 | POST | `/api/v1/auth/logout` | Revoke the current session |
+| POST | `/api/v1/auth/email-verification/request` | Queue a verification message for the signed-in user's email |
+| POST | `/api/v1/auth/email-verification/confirm` | Verify email with a single-use token |
+| POST | `/api/v1/auth/password-reset/request` | Queue a reset message if an eligible account exists |
+| POST | `/api/v1/auth/password-reset/confirm` | Reset password, revoke all sessions and require sign-in |
 | POST | `/api/v1/invitations` | Invite a user |
 | POST | `/api/v1/invitations/accept` | Accept an invitation |
 | GET | `/api/v1/invitations` | List pending invitations |
@@ -349,7 +362,7 @@ docker-compose.yml
 
 Passwords use Argon2id. Session and invitation credentials are random bearer tokens whose hashes are stored in the database. The API enforces organisation membership and role permissions for user sessions, while integration API keys remain independently scoped. Security-sensitive identity, membership, invitation and API-key actions are written to the organisation audit log.
 
-The API does not yet provide email delivery, email verification, password reset or MFA. It deliberately ships no first-party browser UI and does not issue cookie-based browser sessions; externally hosted clients must implement their own session, CSRF, content-security and output-escaping controls. PostgreSQL-backed fixed-window throttling protects login, bootstrap and invitation acceptance, but production ingress must still enforce global and per-client limits. Protect bootstrap endpoints with network access controls. Do not expose development bootstrap credentials publicly. Production deployment also requires a network egress firewall that independently denies private, loopback, link-local, metadata and other non-public destinations.
+The API ships no first-party browser UI and does not issue cookie-based browser sessions; externally hosted clients must implement their own session, CSRF, content-security and output-escaping controls. Email verification and password recovery use random, hashed, expiring, single-use tokens stored only as hashes; raw tokens are never persisted, logged or exposed in delivery payloads or metrics. Password reset is enumeration-safe and revokes all sessions for the account across organisations. PostgreSQL-backed fixed-window throttling protects login, bootstrap, invitation acceptance, email verification and password recovery, but production ingress must still enforce global and per-client limits. Email delivery requires explicit Resend configuration and a validated public action base URL; without them, identity messages remain queued and unrelated monitoring continues to operate. MFA, passkeys, SMS and OAuth/social login are not implemented. Protect bootstrap endpoints with network access controls. Do not expose development bootstrap credentials publicly. Production deployment also requires a network egress firewall that independently denies private, loopback, link-local, metadata and other non-public destinations. See [docs/identity-lifecycle-security.md](docs/identity-lifecycle-security.md) for identity lifecycle details and known limitations.
 
 ## Roadmap
 
@@ -360,7 +373,8 @@ The API does not yet provide email delivery, email verification, password reset 
 5. Signed webhook notifications, GitHub deployment ingestion and incident postmortems
 6. Telemetry ingestion, SLO analytics and reliability overview API (complete)
 7. Reliability overview and public status-page JSON APIs (implemented; no first-party frontend).
-8. Configurable incident failure/recovery thresholds and flapping detection (implemented in Milestone 8.1). Production readiness and deployment controls are tracked in [docs/production-readiness.md](docs/production-readiness.md) and [docs/operations-runbook.md](docs/operations-runbook.md).
+8. Configurable incident failure/recovery thresholds and flapping detection (implemented in Milestone 8.1).
+9. Milestone 7.4 identity lifecycle security: email verification and password recovery (implemented; MFA not implemented). Production readiness and deployment controls are tracked in [docs/production-readiness.md](docs/production-readiness.md) and [docs/operations-runbook.md](docs/operations-runbook.md).
 
 
 ### Webhook notifications
@@ -386,4 +400,8 @@ This integration records GitHub webhook events; it does not create deployments, 
 Email notifications and public incident updates are documented in
 [docs/incident-communications.md](docs/incident-communications.md). Email delivery
 requires the optional Resend environment settings and explicit per-user opt-in;
-preferences default off. Public status pages continue to expose only JSON.
+preferences default off. Email verification and password recovery use the same
+Resend-backed worker and durable outbox through a separate global account
+delivery table that bypasses incident/SLO preferences; see
+[docs/identity-lifecycle-security.md](docs/identity-lifecycle-security.md).
+Public status pages continue to expose only JSON.

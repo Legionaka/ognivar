@@ -123,6 +123,45 @@ See [security and operations hardening](security-operations-hardening.md) for lo
 See [docs/incident-communications.md](incident-communications.md) for the data
 contract, queue semantics and environment settings.
 
+### Email verification and password recovery delivery
+
+1. Identity lifecycle actions are implemented in Alembic revision
+   `0020_identity_lifecycle_security`. Confirm the migration has run and the
+   worker is running.
+2. Configure `OGNIVAR_EMAIL_API_KEY`, `OGNIVAR_EMAIL_FROM`,
+   `OGNIVAR_PUBLIC_ACTION_BASE_URL` and a stable, dedicated
+   `OGNIVAR_IDENTITY_TOKEN_KEY` in both API and worker secret configuration.
+   The action base URL must be absolute HTTPS in production with no credentials,
+   query string or fragment. The identity token key is shared: the API writes
+   token hashes and the worker re-derives raw tokens only at send time.
+3. Identity emails use the existing Resend-backed worker and the separate global
+   `identity_email_deliveries` queue. They deliberately bypass tenant incident/SLO
+   notification preferences, so opt-out settings do not suppress account security
+   mail. Never log tokens, recipient addresses or message bodies.
+4. If configuration is missing, rows remain queued and unrelated monitoring
+   continues; the API reports that a message has been queued rather than sent.
+   Configure and restart API/worker, then confirm queued rows move to `delivered`
+   or `dead`. Worker/provider acceptance does not prove inbox delivery, and there
+   is no provider webhook or separate identity delivery history API.
+5. Verification and reset tokens expire after `OGNIVAR_EMAIL_VERIFICATION_TOKEN_MINUTES`
+   and `OGNIVAR_PASSWORD_RESET_TOKEN_MINUTES` (default 30 minutes) and are
+   single-use. Requesting a replacement invalidates the prior token and cancels its
+   queued message. A completed password reset revokes all sessions for that user
+   across organisations and requires a new sign-in.
+6. Before rotating `OGNIVAR_IDENTITY_TOKEN_KEY`, drain or allow queued identity
+   emails to expire: queued messages derive raw tokens with the current key, while
+   already-issued tokens remain redeemable by hash until expiry or consumption.
+7. If users report missing verification or reset messages, verify provider
+   credentials, verified sender domain, public action base URL, worker polling and
+   `ognivar_notification_deliveries_dead{channel="email"}` /
+   `ognivar_queue_pending_jobs{category="email_notification"}`. Confirm the rate
+   limiter is healthy; identity routes fail closed with 503 when it is unavailable
+   and return 429 with `Retry-After` when their limits are exceeded.
+8. Global account audit events are written to each organisation where the user has
+   a membership. A user with no memberships still completes verification and
+   recovery, but no tenant audit stream stores those global events. See
+   [docs/identity-lifecycle-security.md](identity-lifecycle-security.md).
+
 ### On-call escalation and paging
 
 1. Create an on-call schedule with active organisation members using `POST /api/v1/on-call/schedules`. Check `GET /api/v1/on-call/schedules/{id}` and confirm `current_on_call` names the expected assignee and rotation window.
@@ -139,7 +178,7 @@ Escalation steps are logical events, not delivery guarantees. The webhook outbox
 1. Restrict access to the affected ingress/secret immediately.
 2. Rotate the exposed secret in the secret manager and deploy the replacement.
 3. Revoke affected API keys/sessions where applicable; rotate database credentials if exposed.
-4. For webhook/GitHub signing keys, coordinate receiver secret replacement and test signature verification.
+4. For webhook/GitHub signing keys, coordinate receiver secret replacement and test signature verification. For `OGNIVAR_IDENTITY_TOKEN_KEY`, rotate after draining or expiring queued identity emails, update API and worker together, and verify new verification/reset messages; existing token hashes remain redeemable until expiry.
 5. Review audit events and centralised logs without copying secret values into the incident record.
 6. Record exposure window, affected tenants/resources and corrective action.
 
@@ -171,10 +210,10 @@ The API exposes a Prometheus-compatible `GET /metrics` endpoint with `Cache-Cont
 | `ognivar_http_request_duration_seconds` | Histogram | `method`, `route`, `status_class` | Process-local request latency in seconds |
 | `ognivar_http_requests_in_progress` | Gauge | — | Process-local active HTTP requests |
 | `ognivar_queue_diagnostics_available` | Gauge | — | `1` when DB diagnostic queries succeed; `0` on failure (queue gauges omitted) |
-| `ognivar_queue_pending_jobs` | Gauge | `category` | Shared DB count (`check_job`, `webhook_notification`, `email_notification`, `escalation`) |
+| `ognivar_queue_pending_jobs` | Gauge | `category` | Shared DB count (`check_job`, `webhook_notification`, `email_notification`, `escalation`); `email_notification` combines tenant and identity email queues |
 | `ognivar_queue_oldest_pending_age_seconds` | Gauge | `category` | Shared DB age of oldest pending item (`0` when empty) |
-| `ognivar_queue_expired_leases` | Gauge | `category` | Shared DB count of expired leases (`check_job`, `webhook_notification`, `email_notification`) |
-| `ognivar_notification_deliveries_dead` | Gauge | `channel` | Shared DB count of dead deliveries (`webhook`, `email`) |
+| `ognivar_queue_expired_leases` | Gauge | `category` | Shared DB count of expired leases (`check_job`, `webhook_notification`, `email_notification`); includes identity email leases |
+| `ognivar_notification_deliveries_dead` | Gauge | `channel` | Shared DB count of dead deliveries (`webhook`, `email`); includes identity email deliveries |
 | `ognivar_worker_cycles_total` | Counter | `mode`, `outcome` | Process-local per worker (`OGNIVAR_WORKER_METRICS_PORT` if enabled) |
 | `ognivar_worker_cycle_duration_seconds` | Histogram | `mode`, `outcome` | Process-local worker cycle duration in seconds |
 | `ognivar_worker_jobs_total` | Counter | `category`, `outcome` | Process-local job outcomes (`success`, `retryable_failure`, `permanent_failure`, `cancelled`, `stale`) |
@@ -232,7 +271,7 @@ max(ognivar_queue_oldest_pending_age_seconds{category="check_job"})
 Operational limitations:
 - HTTP and worker metrics are process-local. Aggregate across API replicas in Prometheus (`sum by (...)`), and do not treat a single replica's `/metrics` as fleet-wide totals.
 - Labeled Counter/Histogram series (for example, `ognivar_http_requests_total` or `ognivar_worker_jobs_total`) are emitted only after a label combination is observed; alert rules should account for missing initial series (e.g. `or vector(0)` where appropriate).
-- Queue diagnostics run 7 aggregate index-backed queries per scrape with a 2-second PostgreSQL `statement_timeout`. Keep scrape intervals reasonable (15s–30s), and note that `dead` notification counts scan the `dead` index slice; if DB diagnostics fail or time out, `ognivar_queue_diagnostics_available` is `0` and queue gauges are omitted rather than reported as `0`.
+- Queue diagnostics run 12 aggregate index-backed queries per scrape with a 2-second PostgreSQL `statement_timeout`. Keep scrape intervals reasonable (15s–30s), and note that `dead` notification counts scan the `dead` index slice; if DB diagnostics fail or time out, `ognivar_queue_diagnostics_available` is `0` and queue gauges are omitted rather than reported as `0`.
 - Application metrics do **not** replace external synthetic monitoring, alert routing, backups or infrastructure-level host/database observability.
 
 ### Recommended alerts

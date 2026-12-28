@@ -72,6 +72,13 @@ webhook signing material and internal evaluator snapshots. Messages direct the
 recipient to sign in for detail. A missing provider configuration leaves queued
 work untouched for a later configured worker run.
 
+Account email verification and password recovery reuse this worker and Resend
+adapter but are stored in a separate global `identity_email_deliveries` outbox
+that bypasses tenant incident/SLO preferences and requires a validated public
+action base URL plus an identity token key. They do not store recipient
+addresses or plaintext tokens and are documented in
+[identity-lifecycle-security.md](identity-lifecycle-security.md).
+
 ## Public incident updates
 
 Owners and admins can publish short, append-only incident updates:
