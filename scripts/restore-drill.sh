@@ -14,13 +14,14 @@ fi
 # Refuse an accidental in-place restore. Compare parsed host/database components,
 # not raw URLs, so harmless query-string differences cannot bypass the guard.
 python - "$DATABASE_URL_UNPOOLED" "$RESTORE_DATABASE_URL" <<'PY'
+import re
 import sys
 from urllib.parse import urlsplit
 
 def target(value: str) -> tuple[str, int | None, str]:
     parsed = urlsplit(value)
     return (
-        (parsed.hostname or "").lower(),
+        re.sub(r"-pooler(?=\\.)", "", (parsed.hostname or "").lower()),
         parsed.port,
         parsed.path.lstrip("/"),
     )
