@@ -149,24 +149,14 @@ jobs:
           else:
               raise RuntimeError("Prometheus did not become ready in time")
 
-          # 2. Verify unauthenticated and invalid-token requests fail on /metrics
+          # 2. Verify host-side Docker bridge request is rejected (403 unauthorized network client)
           try:
               urllib.request.urlopen("http://127.0.0.1:8000/metrics", timeout=2)
-              raise AssertionError("Expected 401 for unauthenticated /metrics")
-          except urllib.error.HTTPError as exc:
-              assert exc.code == 401
-
-          bad_req = urllib.request.Request(
-              "http://127.0.0.1:8000/metrics",
-              headers={"Authorization": "Bearer wrong-token"},
-          )
-          try:
-              urllib.request.urlopen(bad_req, timeout=2)
-              raise AssertionError("Expected 403 for invalid /metrics token")
+              raise AssertionError("Expected 403 for host bridge /metrics request")
           except urllib.error.HTTPError as exc:
               assert exc.code == 403
 
-          # 3. Wait for Prometheus to scrape both api and worker targets cleanly
+          # 3. Wait for Prometheus (172.30.10.10) to scrape both api and worker targets cleanly
           deadline = time.time() + 45
           while time.time() < deadline:
               with urllib.request.urlopen("http://127.0.0.1:9090/api/v1/targets", timeout=3) as r:
@@ -184,6 +174,36 @@ jobs:
           total_rules = sum(len(g["rules"]) for g in groups)
           assert len(groups) == 3, f"Expected 3 rule groups, got {len(groups)}"
           assert total_rules == 16, f"Expected 16 rules, got {total_rules}"
+          PY
+          # 5. Verify token enforcement (401 missing, 403 invalid, 200 valid) from allowed loopback
+          docker compose exec -T api python - <<'PY'
+          import urllib.error
+          import urllib.request
+
+          try:
+              urllib.request.urlopen("http://127.0.0.1:8000/metrics", timeout=2)
+              raise AssertionError("Expected 401 for missing token")
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 401
+
+          bad_req = urllib.request.Request(
+              "http://127.0.0.1:8000/metrics",
+              headers={"Authorization": "Bearer wrong-token"},
+          )
+          try:
+              urllib.request.urlopen(bad_req, timeout=2)
+              raise AssertionError("Expected 403 for invalid token")
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 403
+
+          ok_req = urllib.request.Request(
+              "http://127.0.0.1:8000/metrics",
+              headers={"Authorization": "Bearer ci-runtime-metrics-token"},
+          )
+          with urllib.request.urlopen(ok_req, timeout=2) as resp:
+              assert resp.status == 200
+              body = resp.read().decode("utf-8")
+              assert "ognivar_database_ready 1.0" in body
           PY
           if docker compose port worker 9101 >/dev/null 2>&1; then
             echo "Worker metrics port must not be published publicly." >&2
