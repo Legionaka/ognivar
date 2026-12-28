@@ -103,6 +103,6 @@ def test_custom_engine_url_does_not_leak_database_password_in_repr():
     engine = build_engine("postgresql+psycopg://user:secret-password@localhost/ognivar")
     try:
         assert "secret-password" not in str(engine.url)
-        assert make_url(str(engine.url)).password == "secret-password"
+        assert engine.url.password == "secret-password"
     finally:
         engine.dispose()
