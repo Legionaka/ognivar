@@ -692,6 +692,33 @@ def test_mfa_enrollment_pending_rotation_status_confirm_and_leakage(
     _use_bearer(client, owner["token"])
     user_id = owner["user"]["id"]
 
+    # Enrollment requires fresh proof of the account password, not merely a live session.
+    wrong_password_enrollment = client.post(
+        "/api/v1/auth/mfa/enrollment",
+        json={"password": "incorrect-password"},
+    )
+    assert wrong_password_enrollment.status_code == 401
+    assert wrong_password_enrollment.json() == {"detail": "Invalid credentials"}
+    assert _count(session_factory, MFACredential, MFACredential.user_id == user_id) == 0
+
+    second_session = _add_session(
+        session_factory,
+        frozen_clock,
+        user_id=user_id,
+        token="owner-enroll-second-session",
+    )
+    unrelated_user = _create_user(
+        session_factory,
+        frozen_clock,
+        email="unrelated-enroll@example.com",
+    )
+    unrelated_session = _add_session(
+        session_factory,
+        frozen_clock,
+        user_id=unrelated_user["id"],
+        token="unrelated-enroll-session",
+    )
+
     initial_status = client.get("/api/v1/auth/mfa/status")
     assert initial_status.status_code == 200
     assert initial_status.json() == {
@@ -702,7 +729,7 @@ def test_mfa_enrollment_pending_rotation_status_confirm_and_leakage(
     }
     _assert_no_store(initial_status)
 
-    first_enrollment = client.post("/api/v1/auth/mfa/enrollment")
+    first_enrollment = client.post("/api/v1/auth/mfa/enrollment", json={"password": PASSWORD})
     assert first_enrollment.status_code == 200, first_enrollment.text
     _assert_no_store(first_enrollment)
     first_body = first_enrollment.json()
@@ -738,7 +765,7 @@ def test_mfa_enrollment_pending_rotation_status_confirm_and_leakage(
     assert len(start_audits) == 1
     assert start_audits[0]["details"] == {"method": "totp"}
 
-    second_enrollment = client.post("/api/v1/auth/mfa/enrollment")
+    second_enrollment = client.post("/api/v1/auth/mfa/enrollment", json={"password": PASSWORD})
     assert second_enrollment.status_code == 200, second_enrollment.text
     second_secret = second_enrollment.json()["secret"]
     assert second_secret != first_secret
@@ -765,6 +792,39 @@ def test_mfa_enrollment_pending_rotation_status_confirm_and_leakage(
     assert confirmed.status_code == 200, confirmed.text
     _assert_no_store(confirmed)
     confirmed_body = confirmed.json()
+
+    # MFA activation revokes every session for this global account, but no other account.
+    assert _count(
+        session_factory,
+        UserSession,
+        UserSession.user_id == user_id,
+        UserSession.revoked_at.is_(None),
+    ) == 0
+    assert _count(
+        session_factory,
+        UserSession,
+        UserSession.user_id == unrelated_user["id"],
+        UserSession.revoked_at.is_(None),
+    ) == 1
+    with session_factory() as session:
+        revoked_sessions = list(
+            session.scalars(select(UserSession).where(UserSession.user_id == user_id))
+        )
+        assert len(revoked_sessions) == 2
+        assert all(row.revoked_at is not None for row in revoked_sessions)
+
+    # A new session is issued only after completing the second factor.
+    _anonymous(client)
+    mfa_login = _login(client, email="owner-enroll@example.com", password=PASSWORD)
+    assert mfa_login.status_code == 200, mfa_login.text
+    assert mfa_login.json()["mfa_required"] is True
+    reauthenticated = _verify(
+        client,
+        mfa_login.json()["challenge_token"],
+        _code(second_secret, frozen_clock, offset_seconds=30),
+    )
+    assert reauthenticated.status_code == 200, reauthenticated.text
+    _use_bearer(client, reauthenticated.json()["token"])
     assert confirmed_body["mfa_enabled"] is True
     assert _parse_iso(confirmed_body["enabled_at"]) == frozen_clock.current
     assert len(confirmed_body["recovery_codes"]) == 10
@@ -797,7 +857,7 @@ def test_mfa_enrollment_pending_rotation_status_confirm_and_leakage(
     _assert_not_stored(session_factory, sensitive_values)
     enabled_audits = _audit_events(session_factory, "mfa.enabled")
     assert len(enabled_audits) == 1
-    assert enabled_audits[0]["details"] == {"method": "totp", "recovery_code_count": 10}
+    assert enabled_audits[0]["details"] == {"method": "totp", "recovery_code_count": 10, "sessions_revoked": 2}
     assert all(code not in str(enabled_audits[0]["details"]) for code in sensitive_values)
 
     enabled_status = client.get("/api/v1/auth/mfa/status")
@@ -811,7 +871,7 @@ def test_mfa_enrollment_pending_rotation_status_confirm_and_leakage(
     assert second_secret not in enabled_status.text
     assert all(code not in enabled_status.text for code in confirmed_body["recovery_codes"])
 
-    repeat_enrollment = client.post("/api/v1/auth/mfa/enrollment")
+    repeat_enrollment = client.post("/api/v1/auth/mfa/enrollment", json={"password": PASSWORD})
     assert repeat_enrollment.status_code == 409
     assert repeat_enrollment.json() == {"detail": "Multi-factor authentication is already enabled"}
     repeat_confirm = client.post(
@@ -855,7 +915,7 @@ def test_mfa_enrollment_pending_rotation_status_confirm_and_leakage(
 
 def test_mfa_management_endpoints_require_user_session_and_reject_api_keys(client):
     endpoints = [
-        ("POST", "/api/v1/auth/mfa/enrollment", None),
+        ("POST", "/api/v1/auth/mfa/enrollment", {"password": PASSWORD}),
         (
             "POST",
             "/api/v1/auth/mfa/enrollment/confirm",
@@ -1524,14 +1584,14 @@ def test_mfa_management_missing_key_fails_closed(
     _reload_settings()
 
     _use_bearer(client, pending_session)
-    enrollment_unavailable = client.post("/api/v1/auth/mfa/enrollment")
+    enrollment_unavailable = client.post("/api/v1/auth/mfa/enrollment", json={"password": PASSWORD})
     _assert_mfa_unavailable(enrollment_unavailable)
     assert _count(session_factory, MFACredential) == 0
     assert _audit_events(session_factory, "mfa.enrollment_started") == []
 
     monkeypatch.setenv("OGNIVAR_MFA_ENCRYPTION_KEY", TEST_ENCRYPTION_KEY)
     _reload_settings()
-    started = client.post("/api/v1/auth/mfa/enrollment")
+    started = client.post("/api/v1/auth/mfa/enrollment", json={"password": PASSWORD})
     assert started.status_code == 200, started.text
     pending_secret = started.json()["secret"]
     monkeypatch.delenv("OGNIVAR_MFA_ENCRYPTION_KEY")
@@ -2640,10 +2700,10 @@ def test_mfa_enrollment_and_confirm_account_rate_limits_and_bucket_privacy(
 
     secrets: list[str] = []
     for _ in range(5):
-        response = client.post("/api/v1/auth/mfa/enrollment")
+        response = client.post("/api/v1/auth/mfa/enrollment", json={"password": PASSWORD})
         assert response.status_code == 200, response.text
         secrets.append(response.json()["secret"])
-    limited_enrollment = client.post("/api/v1/auth/mfa/enrollment")
+    limited_enrollment = client.post("/api/v1/auth/mfa/enrollment", json={"password": PASSWORD})
     assert limited_enrollment.status_code == 429
     assert limited_enrollment.json() == {"detail": "Too many requests. Try again later."}
     assert int(limited_enrollment.headers["Retry-After"]) >= 1
