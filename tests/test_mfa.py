@@ -712,7 +712,7 @@ def test_mfa_enrollment_pending_rotation_status_confirm_and_leakage(
         frozen_clock,
         email="unrelated-enroll@example.com",
     )
-    unrelated_session = _add_session(
+    _add_session(
         session_factory,
         frozen_clock,
         user_id=unrelated_user["id"],
@@ -776,9 +776,17 @@ def test_mfa_enrollment_pending_rotation_status_confirm_and_leakage(
         assert credential.secret_ciphertext != first_ciphertext
     _assert_not_stored(session_factory, [first_secret, second_secret])
 
+    wrong_password_confirm = client.post(
+        "/api/v1/auth/mfa/enrollment/confirm",
+        json={"password": "incorrect-password", "code": _code(second_secret, frozen_clock)},
+    )
+    assert wrong_password_confirm.status_code == 401
+    assert wrong_password_confirm.json() == {"detail": "Invalid credentials"}
+    assert _count(session_factory, MFARecoveryCode) == 0
+
     old_secret_confirm = client.post(
         "/api/v1/auth/mfa/enrollment/confirm",
-        json={"code": _code(first_secret, frozen_clock)},
+        json={"password": PASSWORD, "code": _code(first_secret, frozen_clock)},
     )
     assert old_secret_confirm.status_code == 400
     assert old_secret_confirm.json() == {"detail": "Invalid authentication code"}
@@ -787,7 +795,7 @@ def test_mfa_enrollment_pending_rotation_status_confirm_and_leakage(
     confirm_code = _code(second_secret, frozen_clock)
     confirmed = client.post(
         "/api/v1/auth/mfa/enrollment/confirm",
-        json={"code": confirm_code},
+        json={"password": PASSWORD, "code": confirm_code},
     )
     assert confirmed.status_code == 200, confirmed.text
     _assert_no_store(confirmed)
@@ -876,7 +884,7 @@ def test_mfa_enrollment_pending_rotation_status_confirm_and_leakage(
     assert repeat_enrollment.json() == {"detail": "Multi-factor authentication is already enabled"}
     repeat_confirm = client.post(
         "/api/v1/auth/mfa/enrollment/confirm",
-        json={"code": confirm_code},
+        json={"password": PASSWORD, "code": confirm_code},
     )
     assert repeat_confirm.status_code == 409
     assert repeat_confirm.json() == {"detail": "Multi-factor authentication is already enabled"}
@@ -919,7 +927,7 @@ def test_mfa_management_endpoints_require_user_session_and_reject_api_keys(clien
         (
             "POST",
             "/api/v1/auth/mfa/enrollment/confirm",
-            {"code": "123456"},
+            {"password": PASSWORD, "code": "123456"},
         ),
         ("GET", "/api/v1/auth/mfa/status", None),
         (
@@ -969,7 +977,7 @@ def test_mfa_management_not_enabled_conflicts_and_status(client, session_factory
 
     confirm_response = client.post(
         "/api/v1/auth/mfa/enrollment/confirm",
-        json={"code": "123456"},
+        json={"password": PASSWORD, "code": "123456"},
     )
     assert confirm_response.status_code == 409
     assert confirm_response.json() == {"detail": "MFA enrollment has not been started"}
@@ -1598,7 +1606,7 @@ def test_mfa_management_missing_key_fails_closed(
     _reload_settings()
     confirm_unavailable = client.post(
         "/api/v1/auth/mfa/enrollment/confirm",
-        json={"code": _code(pending_secret, frozen_clock)},
+        json={"password": PASSWORD, "code": _code(pending_secret, frozen_clock)},
     )
     _assert_mfa_unavailable(confirm_unavailable)
     with session_factory() as session:
@@ -2719,13 +2727,13 @@ def test_mfa_enrollment_and_confirm_account_rate_limits_and_bucket_privacy(
     for _ in range(5):
         response = client.post(
             "/api/v1/auth/mfa/enrollment/confirm",
-            json={"code": INVALID_LONG_CODE},
+            json={"password": PASSWORD, "code": INVALID_LONG_CODE},
         )
         assert response.status_code == 400
         assert response.json() == {"detail": "Invalid authentication code"}
     limited_confirm = client.post(
         "/api/v1/auth/mfa/enrollment/confirm",
-        json={"code": INVALID_LONG_CODE},
+        json={"password": PASSWORD, "code": INVALID_LONG_CODE},
     )
     assert limited_confirm.status_code == 429
     assert limited_confirm.json() == {"detail": "Too many requests. Try again later."}
