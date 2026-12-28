@@ -1,5 +1,6 @@
 """Opt-in email notification enqueueing and Resend-compatible HTTPS delivery."""
 
+import hashlib
 import json
 from datetime import datetime
 
@@ -43,24 +44,30 @@ def _enqueue(
     )
     enqueued = 0
     payload = {"subject": subject[:180], "text": text_body[:8000]}
-    existing_recipients = set(
+    recipient_keys = {
+        user_id: (
+            f"{idempotency_key}:"
+            f"{hashlib.sha256(f'{idempotency_key}:{user_id}'.encode()).hexdigest()[:32]}"
+        )
+        for user_id in recipients
+    }
+    existing_keys = set(
         session.scalars(
-            select(EmailNotificationDelivery.recipient_user_id).where(
+            select(EmailNotificationDelivery.idempotency_key).where(
                 EmailNotificationDelivery.organization_id == organization_id,
-                EmailNotificationDelivery.idempotency_key == idempotency_key,
+                EmailNotificationDelivery.idempotency_key.in_(recipient_keys.values()),
             )
         )
     )
-    for recipient_user_id in recipients:
-        if recipient_user_id in existing_recipients:
+    for recipient_user_id, recipient_idempotency_key in recipient_keys.items():
+        if recipient_idempotency_key in existing_keys:
             continue
-        existing_recipients.add(recipient_user_id)
         session.add(
             EmailNotificationDelivery(
                 organization_id=organization_id,
                 recipient_user_id=recipient_user_id,
                 event_type=event_type,
-                idempotency_key=idempotency_key,
+                idempotency_key=recipient_idempotency_key,
                 payload=payload,
                 status="queued",
                 attempt_count=0,
@@ -79,6 +86,8 @@ def enqueue_incident_email_event(
     service_name: str,
     event_type: str,
     occurred_at: datetime,
+    *,
+    idempotency_suffix: str | None = None,
 ) -> int:
     """Queue minimal lifecycle messages for users who explicitly opted in."""
     labels = {
@@ -93,6 +102,8 @@ def enqueue_incident_email_event(
 
     public_event = event_type
     idempotency_key = f"{incident.id}:{public_event}"
+    if idempotency_suffix is not None:
+        idempotency_key = f"{idempotency_key}:{idempotency_suffix}"
     subject = f"[OGNIVAR] {service_name}: incident {label}"
     text_body = (
         f"OGNIVAR Monitor incident update\n\n"

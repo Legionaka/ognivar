@@ -148,7 +148,8 @@ def test_opted_in_incident_email_uses_live_address_and_durable_delivery(
     assert "Communications API" in subject
     assert "incident opened" in subject
     assert "PRIVATE_CHECK_ERROR" not in text_body
-    assert idempotency_key == f"{incident_id}:incident.opened"
+    assert idempotency_key.startswith(f"{incident_id}:incident.opened:")
+    assert len(idempotency_key.rsplit(":", 1)[-1]) == 32
     assert timeout > 0
 
     with session_factory() as session:

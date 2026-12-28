@@ -94,7 +94,14 @@ def enqueue_incident_event(
             )
         )
         enqueued += 1
-    enqueue_incident_email_event(session, incident, service_name, event_type, occurred_at)
+    enqueue_incident_email_event(
+        session,
+        incident,
+        service_name,
+        event_type,
+        occurred_at,
+        idempotency_suffix=idempotency_suffix,
+    )
     return enqueued
 
 
