@@ -8,6 +8,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.config import get_settings
 from app.email_notifications import email_delivery_configured, send_email
+from app.metrics import active_worker_metrics
 from app.models import EmailNotificationDelivery, EmailNotificationPreference, User
 
 
@@ -53,6 +54,7 @@ def process_one_email_notification(
             delivery.locked_at = None
             delivery.updated_at = now
             session.commit()
+            active_worker_metrics.get().record_job("email_notification", "permanent_failure")
             return True
 
         preference = session.scalar(
@@ -80,6 +82,7 @@ def process_one_email_notification(
             delivery.locked_at = None
             delivery.updated_at = now
             session.commit()
+            active_worker_metrics.get().record_job("email_notification", "cancelled")
             return True
 
         delivery_id = delivery.id
@@ -120,6 +123,7 @@ def process_one_email_notification(
             or current.status != "delivering"
             or current.attempt_count != attempt_number
         ):
+            active_worker_metrics.get().record_job("email_notification", "stale")
             return True
 
         current.locked_at = None
@@ -129,13 +133,16 @@ def process_one_email_notification(
             current.status = "delivered"
             current.delivered_at = finished_at
             current.last_error = None
+            active_worker_metrics.get().record_job("email_notification", "success")
         else:
             current.last_error = error[:120]
             if current.attempt_count >= max_attempts:
                 current.status = "dead"
+                active_worker_metrics.get().record_job("email_notification", "permanent_failure")
             else:
                 delay_seconds = min(15 * (2 ** (current.attempt_count - 1)), 3600)
                 current.status = "queued"
                 current.available_at = finished_at + timedelta(seconds=delay_seconds)
+                active_worker_metrics.get().record_job("email_notification", "retryable_failure")
         session.commit()
     return True

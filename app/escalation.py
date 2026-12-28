@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 
+from app.metrics import active_worker_metrics
 from app.models import (
     AuditEvent,
     Incident,
@@ -254,6 +255,7 @@ def process_one_escalation(
                 )
                 cancel_incident_escalation(session, incident, now, reason)
                 session.commit()
+                active_worker_metrics.get().record_job("escalation", "cancelled")
                 return True
 
             policy = session.scalar(
@@ -267,6 +269,7 @@ def process_one_escalation(
             if policy is None or not policy.enabled:
                 cancel_incident_escalation(session, incident, now, "policy_disabled")
                 session.commit()
+                active_worker_metrics.get().record_job("escalation", "cancelled")
                 return True
 
             step = next(
@@ -293,6 +296,7 @@ def process_one_escalation(
                     )
                 )
                 session.commit()
+                active_worker_metrics.get().record_job("escalation", "success")
                 return True
 
             schedule = session.scalar(
@@ -395,6 +399,7 @@ def process_one_escalation(
                 escalation.next_escalation_at = now + timedelta(seconds=next_step.delay_seconds)
             escalation.updated_at = now
             session.commit()
+            active_worker_metrics.get().record_job("escalation", "success")
             return True
 
     return False

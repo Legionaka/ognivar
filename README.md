@@ -84,7 +84,7 @@ Then run:
 docker compose up --build
 ```
 
-The API is available at `http://localhost:8000`. Process liveness is available at `/health`, database readiness at `/ready`, and OpenAPI documentation at `http://localhost:8000/docs`. These local-development instructions are not a production deployment recipe; complete the [production-readiness checklist](docs/production-readiness.md) before internet exposure.
+The API is available at `http://localhost:8000`. Process liveness is available at `/health`, database readiness at `/ready`, Prometheus operational metrics at `/metrics` (restricted to loopback by default; see [docs/operations-runbook.md](docs/operations-runbook.md)), and OpenAPI documentation at `http://localhost:8000/docs`. These local-development instructions are not a production deployment recipe; complete the [production-readiness checklist](docs/production-readiness.md) before internet exposure.
 
 ## First-time provisioning
 

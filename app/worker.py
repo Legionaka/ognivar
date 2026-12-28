@@ -19,6 +19,12 @@ from app.escalation import (
     process_one_escalation,
     start_incident_escalation,
 )
+from app.metrics import (
+    WorkerMetrics,
+    active_worker_metrics,
+    start_worker_metrics_server,
+    worker_metrics,
+)
 from app.models import AuditEvent, CheckJob, Incident, IncidentEvent, Service, ServiceCheck
 from app.monitor import CheckResult, check_url
 from app.notification_worker import process_one_notification
@@ -42,6 +48,16 @@ class WorkerRunSummary:
     evaluated_slo_alert_policies: int
     elapsed_seconds: float
     time_budget_exhausted: bool
+
+
+def _safe_record_job(category: str, outcome: str, count: int = 1) -> None:
+    try:
+        active_worker_metrics.get().record_job(category, outcome, count)
+    except Exception as exc:
+        logger.warning(
+            "worker_metrics_record_failed",
+            extra={"event": "metrics.worker.record_failed", "error_type": type(exc).__name__},
+        )
 
 
 def _update_flapping_state(session, service: Service, observed_at: datetime) -> None:
@@ -108,6 +124,7 @@ def schedule_due_checks(session_factory: sessionmaker, batch_size: int = 50) -> 
             service.next_check_at = now + timedelta(seconds=service.monitor_interval_seconds)
             service.updated_at = now
         session.commit()
+        _safe_record_job("check_schedule", "success", len(services))
         return len(services)
 
 
@@ -137,6 +154,7 @@ def process_one_job(
             job.last_error = "Service no longer exists"
             job.completed_at = now
             session.commit()
+            _safe_record_job("check_job", "permanent_failure")
             return True
         job_id = job.id
         job.status = "running"
@@ -155,6 +173,7 @@ def process_one_job(
             job = session.scalar(select(CheckJob).where(CheckJob.id == job_id).with_for_update())
             if job is None or job.status != "running" or job.attempt_count != attempt_number:
                 # A newer worker reclaimed this lease; discard this stale result.
+                _safe_record_job("check_job", "stale")
                 return True
 
             service = session.scalar(
@@ -327,6 +346,10 @@ def process_one_job(
                 job.completed_at = finished_at
                 job.locked_at = None
             session.commit()
+        if service is not None:
+            _safe_record_job("check_job", "success")
+        else:
+            _safe_record_job("check_job", "permanent_failure")
         logger.info(
             "Processed monitor job %s for service %s: %s",
             job_id,
@@ -335,18 +358,21 @@ def process_one_job(
         )
     except Exception as exc:  # worker crash recovery; never log target URL or secrets
         logger.exception("Monitor job %s failed unexpectedly", job_id)
+        outcome = "retryable_failure"
         with session_factory() as session:
             job = session.scalar(select(CheckJob).where(CheckJob.id == job_id).with_for_update())
             if job is not None and job.status == "running" and job.attempt_count == attempt_number:
                 if job.attempt_count >= 3:
                     job.status = "failed"
                     job.completed_at = datetime.now(UTC)
+                    outcome = "permanent_failure"
                 else:
                     job.status = "queued"
                     job.run_after = datetime.now(UTC) + timedelta(seconds=job.attempt_count * 15)
                 job.last_error = type(exc).__name__
                 job.locked_at = None
                 session.commit()
+        _safe_record_job("check_job", outcome)
     return True
 
 
@@ -360,6 +386,7 @@ def run_once(
     max_slo_alert_policies: int = 10,
     max_runtime_seconds: float = 45.0,
     checker: Callable[[str, float], CheckResult] = check_url,
+    metrics: WorkerMetrics | None = None,
 ) -> WorkerRunSummary:
     """Schedule due checks and process bounded batches without entering a polling loop."""
     if (
@@ -374,179 +401,267 @@ def run_once(
         raise ValueError("Worker runtime budget must be greater than zero")
 
     settings = get_settings()
+    active_metrics = metrics or worker_metrics
+    staleness_seconds = max(
+        float(settings.worker_lease_seconds),
+        float(getattr(settings, "worker_poll_seconds", 2.0)) * 5.0,
+    )
+    token = active_worker_metrics.set(active_metrics)
     started_at = time.monotonic()
     deadline = started_at + max_runtime_seconds
-    pruned_telemetry_points = prune_expired_telemetry(
-        session_factory,
-        retention_days=settings.telemetry_retention_days,
-        batch_size=1000,
-    )
-    if pruned_telemetry_points:
-        logger.info("Pruned %s expired telemetry points", pruned_telemetry_points)
-    pruned_rate_limit_buckets = prune_expired_rate_limits(session_factory, batch_size=1000)
-    if pruned_rate_limit_buckets:
-        logger.info("Pruned %s expired rate-limit buckets", pruned_rate_limit_buckets)
-    evaluated_slo_alert_policies = evaluate_due_slo_alerts(
-        session_factory,
-        batch_size=max_slo_alert_policies,
-    )
-    scheduled_checks = schedule_due_checks(session_factory, settings.max_check_batch)
-    processed_check_jobs = 0
-    processed_notifications = 0
-    processed_email_notifications = 0
-    processed_escalations = 0
+    try:
+        pruned_telemetry_points = prune_expired_telemetry(
+            session_factory,
+            retention_days=settings.telemetry_retention_days,
+            batch_size=1000,
+        )
+        if pruned_telemetry_points:
+            logger.info("Pruned %s expired telemetry points", pruned_telemetry_points)
+        pruned_rate_limit_buckets = prune_expired_rate_limits(session_factory, batch_size=1000)
+        if pruned_rate_limit_buckets:
+            logger.info("Pruned %s expired rate-limit buckets", pruned_rate_limit_buckets)
+        evaluated_slo_alert_policies = evaluate_due_slo_alerts(
+            session_factory,
+            batch_size=max_slo_alert_policies,
+        )
+        if evaluated_slo_alert_policies:
+            _safe_record_job("slo_alert_evaluation", "success", evaluated_slo_alert_policies)
+        scheduled_checks = schedule_due_checks(session_factory, settings.max_check_batch)
+        processed_check_jobs = 0
+        processed_notifications = 0
+        processed_email_notifications = 0
+        processed_escalations = 0
 
-    while time.monotonic() < deadline:
-        made_progress = False
+        while time.monotonic() < deadline:
+            made_progress = False
 
-        if processed_check_jobs < max_check_jobs:
-            processed = process_one_job(
-                session_factory,
-                checker=checker,
-                lease_seconds=settings.worker_lease_seconds,
+            if processed_check_jobs < max_check_jobs:
+                processed = process_one_job(
+                    session_factory,
+                    checker=checker,
+                    lease_seconds=settings.worker_lease_seconds,
+                )
+                if processed:
+                    processed_check_jobs += 1
+                    made_progress = True
+
+            if time.monotonic() >= deadline:
+                break
+
+            if processed_escalations < max_escalation_jobs:
+                processed = process_one_escalation(session_factory)
+                if processed:
+                    processed_escalations += 1
+                    made_progress = True
+
+            if time.monotonic() >= deadline:
+                break
+
+            if processed_notifications < max_notification_jobs:
+                processed = process_one_notification(
+                    session_factory,
+                    lease_seconds=settings.worker_lease_seconds,
+                )
+                if processed:
+                    processed_notifications += 1
+                    made_progress = True
+
+            if time.monotonic() >= deadline:
+                break
+
+            if processed_email_notifications < max_email_notification_jobs:
+                processed = process_one_email_notification(
+                    session_factory,
+                    lease_seconds=settings.worker_lease_seconds,
+                )
+                if processed:
+                    processed_email_notifications += 1
+                    made_progress = True
+
+            if not made_progress:
+                break
+
+        elapsed_seconds = time.monotonic() - started_at
+        any_work = bool(
+            scheduled_checks
+            or evaluated_slo_alert_policies
+            or processed_check_jobs
+            or processed_notifications
+            or processed_email_notifications
+            or processed_escalations
+        )
+        try:
+            active_metrics.record_cycle_success(
+                mode="one_shot",
+                duration_seconds=elapsed_seconds,
+                made_progress=any_work,
+                staleness_seconds=staleness_seconds,
             )
-            if processed:
-                processed_check_jobs += 1
-                made_progress = True
-
-        if time.monotonic() >= deadline:
-            break
-
-        if processed_escalations < max_escalation_jobs:
-            processed = process_one_escalation(session_factory)
-            if processed:
-                processed_escalations += 1
-                made_progress = True
-
-        if time.monotonic() >= deadline:
-            break
-
-        if processed_notifications < max_notification_jobs:
-            processed = process_one_notification(
-                session_factory,
-                lease_seconds=settings.worker_lease_seconds,
+        except Exception as exc:
+            logger.warning(
+                "worker_metrics_record_failed",
+                extra={"event": "metrics.worker.record_failed", "error_type": type(exc).__name__},
             )
-            if processed:
-                processed_notifications += 1
-                made_progress = True
-
-        if time.monotonic() >= deadline:
-            break
-
-        if processed_email_notifications < max_email_notification_jobs:
-            processed = process_one_email_notification(
-                session_factory,
-                lease_seconds=settings.worker_lease_seconds,
+        return WorkerRunSummary(
+            scheduled_checks=scheduled_checks,
+            processed_check_jobs=processed_check_jobs,
+            processed_notifications=processed_notifications,
+            processed_email_notifications=processed_email_notifications,
+            processed_escalations=processed_escalations,
+            evaluated_slo_alert_policies=evaluated_slo_alert_policies,
+            elapsed_seconds=elapsed_seconds,
+            time_budget_exhausted=elapsed_seconds >= max_runtime_seconds,
+        )
+    except Exception:
+        try:
+            active_metrics.record_cycle_failure(
+                mode="one_shot",
+                duration_seconds=time.monotonic() - started_at,
+                staleness_seconds=staleness_seconds,
             )
-            if processed:
-                processed_email_notifications += 1
-                made_progress = True
-
-        if not made_progress:
-            break
-
-    elapsed_seconds = time.monotonic() - started_at
-    return WorkerRunSummary(
-        scheduled_checks=scheduled_checks,
-        processed_check_jobs=processed_check_jobs,
-        processed_notifications=processed_notifications,
-        processed_email_notifications=processed_email_notifications,
-        processed_escalations=processed_escalations,
-        evaluated_slo_alert_policies=evaluated_slo_alert_policies,
-        elapsed_seconds=elapsed_seconds,
-        time_budget_exhausted=elapsed_seconds >= max_runtime_seconds,
-    )
+        except Exception as exc:
+            logger.warning(
+                "worker_metrics_record_failed",
+                extra={"event": "metrics.worker.record_failed", "error_type": type(exc).__name__},
+            )
+        raise
+    finally:
+        active_worker_metrics.reset(token)
 
 
 def run_forever(
     stop_event: Event | None = None,
     session_factory: sessionmaker = SessionLocal,
+    metrics: WorkerMetrics | None = None,
 ) -> None:
     """Poll and process durable work until a shutdown signal is requested."""
     settings = get_settings()
     stop_event = stop_event or Event()
+    active_metrics = metrics or worker_metrics
+    staleness_seconds = max(
+        float(settings.worker_lease_seconds),
+        float(getattr(settings, "worker_poll_seconds", 2.0)) * 5.0,
+    )
+    token = active_worker_metrics.set(active_metrics)
     logger.info("OGNIVAR Monitor worker started")
     last_telemetry_cleanup = 0.0
     last_rate_limit_cleanup = 0.0
-    while not stop_event.is_set():
-        cycle_started = time.monotonic()
-        try:
-            now_monotonic = cycle_started
-            if now_monotonic - last_telemetry_cleanup >= 300:
-                pruned = prune_expired_telemetry(
+    try:
+        while not stop_event.is_set():
+            cycle_started = time.monotonic()
+            try:
+                now_monotonic = cycle_started
+                if now_monotonic - last_telemetry_cleanup >= 300:
+                    pruned = prune_expired_telemetry(
+                        session_factory,
+                        retention_days=settings.telemetry_retention_days,
+                        batch_size=1000,
+                    )
+                    last_telemetry_cleanup = time.monotonic()
+                    if pruned:
+                        logger.info("Pruned %s expired telemetry points", pruned)
+                if now_monotonic - last_rate_limit_cleanup >= 300:
+                    pruned_rate_limits = prune_expired_rate_limits(session_factory, batch_size=1000)
+                    last_rate_limit_cleanup = now_monotonic
+                    if pruned_rate_limits:
+                        logger.info("Pruned %s expired rate-limit buckets", pruned_rate_limits)
+                scheduled = schedule_due_checks(session_factory, settings.max_check_batch)
+                evaluated = evaluate_due_slo_alerts(
                     session_factory,
-                    retention_days=settings.telemetry_retention_days,
-                    batch_size=1000,
+                    batch_size=settings.max_check_batch,
                 )
-                last_telemetry_cleanup = time.monotonic()
-                if pruned:
-                    logger.info("Pruned %s expired telemetry points", pruned)
-            if now_monotonic - last_rate_limit_cleanup >= 300:
-                pruned_rate_limits = prune_expired_rate_limits(session_factory, batch_size=1000)
-                last_rate_limit_cleanup = now_monotonic
-                if pruned_rate_limits:
-                    logger.info("Pruned %s expired rate-limit buckets", pruned_rate_limits)
-            scheduled = schedule_due_checks(session_factory, settings.max_check_batch)
-            evaluated = evaluate_due_slo_alerts(
-                session_factory,
-                batch_size=settings.max_check_batch,
-            )
-            if stop_event.is_set():
-                break
-            processed = process_one_job(
-                session_factory, lease_seconds=settings.worker_lease_seconds
-            )
-            if stop_event.is_set():
-                break
-            escalation_processed = process_one_escalation(session_factory)
-            if stop_event.is_set():
-                break
-            notification_processed = process_one_notification(
-                session_factory, lease_seconds=settings.worker_lease_seconds
-            )
-            if stop_event.is_set():
-                break
-            email_notification_processed = process_one_email_notification(
-                session_factory, lease_seconds=settings.worker_lease_seconds
-            )
-        except Exception:
-            # Keep polling after temporary failures, but retain the traceback and
-            # cycle context so operators can diagnose the failure without exposing
-            # request payloads, target URLs or credential values.
-            logger.exception(
-                "Worker cycle failed; retrying in %.1f seconds",
-                settings.worker_poll_seconds,
-            )
-            stop_event.wait(settings.worker_poll_seconds)
-            continue
+                if evaluated:
+                    _safe_record_job("slo_alert_evaluation", "success", evaluated)
+                if stop_event.is_set():
+                    break
+                processed = process_one_job(
+                    session_factory, lease_seconds=settings.worker_lease_seconds
+                )
+                if stop_event.is_set():
+                    break
+                escalation_processed = process_one_escalation(session_factory)
+                if stop_event.is_set():
+                    break
+                notification_processed = process_one_notification(
+                    session_factory, lease_seconds=settings.worker_lease_seconds
+                )
+                if stop_event.is_set():
+                    break
+                email_notification_processed = process_one_email_notification(
+                    session_factory, lease_seconds=settings.worker_lease_seconds
+                )
+            except Exception:
+                # Keep polling after temporary failures, but retain the traceback and
+                # cycle context so operators can diagnose the failure without exposing
+                # request payloads, target URLs or credential values.
+                try:
+                    active_metrics.record_cycle_failure(
+                        mode="continuous",
+                        duration_seconds=time.monotonic() - cycle_started,
+                        staleness_seconds=staleness_seconds,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "worker_metrics_record_failed",
+                        extra={
+                            "event": "metrics.worker.record_failed",
+                            "error_type": type(exc).__name__,
+                        },
+                    )
+                logger.exception(
+                    "Worker cycle failed; retrying in %.1f seconds",
+                    settings.worker_poll_seconds,
+                )
+                stop_event.wait(settings.worker_poll_seconds)
+                continue
 
-        if (
-            scheduled
-            or evaluated
-            or processed
-            or notification_processed
-            or email_notification_processed
-            or escalation_processed
-        ):
-            logger.info(
-                "worker_cycle_completed",
-                extra={
-                    "event": "worker.cycle.completed",
-                    "worker_cycle": "continuous",
-                    "scheduled_checks": scheduled,
-                    "processed_check_jobs": int(processed),
-                    "processed_notifications": int(notification_processed),
-                    "processed_email_notifications": int(email_notification_processed),
-                    "processed_escalations": int(escalation_processed),
-                    "evaluated_slo_alert_policies": evaluated,
-                    "elapsed_seconds": round(time.monotonic() - cycle_started, 3),
-                    "time_budget_exhausted": False,
-                },
+            elapsed_seconds = time.monotonic() - cycle_started
+            made_progress = bool(
+                scheduled
+                or evaluated
+                or processed
+                or notification_processed
+                or email_notification_processed
+                or escalation_processed
             )
-        else:
-            stop_event.wait(settings.worker_poll_seconds)
+            try:
+                active_metrics.record_cycle_success(
+                    mode="continuous",
+                    duration_seconds=elapsed_seconds,
+                    made_progress=made_progress,
+                    staleness_seconds=staleness_seconds,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "worker_metrics_record_failed",
+                    extra={
+                        "event": "metrics.worker.record_failed",
+                        "error_type": type(exc).__name__,
+                    },
+                )
 
-    logger.info("OGNIVAR Monitor worker stopped")
+            if made_progress:
+                logger.info(
+                    "worker_cycle_completed",
+                    extra={
+                        "event": "worker.cycle.completed",
+                        "worker_cycle": "continuous",
+                        "scheduled_checks": scheduled,
+                        "processed_check_jobs": int(processed),
+                        "processed_notifications": int(notification_processed),
+                        "processed_email_notifications": int(email_notification_processed),
+                        "processed_escalations": int(escalation_processed),
+                        "evaluated_slo_alert_policies": evaluated,
+                        "elapsed_seconds": round(elapsed_seconds, 3),
+                        "time_budget_exhausted": False,
+                    },
+                )
+            else:
+                stop_event.wait(settings.worker_poll_seconds)
+
+        logger.info("OGNIVAR Monitor worker stopped")
+    finally:
+        active_worker_metrics.reset(token)
 
 
 def main() -> None:
@@ -565,7 +680,21 @@ def main() -> None:
     args = parser.parse_args()
 
     if not args.once:
+        settings = get_settings()
         stop_event = Event()
+        metrics_server = None
+        if settings.worker_metrics_port > 0:
+            staleness_seconds = max(
+                float(settings.worker_lease_seconds), settings.worker_poll_seconds * 5.0
+            )
+            metrics_server = start_worker_metrics_server(
+                host=settings.worker_metrics_host,
+                port=settings.worker_metrics_port,
+                metrics=worker_metrics,
+                staleness_seconds=staleness_seconds,
+                allowed_hosts=settings.metrics_allowed_hosts,
+                metrics_token=settings.metrics_token,
+            )
 
         def request_shutdown(signum: int, _frame: object) -> None:
             logger.info("Received signal %s; finishing the current worker operation", signum)
@@ -576,6 +705,9 @@ def main() -> None:
         try:
             run_forever(stop_event)
         finally:
+            if metrics_server is not None:
+                metrics_server.shutdown()
+                metrics_server.server_close()
             signal.signal(signal.SIGINT, previous_sigint)
             signal.signal(signal.SIGTERM, previous_sigterm)
         return

@@ -6,6 +6,8 @@ from datetime import UTC, datetime
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
+from prometheus_client import CONTENT_TYPE_LATEST
+from prometheus_client.exposition import generate_latest
 from sqlalchemy import case, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
@@ -28,6 +30,12 @@ from app.github import (
 )
 from app.identity import record_audit_event
 from app.identity import router as identity_router
+from app.metrics import (
+    HttpMetrics,
+    build_queue_diagnostics_registry,
+    is_metrics_client_allowed,
+    verify_metrics_bearer_token,
+)
 from app.models import (
     APIKey,
     AuditEvent,
@@ -279,6 +287,7 @@ def create_app() -> FastAPI:
         description="Multi-tenant application health monitoring and reliability API.",
     )
     application.state.rate_limit_session_factory = SessionLocal
+    application.state.http_metrics = HttpMetrics()
     configure_logging("api")
     logger = logging.getLogger("ognivar.api")
 
@@ -331,6 +340,16 @@ def create_app() -> FastAPI:
     async def request_correlation_and_access_log(request: Request, call_next):
         request_id = normalize_request_id(request.headers.get("X-Request-ID"))
         token = request_id_var.set(request_id)
+        http_metrics: HttpMetrics = request.app.state.http_metrics
+        in_progress_incremented = False
+        try:
+            http_metrics.requests_in_progress.inc()
+            in_progress_incremented = True
+        except Exception as exc:
+            logger.warning(
+                "http_metrics_failed",
+                extra={"event": "metrics.http.failed", "error_type": type(exc).__name__},
+            )
         started = time.perf_counter()
         status_code = 500
         try:
@@ -351,7 +370,24 @@ def create_app() -> FastAPI:
             )
             raise
         finally:
-            duration_ms = round((time.perf_counter() - started) * 1000, 2)
+            elapsed_seconds = time.perf_counter() - started
+            try:
+                if in_progress_incremented:
+                    http_metrics.requests_in_progress.dec()
+                matched_route = request.scope.get("route")
+                route_label = getattr(matched_route, "path", None) or "unmatched"
+                http_metrics.observe_request(
+                    method=request.method,
+                    route=route_label,
+                    status_code=status_code,
+                    duration_seconds=elapsed_seconds,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "http_metrics_failed",
+                    extra={"event": "metrics.http.failed", "error_type": type(exc).__name__},
+                )
+            duration_ms = round(elapsed_seconds * 1000, 2)
             logger.info(
                 "request_completed",
                 extra={
@@ -392,6 +428,68 @@ def create_app() -> FastAPI:
         except Exception as exc:
             raise HTTPException(status_code=503, detail="Database is unavailable") from exc
         return {"status": "ready", "database": "ok"}
+
+    def require_metrics_access(request: Request) -> None:
+        settings = get_settings()
+        if not settings.metrics_enabled:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Operational metrics are disabled",
+                headers={"Cache-Control": "no-store"},
+            )
+        client_host = request.client.host if request.client is not None else None
+        if not is_metrics_client_allowed(client_host, settings.metrics_allowed_hosts):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Metrics access is restricted to allowed hosts",
+                headers={"Cache-Control": "no-store"},
+            )
+        if settings.metrics_token:
+            auth_header = request.headers.get("Authorization")
+            if not auth_header:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Metrics authentication required",
+                    headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"},
+                )
+            if not verify_metrics_bearer_token(auth_header, settings.metrics_token):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Invalid metrics credentials",
+                    headers={"Cache-Control": "no-store"},
+                )
+
+    @application.api_route("/metrics", methods=["GET", "HEAD"], include_in_schema=False)
+    def prometheus_metrics(
+        request: Request,
+        _access: None = Depends(require_metrics_access),
+        db: Session = Depends(get_session),
+    ) -> Response:
+        """Expose process-local HTTP metrics and bounded queue diagnostics."""
+        settings = get_settings()
+        queue_registry = build_queue_diagnostics_registry(
+            db, lease_seconds=settings.worker_lease_seconds
+        )
+        try:
+            payload = generate_latest(request.app.state.http_metrics.registry) + generate_latest(
+                queue_registry
+            )
+        except Exception as exc:
+            logger.warning(
+                "metrics_render_failed",
+                extra={"event": "metrics.render.failed", "error_type": type(exc).__name__},
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Operational metrics are temporarily unavailable",
+                headers={"Cache-Control": "no-store"},
+            ) from exc
+        headers = {"Cache-Control": "no-store", "Content-Length": str(len(payload))}
+        return Response(
+            content=b"" if request.method == "HEAD" else payload,
+            media_type=CONTENT_TYPE_LATEST,
+            headers=headers,
+        )
 
     @application.post(
         "/api/v1/bootstrap/default-key",
