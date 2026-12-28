@@ -28,7 +28,7 @@ def target(value: str) -> tuple[str, int | None, str]:
 source, destination = map(target, sys.argv[1:])
 if source == destination:
     raise SystemExit("Refusing restore: source and destination identify the same database.")
-if not destination[3]:
+if not destination[2]:
     raise SystemExit("RESTORE_DATABASE_URL must identify a specific database.")
 PY
 
