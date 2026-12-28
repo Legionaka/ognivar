@@ -766,7 +766,8 @@ class IncidentEvent(Base):
     __tablename__ = "incident_events"
     __table_args__ = (
         CheckConstraint(
-            "event_type IN ('opened', 'acknowledged', 'resolved', 'deployment_correlated', 'escalation_started', 'escalated', 'escalation_cancelled', 'escalation_completed')",
+            "event_type IN ('opened', 'acknowledged', 'resolved', 'deployment_correlated', "
+            "'escalation_started', 'escalated', 'escalation_cancelled', 'escalation_completed')",
             name="ck_incident_events_type",
         ),
         Index("ix_incident_events_incident_created", "incident_id", "created_at"),
@@ -1395,8 +1396,12 @@ class IncidentEscalation(Base):
     policy_id: Mapped[str] = mapped_column(String(36), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
     current_step_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
-    next_escalation_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    last_escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    next_escalation_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_escalated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     cancellation_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
