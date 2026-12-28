@@ -766,7 +766,7 @@ class IncidentEvent(Base):
     __tablename__ = "incident_events"
     __table_args__ = (
         CheckConstraint(
-            "event_type IN ('opened', 'acknowledged', 'resolved', 'deployment_correlated')",
+            "event_type IN ('opened', 'acknowledged', 'resolved', 'deployment_correlated', 'escalation_started', 'escalated', 'escalation_cancelled', 'escalation_completed')",
             name="ck_incident_events_type",
         ),
         Index("ix_incident_events_incident_created", "incident_id", "created_at"),
@@ -1218,7 +1218,8 @@ class OnCallSchedule(Base):
         order_by="OnCallScheduleMember.position",
     )
     escalation_steps: Mapped[list["IncidentEscalationStep"]] = relationship(
-        back_populates="schedule"
+        back_populates="schedule",
+        foreign_keys="IncidentEscalationStep.schedule_id",
     )
 
 
@@ -1373,7 +1374,7 @@ class IncidentEscalation(Base):
                 "incident_escalation_policies.organization_id",
             ],
             name="fk_incident_escalations_policy_tenant",
-            ondelete="SET NULL",
+            ondelete="RESTRICT",
         ),
         UniqueConstraint("incident_id", name="uq_incident_escalations_incident"),
         CheckConstraint(
