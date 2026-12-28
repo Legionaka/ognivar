@@ -342,7 +342,8 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
         assert "'\"deployments:manage\"'::jsonb" in generated_sql
         assert "'\"telemetry:write\"'::jsonb" in generated_sql
         assert "'\"slos:write\"'::jsonb" in generated_sql
-        assert "'\"oncall:manage\"'::jsonb" in generated_sql
+        assert "ARRAY['oncall:manage', 'oncall:read']::text[]" in generated_sql
+        assert "'\"oncall:read\"'::jsonb" in generated_sql
     finally:
         get_settings.cache_clear()
 
