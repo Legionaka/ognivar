@@ -1,9 +1,13 @@
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 from app.auth import hash_token
 from app.config import get_settings
 from app.email_notification_worker import process_one_email_notification
-from app.email_notifications import enqueue_incident_email_event
+from app.email_notifications import (
+    enqueue_incident_email_event,
+    enqueue_slo_alert_email_event,
+)
 from app.models import (
     EmailNotificationDelivery,
     Incident,
@@ -252,3 +256,47 @@ def test_member_cannot_publish_public_incident_updates(client, session_factory):
         json={"status": "investigating", "message": "Investigating."},
     )
     assert response.status_code == 403
+
+
+def test_opted_in_slo_alert_email_uses_a_recipient_scoped_outbox_row(
+    client, session_factory, monkeypatch
+):
+    monkeypatch.setenv("OGNIVAR_EMAIL_API_KEY", "test-provider-key-not-used-by-fake")
+    monkeypatch.setenv("OGNIVAR_EMAIL_FROM", "OGNIVAR Tests <notifications@example.test>")
+    get_settings.cache_clear()
+    headers = _user_headers(session_factory, user_id="slo-communications-owner")
+    client.headers.pop("X-API-Key")
+
+    preference = client.put(
+        "/api/v1/notification-preferences/me",
+        headers=headers,
+        json={
+            "incident_notifications_enabled": False,
+            "slo_alert_notifications_enabled": True,
+        },
+    )
+    assert preference.status_code == 200, preference.text
+
+    now = datetime.now(UTC)
+    with session_factory() as session:
+        count = enqueue_slo_alert_email_event(
+            session,
+            policy=SimpleNamespace(
+                organization_id="test-default-organization",
+                severity="critical",
+                name="API burn-rate policy",
+            ),
+            objective=SimpleNamespace(name="API availability"),
+            alert_event=SimpleNamespace(id="slo-alert-event-1", event_type="firing"),
+            service_name="Communications API",
+            occurred_at=now,
+        )
+        session.commit()
+        assert count == 1
+        delivery = session.query(EmailNotificationDelivery).one()
+        assert delivery.event_type == "slo.alert.firing"
+        assert delivery.recipient_user_id == "slo-communications-owner"
+        assert "API burn-rate policy" in delivery.payload["subject"]
+        assert "API availability" in delivery.payload["text"]
+        assert "evaluator" not in delivery.payload["text"].lower()
+
