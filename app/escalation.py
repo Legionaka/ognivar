@@ -42,8 +42,7 @@ def current_on_call_member(
             .join(
                 OrganizationMembership,
                 and_(
-                    OrganizationMembership.organization_id
-                    == OnCallScheduleMember.organization_id,
+                    OrganizationMembership.organization_id == OnCallScheduleMember.organization_id,
                     OrganizationMembership.user_id == OnCallScheduleMember.user_id,
                     OrganizationMembership.role.in_(("owner", "admin", "member")),
                 ),
@@ -220,17 +219,13 @@ def process_one_escalation(
     for escalation_id in due_ids:
         with session_factory() as session:
             incident_id = session.scalar(
-                select(IncidentEscalation.incident_id).where(
-                    IncidentEscalation.id == escalation_id
-                )
+                select(IncidentEscalation.incident_id).where(IncidentEscalation.id == escalation_id)
             )
             if incident_id is None:
                 continue
 
             incident = session.scalar(
-                select(Incident)
-                .where(Incident.id == incident_id)
-                .with_for_update()
+                select(Incident).where(Incident.id == incident_id).with_for_update()
             )
             if incident is None:
                 continue
@@ -397,9 +392,7 @@ def process_one_escalation(
                 )
             else:
                 escalation.current_step_number = next_step.step_number
-                escalation.next_escalation_at = now + timedelta(
-                    seconds=next_step.delay_seconds
-                )
+                escalation.next_escalation_at = now + timedelta(seconds=next_step.delay_seconds)
             escalation.updated_at = now
             session.commit()
             return True
