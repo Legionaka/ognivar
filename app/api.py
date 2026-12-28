@@ -322,9 +322,7 @@ def create_app() -> FastAPI:
         return response
 
     trusted_proxy_hosts = [
-        host.strip()
-        for host in get_settings().trusted_proxy_hosts.split(",")
-        if host.strip()
+        host.strip() for host in get_settings().trusted_proxy_hosts.split(",") if host.strip()
     ]
     application.add_middleware(
         ProxyHeadersMiddleware,
