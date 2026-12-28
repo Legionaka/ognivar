@@ -161,9 +161,7 @@ def test_opted_in_incident_email_uses_live_address_and_durable_delivery(
         assert "api_key" not in str(delivery.payload).lower()
 
 
-def test_pending_email_is_cancelled_after_recipient_opts_out(
-    client, session_factory, monkeypatch
-):
+def test_pending_email_is_cancelled_after_recipient_opts_out(client, session_factory, monkeypatch):
     monkeypatch.setenv("OGNIVAR_EMAIL_API_KEY", "test-provider-key-not-used-by-fake")
     monkeypatch.setenv("OGNIVAR_EMAIL_FROM", "OGNIVAR Tests <notifications@example.test>")
     get_settings.cache_clear()
@@ -198,9 +196,7 @@ def test_pending_email_is_cancelled_after_recipient_opts_out(
         )
         session.add(incident)
         session.flush()
-        enqueue_incident_email_event(
-            session, incident, service["name"], "incident.opened", now
-        )
+        enqueue_incident_email_event(session, incident, service["name"], "incident.opened", now)
         session.commit()
 
     client.put(
