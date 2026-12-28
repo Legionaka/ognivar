@@ -21,7 +21,6 @@ def target(value: str) -> tuple[str, str, int | None, str]:
     parsed = urlsplit(value)
     return (
         (parsed.hostname or "").lower(),
-        (parsed.username or "").lower(),
         parsed.port,
         parsed.path.lstrip("/"),
     )
