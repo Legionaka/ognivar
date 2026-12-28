@@ -8,12 +8,11 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-COPY pyproject.toml .python-version ./
-RUN pip install --no-cache-dir --upgrade pip && pip install --no-cache-dir \
-    "alembic>=1.18,<2" "argon2-cffi>=23,<26" "email-validator>=2.2,<3" \
-    "fastapi>=0.128,<1" "httpx>=0.28,<1" \
-    "psycopg[binary]>=3.2,<4" \
-    "sqlalchemy>=2.0,<3" "uvicorn[standard]>=0.40,<1"
+COPY pyproject.toml uv.lock .python-version ./
+RUN pip install --no-cache-dir "uv==0.10.0" \
+    && uv sync --locked --no-dev --no-install-project --no-cache
+ENV PATH="/app/.venv/bin:$PATH"
+
 COPY app ./app
 COPY alembic ./alembic
 COPY alembic.ini ./

@@ -63,6 +63,8 @@ After restore, verify the Alembic revision, key table counts, tenant ownership r
 
 For provider PITR, restore to a new branch/database first. Validate it before any controlled cutover. Never test restore procedures by overwriting production.
 
+See [security and operations hardening](security-operations-hardening.md) for login timing protection, account throttling, trusted-proxy configuration and executable logical backup/restore-drill scripts.
+
 ## Incident response
 
 ### API unavailable

@@ -507,11 +507,12 @@ def run_forever(
             email_notification_processed = process_one_email_notification(
                 session_factory, lease_seconds=settings.worker_lease_seconds
             )
-        except Exception as exc:
-            # Keep polling after temporary database failures without logging connection details.
-            logger.warning(
-                "Worker cycle failed (%s); retrying in %.1f seconds",
-                type(exc).__name__,
+        except Exception:
+            # Keep polling after temporary failures, but retain the traceback and
+            # cycle context so operators can diagnose the failure without exposing
+            # request payloads, target URLs or credential values.
+            logger.exception(
+                "Worker cycle failed; retrying in %.1f seconds",
                 settings.worker_poll_seconds,
             )
             stop_event.wait(settings.worker_poll_seconds)

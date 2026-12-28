@@ -7,6 +7,8 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import case, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
+from starlette.concurrency import run_in_threadpool
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.auth import API_KEY_SCOPES, Principal, issue_api_key, require_bootstrap_key, require_scope
 from app.burn_rate import calculate_burn_rate
@@ -286,7 +288,8 @@ def create_app() -> FastAPI:
         settings = get_settings()
         hash_key = settings.ognivar_rate_limit_hash_key or settings.ognivar_bootstrap_key
         try:
-            decision = consume_rate_limit(
+            decision = await run_in_threadpool(
+                consume_rate_limit,
                 request.app.state.rate_limit_session_factory,
                 bucket_name=policy.bucket_name,
                 client_address=client_address,
@@ -318,6 +321,14 @@ def create_app() -> FastAPI:
         response = await call_next(request)
         response.headers.update(headers)
         return response
+
+    trusted_proxy_hosts = [
+        host.strip() for host in get_settings().trusted_proxy_hosts.split(",") if host.strip()
+    ]
+    application.add_middleware(
+        ProxyHeadersMiddleware,
+        trusted_hosts=trusted_proxy_hosts,
+    )
 
     application.include_router(identity_router)
     application.include_router(telemetry_router)

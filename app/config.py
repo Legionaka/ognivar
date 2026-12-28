@@ -66,6 +66,7 @@ class Settings:
     ognivar_email_from: str = ""
     email_timeout_seconds: float = 8.0
     telemetry_retention_days: int = 90
+    trusted_proxy_hosts: str = "127.0.0.1,::1"
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -118,4 +119,5 @@ def get_settings() -> Settings:
         ognivar_email_from=os.getenv("OGNIVAR_EMAIL_FROM", ""),
         email_timeout_seconds=float(os.getenv("EMAIL_TIMEOUT_SECONDS", "8")),
         telemetry_retention_days=_telemetry_retention_days(),
+        trusted_proxy_hosts=os.getenv("OGNIVAR_TRUSTED_PROXY_HOSTS", "127.0.0.1,::1"),
     )

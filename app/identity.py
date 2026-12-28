@@ -4,12 +4,13 @@ from datetime import UTC, datetime, timedelta
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from argon2.low_level import Type
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth import Principal, hash_token, require_bootstrap_key, require_principal
+from app.config import get_settings
 from app.database import get_session
 from app.models import (
     AuditEvent,
@@ -19,6 +20,7 @@ from app.models import (
     User,
     UserSession,
 )
+from app.rate_limiting import consume_rate_limit
 from app.schemas import (
     AuditEventOut,
     AuthSessionOut,
@@ -38,6 +40,12 @@ from app.schemas import (
 router = APIRouter(prefix="/api/v1", tags=["identity"])
 password_hasher = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=2, type=Type.ID)
 SESSION_LIFETIME = timedelta(hours=12)
+
+# Fixed-cost Argon2id verification for nonexistent or disabled accounts.
+DUMMY_PASSWORD_HASH = (
+    "$argon2id$v=19$m=65536,t=3,p=2$mYmNDq0Qssi9iMhgFFjNuw$"
+    "JHXOyK5kW0Tv6rFavEyDpyWMC9gsyX0iH7L4u78DvXU"
+)
 INVITATION_LIFETIME = timedelta(hours=72)
 
 
@@ -263,14 +271,51 @@ def bootstrap_owner(
     response_model=AuthSessionOut,
     tags=["authentication"],
 )
-def login(payload: LoginRequest, db: Session = Depends(get_session)) -> AuthSessionOut:
+def login(
+    payload: LoginRequest,
+    request: Request,
+    db: Session = Depends(get_session),
+) -> AuthSessionOut:
+    # A separate HMAC-pseudonymised bucket prevents attackers rotating source
+    # addresses to make unlimited guesses against one account identifier.
+    try:
+        account_decision = consume_rate_limit(
+            request.app.state.rate_limit_session_factory,
+            bucket_name="auth-login-account",
+            client_address=str(payload.email).strip().lower(),
+            limit=8,
+            window_seconds=15 * 60,
+            hash_key=get_settings().ognivar_rate_limit_hash_key,
+        )
+        if not account_decision.allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many login attempts for this account. Try again later.",
+                headers={
+                    "Retry-After": str(account_decision.retry_after_seconds),
+                    "Cache-Control": "no-store",
+                },
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Request protection is temporarily unavailable",
+            headers={"Retry-After": "5", "Cache-Control": "no-store"},
+        ) from exc
+
     organization = db.scalar(
         select(Organization).where(Organization.slug == payload.organization_slug)
     )
     user = db.scalar(select(User).where(User.email == str(payload.email).lower()))
-    if organization is None or user is None or user.disabled_at is not None:
-        raise _invalid_credentials()
-    if not _verify_password(user.password_hash, payload.password):
+
+    # Always perform one Argon2id verification, even when the account or tenant
+    # does not exist. This keeps the expensive password-check path comparable.
+    usable_user = user is not None and user.disabled_at is None
+    password_hash = user.password_hash if usable_user else DUMMY_PASSWORD_HASH
+    password_valid = _verify_password(password_hash, payload.password)
+    if organization is None or not usable_user or not password_valid:
         raise _invalid_credentials()
 
     membership = db.scalar(

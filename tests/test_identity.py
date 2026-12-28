@@ -335,3 +335,60 @@ def test_bootstrap_enabled_rejects_invalid_boolean_configuration(monkeypatch):
             get_settings()
     finally:
         get_settings.cache_clear()
+
+
+def test_login_uses_dummy_argon_verification_for_unknown_accounts(client, monkeypatch):
+    created = _bootstrap_owner(client)
+    assert created.status_code == 201
+
+    import app.identity as identity
+
+    verified_hashes = []
+
+    def record_verification(password_hash, _password):
+        verified_hashes.append(password_hash)
+        return False
+
+    monkeypatch.setattr(identity, "_verify_password", record_verification)
+
+    unknown = client.post(
+        "/api/v1/auth/login",
+        json={
+            "organization_slug": "default",
+            "email": "not-present@example.com",
+            "password": "incorrect-password",
+        },
+    )
+    known = client.post(
+        "/api/v1/auth/login",
+        json={
+            "organization_slug": "default",
+            "email": "owner@example.com",
+            "password": "incorrect-password",
+        },
+    )
+
+    assert unknown.status_code == known.status_code == 401
+    assert len(verified_hashes) == 2
+    assert verified_hashes[0] == identity.DUMMY_PASSWORD_HASH
+    assert verified_hashes[1] != identity.DUMMY_PASSWORD_HASH
+
+
+def test_login_is_throttled_per_account_even_when_ip_limiter_is_bypassed(client, monkeypatch):
+    created = _bootstrap_owner(client)
+    assert created.status_code == 201
+
+    # Isolate the account bucket in this test; source-address throttling is
+    # independently covered by tests/test_rate_limiting.py.
+    monkeypatch.setattr("app.api.get_rate_limit_policy", lambda *_args: None)
+    payload = {
+        "organization_slug": "default",
+        "email": "owner@example.com",
+        "password": "incorrect-password",
+    }
+    responses = [client.post("/api/v1/auth/login", json=payload) for _ in range(8)]
+    blocked = client.post("/api/v1/auth/login", json=payload)
+
+    assert all(response.status_code == 401 for response in responses)
+    assert blocked.status_code == 429
+    assert blocked.headers["retry-after"]
