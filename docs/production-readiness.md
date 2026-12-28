@@ -19,7 +19,7 @@ The following controls remain external or incomplete and must be implemented and
 | Backups and recovery | Provider backup/PITR is external to this repository | Configure retention and recovery objectives, perform encrypted logical backups where appropriate, and rehearse restore to an isolated database. |
 | Secrets | Environment variables are used; example files contain placeholders | Use the hosting platform's secret manager. Never deploy example values or commit real credentials. Define rotation procedures. |
 | Observability | Health/readiness routes and application/worker logs exist | Centralise logs and alert on restarts, readiness failures, queue age/depth, repeated delivery failures, database capacity and backup failures. |
-| Browser protections | Dashboard and public status documents set CSP and related headers | Add transport security at ingress and verify headers end-to-end. Keep public and authenticated routes on HTTPS. |
+| Browser protections | No first-party browser frontend or cookie-based session is shipped. Public status data is a JSON read model; authenticated API access uses explicit bearer/API-key credentials. | Any separately hosted client must implement HTTPS, CSP, session storage/cookie, CSRF and output-escaping controls independently. |
 
 ## Findings from the repository review
 
@@ -28,7 +28,7 @@ The following controls remain external or incomplete and must be implemented and
 3. **The Neon Compose port is broadly published by default.** The Compose configuration maps host port 8000 without a loopback-only bind. Treat this as an application port, not a public listener: firewall it so only the reverse proxy can reach it, or adapt the binding to the selected proxy topology.
 4. **Outbound destination validation is not a firewall.** DNS pinning rejects non-public targets at the application layer, but production network policy must independently deny internal and metadata ranges. Apply the policy to every process that can initiate user-influenced outbound requests, especially the worker.
 5. **No restore rehearsal is encoded in CI.** CI validates Compose, builds the runtime image, runs tests and smoke-tests imports; it does not prove that a production backup can be restored. The operator must run and record a restore drill.
-6. **The dashboard uses tab-scoped bearer storage.** The browser dashboard stores its session token in sessionStorage, not an HttpOnly cookie. Use it only over HTTPS on trusted devices, sign out when finished, and do not treat this as equivalent to an HttpOnly-cookie/CSRF design.
+6. **Browser security is client-owned.** The repository no longer ships a browser frontend or stores bearer credentials in browser storage. Any separately hosted console must choose and document its own session/cookie, CSRF, CSP and output-escaping design; the API continues to accept bearer sessions or scoped API keys.
 
 ## Required ingress controls
 

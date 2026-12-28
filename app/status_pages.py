@@ -3,12 +3,10 @@
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
@@ -419,32 +417,3 @@ def get_public_status_page(
         incidents=incidents,
     )
 
-
-@router.get("/status/{slug}", include_in_schema=False)
-def public_status_page(
-    slug: str,
-    db: Session = Depends(get_session),
-) -> FileResponse:
-    exists = db.scalar(
-        select(PublicStatusPage.id).where(
-            PublicStatusPage.slug == slug,
-            PublicStatusPage.enabled.is_(True),
-        )
-    )
-    if exists is None:
-        raise HTTPException(status_code=404, detail="Status page not found")
-
-    return FileResponse(
-        Path(__file__).parent / "static" / "public-status.html",
-        headers={
-            "Content-Security-Policy": (
-                "default-src 'self'; script-src 'self'; style-src 'self'; "
-                "img-src 'self' https:; connect-src 'self'; object-src 'none'; "
-                "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
-            ),
-            "X-Content-Type-Options": "nosniff",
-            "Referrer-Policy": "no-referrer",
-            "Cache-Control": "no-store",
-            "X-Frame-Options": "DENY",
-        },
-    )

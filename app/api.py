@@ -1,11 +1,9 @@
 import json
 import uuid
 from datetime import UTC, datetime
-from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
-from fastapi.responses import FileResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import JSONResponse
 from sqlalchemy import case, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
@@ -314,30 +312,6 @@ def create_app() -> FastAPI:
         response = await call_next(request)
         response.headers.update(headers)
         return response
-
-    static_dir = Path(__file__).parent / "static"
-    application.mount(
-        "/dashboard/assets",
-        StaticFiles(directory=static_dir),
-        name="dashboard-assets",
-    )
-
-    @application.get("/dashboard", include_in_schema=False)
-    def dashboard() -> FileResponse:
-        return FileResponse(
-            static_dir / "index.html",
-            headers={
-                "Content-Security-Policy": (
-                    "default-src 'self'; script-src 'self'; style-src 'self'; "
-                    "img-src 'self' data:; connect-src 'self'; object-src 'none'; "
-                    "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
-                ),
-                "X-Content-Type-Options": "nosniff",
-                "Referrer-Policy": "strict-origin-when-cross-origin",
-                "Cache-Control": "no-store",
-                "X-Frame-Options": "DENY",
-            },
-        )
 
     application.include_router(identity_router)
     application.include_router(telemetry_router)

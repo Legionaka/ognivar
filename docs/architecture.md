@@ -5,13 +5,13 @@
 
 ## Scope
 
-This document describes the current backend architecture: organisation identity and access control, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, first-party telemetry ingestion, tenant-scoped SLO configuration and management/reporting APIs, an internal probe-based SLI service, on-demand error-budget and multi-window burn-rate engines, tenant-safe SLO alert-policy configuration, scheduled alert evaluation and lifecycle history, SLO webhook delivery analytics, and the tenant-scoped reliability dashboard overview API. API-key authentication remains supported alongside organisation-scoped user sessions. The browser reliability dashboard and opt-in public status pages are implemented. Deployment-to-incident correlation remains future work.
+This document describes the current backend architecture: organisation identity and access control, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, first-party telemetry ingestion, tenant-scoped SLO configuration and management/reporting APIs, an internal probe-based SLI service, on-demand error-budget and multi-window burn-rate engines, tenant-safe SLO alert-policy configuration, scheduled alert evaluation and lifecycle history, SLO webhook delivery analytics, and the tenant-scoped reliability dashboard overview API. API-key authentication remains supported alongside organisation-scoped user sessions. The reliability overview and opt-in public status read models are implemented as JSON APIs; no first-party browser frontend is shipped. Deployment-to-incident correlation remains future work.
 
 ## Runtime components
 
 - **FastAPI API:** authenticates either organisation API keys or user sessions and enforces scopes or membership roles.
 - **PostgreSQL:** stores organisations, users, memberships, sessions, invitations, audit events, API-key metadata, services, SLO definitions and alert policies, jobs, immutable check results, and tenant-scoped telemetry metric definitions, attribute series and timestamped samples.
-- **Worker:** claims due jobs with row locks, executes bounded HTTP checks, persists results, and performs periodic bounded telemetry retention cleanup.
+- **Worker:** claims due jobs with row locks, executes bounded HTTP checks, persists results, evaluates SLO alert policies, dispatches signed webhook deliveries, and performs bounded telemetry and rate-limit retention cleanup.
 - **Alembic:** owns schema evolution; API startup does not mutate the schema.
 
 The worker claims jobs with `SELECT ... FOR UPDATE SKIP LOCKED`, allowing additional worker replicas without intentionally claiming the same queued row. A lease timestamp makes a job eligible for reclaim if a worker dies after claiming it.
@@ -127,7 +127,7 @@ The service-level objective foundation stores tenant-owned SLO configuration aga
 
 Supported indicators are availability and latency. Targets must be greater than 0 and less than 100 percent; rolling windows are 7, 30 or 90 days. Availability objectives require a null latency threshold. Latency objectives require a positive threshold in milliseconds. Dedicated `slos:read` and `slos:write` API-key scopes are registered; Owner/Admin/Member user roles receive both, while Viewer receives read only. Full-access legacy API keys are backfilled during migration and narrow keys retain their existing scope lists.
 
-The SLO configuration foundation is paired with an internal calculation service and tenant-scoped management/reporting routes. Objectives are managed under `/api/v1/services/{service_id}/slos`; `GET /api/v1/services/{service_id}/slos/{slo_id}/sli` calculates a current rolling-window result. Availability is up checks divided by all recorded checks; latency is successful checks with finite non-negative latency at or below the configured threshold divided by all recorded checks. Empty windows return insufficient_data; missed probes are not synthesized as failures. Calculations use recorded probes, not end-user requests or latency percentiles. Error budgets and burn rates are not included. See [docs/slo.md](slo.md) for calculation semantics and endpoint details.
+The SLO configuration foundation is paired with tenant-scoped management/reporting routes and internal calculation services. Objectives are managed under `/api/v1/services/{service_id}/slos`; SLI, error-budget and multi-window burn-rate calculations use recorded service checks, not end-user requests or latency percentiles. Empty observation windows return `insufficient_data`; missed probes are not synthesized as failures. Scheduled alert evaluation, durable alert state/history and SLO webhook delivery are also implemented. See [docs/slo.md](slo.md) for calculation semantics and endpoint details.
 
 The worker deletes expired samples in bounded batches using the `observed_at` index. Empty series and metric definitions are reclaimed so cardinality limits can be reused. Cleanup takes the owning service row lock used by ingestion and re-checks emptiness before removing metadata, avoiding deletion of a series while a concurrent ingestion is creating a new sample. The default retention is 90 days and `TELEMETRY_RETENTION_DAYS` may be set from 7 to 365 days. One-shot worker execution performs one bounded cleanup batch; the continuous worker runs cleanup periodically.
 
@@ -183,17 +183,20 @@ The latest status on `services` is a fast read projection; `service_checks` rema
 
 ## Remaining security and product work
 
-1. Add email delivery/verification, password reset and MFA before broad public rollout.
-2. Enforce external network egress policy in production infrastructure.
-3. Deploy trusted-ingress rate limiting for authentication, invitation acceptance and bootstrap routes; the application currently has no built-in distributed rate limiter.
-4. Establish and test encrypted backups, restore procedures and operational alerting.
+1. Add email delivery/verification, password reset and MFA, or integrate a suitable external identity provider before broad public rollout.
+2. Enforce external network egress policy in production infrastructure; application-level DNS pinning is not a firewall.
+3. Add trusted-ingress global/per-client throttling and verify trusted proxy configuration; PostgreSQL-backed application throttling is already implemented for sensitive identity/bootstrap routes.
+4. Establish and rehearse encrypted backups, restore procedures and operational alerting in the target environment.
 5. Add configurable failure thresholds and flapping protection before incident creation.
 6. Implement deployment-to-incident correlation.
 
+## Application request throttling
+
+Sensitive identity and provisioning routes use atomic PostgreSQL-backed fixed-window counters shared across API replicas. Login is limited to 5 requests per transport peer per minute; bootstrap/default-key/organisation provisioning shares a 3-per-5-minute bucket; invitation acceptance is limited to 5 per 5 minutes. The application ignores untrusted `X-Forwarded-For`, HMACs bucket identifiers, returns `429` with retry guidance, and fails closed with `503` if the limiter database is unavailable. The worker deletes expired buckets in bounded batches. Production ingress must still apply global and trusted per-client limits before traffic reaches the API.
 
 ## Deployment security requirements
 
-This milestone does not add an application-level distributed rate limiter or automated abuse detection. Before internet exposure, place the API behind a trusted ingress/API gateway that applies global and route-specific per-IP throttling to login, invitation acceptance and bootstrap routes, with additional account/organisation controls where supported. Restrict bootstrap routes to trusted administrative networks where practical. Configure TLS, trusted-proxy handling, security headers, secret management, network egress controls and tested database backups before deployment. The application-layer session and permission checks do not replace those controls. See [the production-readiness checklist](production-readiness.md) and [operations runbook](operations-runbook.md).
+The application provides shared PostgreSQL-backed fixed-window throttling for login, owner/bootstrap-key provisioning, organisation creation and invitation acceptance. This is defense in depth, not a substitute for global ingress limits, account/organisation abuse controls, trusted proxy configuration or network-level protection. Before internet exposure, configure TLS, ingress-only API access, explicit proxy trust, egress controls, secret management and tested database backups. The application-layer session and permission checks do not replace those controls. See [the production-readiness checklist](production-readiness.md) and [operations runbook](operations-runbook.md).
 
 
 ## Milestone 5.1 — signed webhook outbox

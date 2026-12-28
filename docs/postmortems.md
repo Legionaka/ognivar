@@ -1,10 +1,9 @@
 # Incident postmortems — data model and API contract
 
-**Status:** Proposed contract for Milestone 5.3  
-**Branch:** `feat/milestone-5-3-postmortems`  
-**Migration target:** `0008_incident_postmortems` (after `0007_github_deployments`)
+**Status:** Implemented backend contract.  
+**Schema:** Alembic revision `0008_incident_postmortems` (after `0007_github_deployments`).
 
-This document defines the first bounded postmortem release. It is the implementation contract for the backend work; it does not introduce browser-cookie authentication, dashboard integration, telemetry ingestion, SLOs, or production deployment.
+This document records the implemented postmortem API and data model. It does not define browser-cookie authentication or production deployment. Telemetry, SLO analytics and public status-page APIs are separate implemented backend domains documented in their own files.
 
 ## 1. Scope and lifecycle
 
@@ -232,7 +231,7 @@ Do not reveal whether a foreign-tenant incident, postmortem, action, or assignee
 
 ## 7. Explicitly out of scope
 
-- Browser cookie sessions, CSRF gateway, and Lovable integration.
+- Browser cookie sessions, CSRF gateway and a first-party frontend; browser integration is external-client scope.
 - Email notifications or assignment notifications.
 - Rich-text editor, file attachments, and external evidence uploads.
 - Multiple postmortems per incident or postmortem version history.

@@ -1,10 +1,9 @@
 # Telemetry ingestion — data model and API contract
 
-**Status:** Contract for Milestone 6.1  
-**Branch:** `feat/milestone-6-telemetry-ingestion`  
-**Migration target:** `0009_telemetry_ingestion` (after `0008_incident_postmortems`)
+**Status:** Implemented backend contract.  
+**Schema:** Alembic revision `0009_telemetry_ingestion` (after `0008_incident_postmortems`).
 
-This document defines the first bounded telemetry release. It establishes durable, tenant-scoped metric ingestion and raw-data querying. It does not introduce SLO configuration/calculation, histogram aggregation, alert rules, dashboard UI, an external telemetry collector, or production deployment.
+This document records the bounded telemetry ingestion and raw-data query contract. SLO configuration, probe-based SLI/error-budget/burn-rate calculations and SLO alerting are implemented in separate backend services and documented in `docs/slo.md`. Histogram aggregation, dashboard UI, an external telemetry collector and production deployment are outside this telemetry API's scope.
 
 ## 1. Goals and boundaries
 
@@ -288,11 +287,11 @@ No migration should be run against Neon or production as part of this milestone.
 
 ## 9. Explicitly out of scope
 
-- SLO definitions, targets, error budgets, burn rates, and SLI aggregation.
+- The separate probe-based SLO, error-budget and burn-rate APIs are implemented using historical service checks, not raw telemetry samples; see `docs/slo.md`.
 - Histograms, distributions, exemplars, tracing, and logs.
 - Prometheus remote-write or OpenTelemetry OTLP compatibility.
 - Alert rules and telemetry-triggered incident creation.
-- Dashboard UI and public status pages.
+- First-party dashboard UI; public status pages are implemented as JSON APIs and documented in `docs/public-status-pages.md`.
 - Metric deletion or mutation APIs.
 - Production deployment or production migrations.
 - A separate time-series database, Redis, or a message broker.

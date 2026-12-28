@@ -120,10 +120,8 @@ def test_public_status_page_is_opt_in_tenant_safe_and_privacy_limited(client, se
     for private_value in private_values:
         assert private_value not in response.text
 
-    page = client.get("/status/example-status")
-    assert page.status_code == 200
-    assert "public-status.js" in page.text
-    assert page.headers["content-security-policy"].startswith("default-src 'self'")
+    # Public status content is provided as JSON; rendering belongs to an external client.
+    assert client.get("/status/example-status").status_code == 404
     invalid_window = client.get("/api/v1/public/status-pages/example-status?window=365d")
     assert invalid_window.status_code == 422
 
@@ -177,4 +175,3 @@ def test_disabled_status_page_is_not_publicly_discoverable(client, session_facto
     )
     assert disabled.status_code == 200
     assert client.get("/api/v1/public/status-pages/maintenance-status").status_code == 404
-    assert client.get("/status/maintenance-status").status_code == 404

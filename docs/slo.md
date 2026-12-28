@@ -31,7 +31,7 @@ For an objective's rolling window, only recorded probes are observations. The wi
 - **Latency:** `up` checks with a finite, non-negative `latency_ms` at or below the configured threshold, divided by all recorded checks, multiplied by 100. Failed checks and checks with missing or unusable latency count as bad observations.
 - **Insufficient data:** a window with no recorded checks returns `status=insufficient_data`, with no percentage and no target result. It must never be represented as 100% reliability.
 
-Calculated percentages are rounded to five decimal places using decimal arithmetic before comparison with the objective's exact-decimal target. This is a probe-based indicator, not end-user request availability or a latency percentile. Histogram/percentile semantics, scheduled evaluation, dashboards and public status pages remain separate future work.
+Calculated percentages are rounded to five decimal places using decimal arithmetic before comparison with the objective's exact-decimal target. This is a probe-based indicator, not end-user request availability or a latency percentile. Histogram/percentile and request-based SLI semantics remain outside this probe-based engine. Scheduled alert evaluation and public status-page JSON APIs are implemented separately; this repository intentionally ships no browser dashboard.
 
 The SLI endpoint returns the calculation timestamp/window, total and good observation counts, calculated percentage, configured target, status and whether the target is met. Results are calculated on demand and are not persisted.
 
@@ -87,7 +87,7 @@ All routes reuse the existing `slos:read` and `slos:write` scopes. Owner/Admin/M
 
 Policy create and update validate the effective short/long window pair and ensure the long window fits inside the SLO period. SLO updates that would shrink the objective window below an attached policy's long window return 409. Policy writes and SLO window changes lock the owning SLO row so concurrent requests cannot bypass this cross-table invariant.
 
-This stage provides policy configuration only. Scheduled evaluation, alert-state transitions/history and webhook notification delivery remain separate future work.
+Policy configuration is complemented by scheduled worker evaluation, durable alert-state/transition history and SLO webhook delivery, described in the following sections.
 
 
 ## Scheduled SLO alert evaluation and lifecycle state
@@ -98,7 +98,7 @@ A policy fires only when **both** measured windows are valid and each burn rate 
 
 Every transition is written to `slo_alert_events` with a monotonically increasing per-policy transition number, a timestamp and the threshold/measurement snapshot (or an explicit disable reason). The unique state/transition constraint prevents duplicate history entries. Repeated evaluations while an alert remains firing update measurements but do not create additional firing events. Disabling a policy or its SLO resolves an active state with a recorded reason. Deleting a policy cascades to its state and transition history.
 
-This milestone persists alert lifecycle state and transition history inside the worker. It does not yet send SLO alert webhooks or expose alert-history API routes; those are separate integrations. Incident webhook delivery remains unchanged.
+This implementation persists alert lifecycle state and transition history inside the worker. Tenant-scoped read APIs expose state/events, and transitions enqueue signed SLO webhook deliveries through the durable outbox. Incident webhook delivery remains unchanged.
 
 
 ## SLO alert state and transition read API

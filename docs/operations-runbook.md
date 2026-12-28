@@ -20,7 +20,7 @@ The repository Compose files are development and deployment building blocks, not
 - GET /health: process liveness only. A 200 response does not prove database connectivity or worker progress.
 - GET /ready: API readiness and a database SELECT 1. A 503 indicates the API cannot use its database.
 - Worker: confirm the container is running, has not entered a restart loop and is processing due work. A running process alone does not prove queue progress.
-- Dashboard: /dashboard should load over HTTPS and authenticate with an organisation user session.
+- Public status read model: query `/api/v1/public/status-pages/{slug}?window=24h` for an enabled page and verify disabled pages return 404.
 - Public status pages: check a known enabled page and verify disabled pages remain unavailable.
 
 Do not expose internal exception text, connection strings, secrets or raw database diagnostics through public health endpoints.
@@ -36,7 +36,7 @@ Do not expose internal exception text, connection strings, secrets or raw databa
 7. Start or roll out API and worker instances. Confirm /health, /ready, logs and worker progress.
 8. Run a small synthetic service check against an approved public test endpoint and verify the expected result and incident lifecycle.
 9. Verify webhook delivery with a controlled receiver and validate signature and idempotency behaviour.
-10. Verify the public status page exposes only the intended service summaries.
+10. Verify the public status JSON endpoint exposes only the intended service summaries.
 11. Record release SHA, migration revision, backup reference, operator and verification results.
 
 Do not use this runbook to deploy now; the production launch gate in production-readiness.md must be satisfied first.
@@ -126,7 +126,7 @@ Configure alerts in the hosting/observability platform for:
 - Database availability, connection saturation, storage pressure and backup/PITR failures.
 - Oldest queued check and notification-delivery age, repeated dead deliveries and worker lease churn.
 - Sudden changes in monitored service count, check failure rate or telemetry ingestion volume.
-- Public status-page availability and unexpected changes to published service selection.
+- Public status API availability and unexpected changes to published service selection.
 
 Assign an owner, severity, notification route and response target to every alert before launch. The repository does not currently ship a hosted metrics/alerting backend or define universal thresholds; set thresholds from observed baseline load and agreed SLOs.
 

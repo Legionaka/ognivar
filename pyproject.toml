@@ -51,5 +51,3 @@ known-first-party = ["app"]
 [tool.ruff.format]
 quote-style = "double"
 
-[tool.setuptools.package-data]
-app = ["static/*.html", "static/*.js", "static/*.css"]
