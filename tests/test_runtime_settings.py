@@ -1,5 +1,4 @@
 import pytest
-from sqlalchemy.engine import make_url
 from sqlalchemy.pool import NullPool
 
 from app.config import get_settings
