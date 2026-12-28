@@ -76,6 +76,15 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
                         'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
                         '["monitor:read", "monitor:write", "keys:manage"]',
                         '2026-12-23 00:00:00'
+                    ),
+                    (
+                        'legacy-narrow-oncall-key',
+                        '00000000-0000-4000-8000-000000000001',
+                        'Legacy on-call read only',
+                        'legacy-oncall',
+                        'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
+                        '["oncall:read"]',
+                        '2026-12-23 00:00:00'
                     )
                     """
                 )
@@ -103,6 +112,11 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
             legacy_full_scopes = json.loads(
                 connection.execute(
                     text("SELECT scopes FROM api_keys WHERE id = 'legacy-full-admin-key'")
+                ).scalar_one()
+            )
+            legacy_narrow_oncall_scopes = json.loads(
+                connection.execute(
+                    text("SELECT scopes FROM api_keys WHERE id = 'legacy-narrow-oncall-key'")
                 ).scalar_one()
             )
             users_exists = connection.execute(
@@ -194,8 +208,9 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
         assert service.flapping_transition_threshold == 4
         assert service.is_flapping == 0
         assert service.flapping_since is None
-        assert api_key_count == 2
+        assert api_key_count == 3
         assert set(legacy_scopes) == {"keys:manage"}
+        assert set(legacy_narrow_oncall_scopes) == {"oncall:read"}
         assert set(legacy_full_scopes) == {
             "monitor:read",
             "monitor:write",
@@ -234,6 +249,13 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
                 ).scalar_one()
             )
         assert set(downgraded_scopes) == {"monitor:read", "monitor:write", "keys:manage"}
+        with engine.connect() as connection:
+            narrow_downgraded_scopes = json.loads(
+                connection.execute(
+                    text("SELECT scopes FROM api_keys WHERE id = 'legacy-narrow-oncall-key'")
+                ).scalar_one()
+            )
+        assert set(narrow_downgraded_scopes) == {"oncall:read"}
     finally:
         if engine is not None:
             engine.dispose()
