@@ -113,6 +113,8 @@ class UserOut(BaseModel):
     id: str
     email: EmailStr
     display_name: str
+    email_verified: bool
+    email_verified_at: datetime | None
     created_at: datetime
 
 
@@ -145,6 +147,40 @@ class LoginRequest(BaseModel):
     @classmethod
     def normalize_email(cls, value: EmailStr) -> str:
         return str(value).strip().lower()
+
+
+class IdentityActionOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    detail: str
+
+
+class EmailVerificationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class EmailVerificationConfirm(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(min_length=20, max_length=256)
+
+
+class PasswordResetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: EmailStr
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: EmailStr) -> str:
+        return str(value).strip().lower()
+
+
+class PasswordResetConfirm(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(min_length=20, max_length=256)
+    password: str = Field(min_length=12, max_length=128)
 
 
 class AuthSessionOut(BaseModel):

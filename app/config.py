@@ -4,6 +4,7 @@ import os
 import ssl
 from dataclasses import dataclass
 from functools import lru_cache
+from urllib.parse import urlsplit
 
 from sqlalchemy.engine import make_url
 
@@ -72,6 +73,10 @@ class Settings:
     ognivar_email_api_key: str = ""
     ognivar_email_from: str = ""
     email_timeout_seconds: float = 8.0
+    ognivar_public_action_base_url: str = ""
+    ognivar_identity_token_key: str = ""
+    email_verification_token_minutes: int = 30
+    password_reset_token_minutes: int = 30
     telemetry_retention_days: int = 90
     trusted_proxy_hosts: str = "127.0.0.1,::1"
     metrics_enabled: bool = True
@@ -157,6 +162,41 @@ def _worker_metrics_host(*, metrics_token: str) -> str:
     return str(address)
 
 
+def _public_action_base_url(app_env: str) -> str:
+    raw_value = os.getenv("OGNIVAR_PUBLIC_ACTION_BASE_URL", "").strip()
+    if not raw_value:
+        return ""
+    if any(character.isspace() for character in raw_value):
+        raise ValueError("OGNIVAR_PUBLIC_ACTION_BASE_URL must not contain whitespace")
+    parsed = urlsplit(raw_value)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("OGNIVAR_PUBLIC_ACTION_BASE_URL must be an absolute HTTP(S) URL")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("OGNIVAR_PUBLIC_ACTION_BASE_URL must not contain credentials")
+    if parsed.query or parsed.fragment:
+        raise ValueError("OGNIVAR_PUBLIC_ACTION_BASE_URL must not contain a query or fragment")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("OGNIVAR_PUBLIC_ACTION_BASE_URL must contain a valid port") from exc
+    if port is not None and port < 1:
+        raise ValueError("OGNIVAR_PUBLIC_ACTION_BASE_URL must contain a valid port")
+    if app_env.lower() in {"production", "prod"} and parsed.scheme != "https":
+        raise ValueError("OGNIVAR_PUBLIC_ACTION_BASE_URL must use HTTPS in production")
+    normalized = f"{parsed.scheme}://{parsed.netloc}{parsed.path.rstrip('/')}"
+    if len(normalized) > 500:
+        raise ValueError("OGNIVAR_PUBLIC_ACTION_BASE_URL is too long")
+    return normalized
+
+
+def _identity_token_key() -> str:
+    return (
+        os.getenv("OGNIVAR_IDENTITY_TOKEN_KEY")
+        or os.getenv("OGNIVAR_RATE_LIMIT_HASH_KEY")
+        or os.getenv("OGNIVAR_BOOTSTRAP_KEY", "")
+    )
+
+
 @lru_cache
 def get_settings() -> Settings:
     """Load and validate process settings once, failing fast on unsafe values."""
@@ -198,6 +238,14 @@ def get_settings() -> Settings:
         ognivar_email_api_key=os.getenv("OGNIVAR_EMAIL_API_KEY", ""),
         ognivar_email_from=os.getenv("OGNIVAR_EMAIL_FROM", ""),
         email_timeout_seconds=_positive_float("EMAIL_TIMEOUT_SECONDS", 8.0, maximum=60.0),
+        ognivar_public_action_base_url=_public_action_base_url(app_env),
+        ognivar_identity_token_key=_identity_token_key(),
+        email_verification_token_minutes=_bounded_int(
+            "OGNIVAR_EMAIL_VERIFICATION_TOKEN_MINUTES", 30, minimum=5, maximum=1440
+        ),
+        password_reset_token_minutes=_bounded_int(
+            "OGNIVAR_PASSWORD_RESET_TOKEN_MINUTES", 30, minimum=5, maximum=1440
+        ),
         telemetry_retention_days=_telemetry_retention_days(),
         trusted_proxy_hosts=_trusted_proxy_hosts(),
         metrics_enabled=_env_bool("OGNIVAR_METRICS_ENABLED", True),

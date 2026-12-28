@@ -342,6 +342,21 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
         assert "fk_incident_escalations_incident_tenant" in generated_sql
         assert "oncall:read" in generated_sql
         assert "oncall:manage" in generated_sql
+        assert "0019_incident_communications -> 0020_identity_lifecycle_security" in generated_sql
+        assert "email_verified_at" in generated_sql
+        assert "CREATE TABLE email_verification_tokens" in generated_sql
+        assert "CREATE TABLE password_reset_tokens" in generated_sql
+        assert "CREATE TABLE identity_email_deliveries" in generated_sql
+        assert "fk_email_verification_tokens_user" in generated_sql
+        assert "fk_password_reset_tokens_user" in generated_sql
+        assert "fk_identity_email_deliveries_user" in generated_sql
+        assert "ux_email_verification_tokens_token_hash" in generated_sql
+        assert "ux_password_reset_tokens_token_hash" in generated_sql
+        assert "uq_email_verification_tokens_outstanding_user" in generated_sql
+        assert "uq_password_reset_tokens_outstanding_user" in generated_sql
+        assert "uq_identity_email_deliveries_user_idempotency" in generated_sql
+        assert "ck_identity_email_deliveries_status" in generated_sql
+        assert "consumed_at IS NULL AND revoked_at IS NULL" in generated_sql
 
         output.seek(0)
         output.truncate(0)
@@ -350,6 +365,10 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
         assert "jsonb_array_elements" in generated_sql
         assert "'\"oncall:manage\"'::jsonb" in generated_sql
         assert "'\"oncall:read\"'::jsonb" in generated_sql
+        assert "DROP TABLE identity_email_deliveries" in generated_sql
+        assert "DROP TABLE password_reset_tokens" in generated_sql
+        assert "DROP TABLE email_verification_tokens" in generated_sql
+        assert "0020_identity_lifecycle_security -> 0019_incident_communications" in generated_sql
 
         output.seek(0)
         output.truncate(0)
@@ -1500,6 +1519,665 @@ def test_postgresql_17_slo_alert_policy_migration_upgrade_downgrade_and_reupgrad
         assert inspector.has_table("slo_alert_policies")
         assert inspector.has_table("slo_alert_states")
         assert inspector.has_table("slo_alert_events")
+    finally:
+        get_settings.cache_clear()
+        if migration_engine is not None:
+            migration_engine.dispose()
+        with admin_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
+        admin_engine.dispose()
+
+
+def test_identity_lifecycle_migration_preserves_accounts_and_rolls_back_cleanly(
+    tmp_path, monkeypatch
+):
+    database_path = tmp_path / "identity-migration.sqlite"
+    database_url = f"sqlite:///{database_path}"
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setenv("DATABASE_URL_UNPOOLED", database_url)
+
+    from app.config import get_settings
+
+    get_settings.cache_clear()
+    repository_root = Path(__file__).resolve().parents[1]
+    config = Config(str(repository_root / "alembic.ini"))
+    config.set_main_option("script_location", str(repository_root / "alembic"))
+    engine = None
+    try:
+        command.upgrade(config, "0019_incident_communications")
+        engine = create_engine(database_url)
+        with engine.begin() as connection:
+            organization_id = connection.execute(
+                text("SELECT id FROM organizations WHERE slug = 'default'")
+            ).scalar_one()
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO users (
+                        id, email, display_name, password_hash, created_at, disabled_at
+                    ) VALUES (
+                        'existing-user', 'existing@example.com', 'Existing User',
+                        '$argon2id$existing', '2026-12-23 00:00:00', NULL
+                    )
+                    """
+                )
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO organization_memberships (
+                        id, organization_id, user_id, role, created_at, updated_at
+                    ) VALUES (
+                        'existing-membership', :organization_id, 'existing-user',
+                        'owner', '2026-12-23 00:00:00', '2026-12-23 00:00:00'
+                    )
+                    """
+                ),
+                {"organization_id": organization_id},
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO user_sessions (
+                        id, user_id, organization_id, token_hash, created_at, expires_at
+                    ) VALUES (
+                        'existing-session', 'existing-user', :organization_id,
+                        :token_hash, '2026-12-23 00:00:00', '2026-12-24 00:00:00'
+                    )
+                    """
+                ),
+                {"organization_id": organization_id, "token_hash": "a" * 64},
+            )
+
+        command.upgrade(config, "head")
+        inspector = inspect(engine)
+        for table_name in (
+            "email_verification_tokens",
+            "password_reset_tokens",
+            "identity_email_deliveries",
+        ):
+            assert inspector.has_table(table_name)
+        user_columns = {column["name"] for column in inspector.get_columns("users")}
+        assert "email_verified_at" in user_columns
+        verification_indexes = {
+            index["name"] for index in inspector.get_indexes("email_verification_tokens")
+        }
+        reset_indexes = {index["name"] for index in inspector.get_indexes("password_reset_tokens")}
+        delivery_indexes = {
+            index["name"] for index in inspector.get_indexes("identity_email_deliveries")
+        }
+        assert {
+            "ux_email_verification_tokens_token_hash",
+            "ix_email_verification_tokens_user_expires",
+            "ix_email_verification_tokens_expires",
+            "uq_email_verification_tokens_outstanding_user",
+        } <= verification_indexes
+        assert {
+            "ux_password_reset_tokens_token_hash",
+            "ix_password_reset_tokens_user_expires",
+            "ix_password_reset_tokens_expires",
+            "uq_password_reset_tokens_outstanding_user",
+        } <= reset_indexes
+        assert {
+            "ix_identity_email_deliveries_claim",
+            "ix_identity_email_deliveries_user_created",
+        } <= delivery_indexes
+
+        with engine.begin() as connection:
+            preserved_user = connection.execute(
+                text(
+                    "SELECT email, display_name, password_hash, email_verified_at "
+                    "FROM users WHERE id = 'existing-user'"
+                )
+            ).one()
+            preserved_session = connection.execute(
+                text(
+                    "SELECT user_id, organization_id, token_hash, revoked_at "
+                    "FROM user_sessions WHERE id = 'existing-session'"
+                )
+            ).one()
+            preserved_membership = connection.execute(
+                text(
+                    "SELECT organization_id, user_id, role "
+                    "FROM organization_memberships WHERE id = 'existing-membership'"
+                )
+            ).one()
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO email_verification_tokens (
+                        id, user_id, email, token_hash, created_at, expires_at
+                    ) VALUES (
+                        'verification-one', 'existing-user', 'existing@example.com',
+                        :token_hash, '2026-12-23 00:00:00', '2027-01-01 00:00:00'
+                    )
+                    """
+                ),
+                {"token_hash": "b" * 64},
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO password_reset_tokens (
+                        id, user_id, email, token_hash, created_at, expires_at
+                    ) VALUES (
+                        'reset-one', 'existing-user', 'existing@example.com',
+                        :token_hash, '2026-12-23 00:00:00', '2027-01-01 00:00:00'
+                    )
+                    """
+                ),
+                {"token_hash": "c" * 64},
+            )
+        assert tuple(preserved_user) == (
+            "existing@example.com",
+            "Existing User",
+            "$argon2id$existing",
+            None,
+        )
+        assert tuple(preserved_session) == (
+            "existing-user",
+            organization_id,
+            "a" * 64,
+            None,
+        )
+        assert tuple(preserved_membership) == (organization_id, "existing-user", "owner")
+
+        for table_name, token_hash, row_id in (
+            ("email_verification_tokens", "d" * 64, "verification-two"),
+            ("password_reset_tokens", "e" * 64, "reset-two"),
+        ):
+            with pytest.raises(IntegrityError):
+                with engine.begin() as connection:
+                    connection.execute(
+                        text(
+                            f"""
+                            INSERT INTO {table_name} (
+                                id, user_id, email, token_hash, created_at, expires_at
+                            ) VALUES (
+                                :id, 'existing-user', 'existing@example.com',
+                                :token_hash, '2026-12-23 00:00:00', '2027-01-01 00:00:00'
+                            )
+                            """
+                        ),
+                        {"id": row_id, "token_hash": token_hash},
+                    )
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE email_verification_tokens SET revoked_at = '2026-12-23 01:00:00' "
+                    "WHERE id = 'verification-one'"
+                )
+            )
+            connection.execute(
+                text(
+                    "UPDATE password_reset_tokens SET consumed_at = '2026-12-23 01:00:00' "
+                    "WHERE id = 'reset-one'"
+                )
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO email_verification_tokens (
+                        id, user_id, email, token_hash, created_at, expires_at
+                    ) VALUES (
+                        'verification-two', 'existing-user', 'existing@example.com',
+                        :token_hash, '2026-12-23 00:00:00', '2027-01-01 00:00:00'
+                    )
+                    """
+                ),
+                {"token_hash": "d" * 64},
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO password_reset_tokens (
+                        id, user_id, email, token_hash, created_at, expires_at
+                    ) VALUES (
+                        'reset-two', 'existing-user', 'existing@example.com',
+                        :token_hash, '2026-12-23 00:00:00', '2027-01-01 00:00:00'
+                    )
+                    """
+                ),
+                {"token_hash": "e" * 64},
+            )
+
+        command.downgrade(config, "0019_incident_communications")
+        inspector = inspect(engine)
+        for table_name in (
+            "email_verification_tokens",
+            "password_reset_tokens",
+            "identity_email_deliveries",
+        ):
+            assert not inspector.has_table(table_name)
+        assert "email_verified_at" not in {
+            column["name"] for column in inspector.get_columns("users")
+        }
+        with engine.connect() as connection:
+            assert tuple(
+                connection.execute(
+                    text(
+                        "SELECT email, display_name, password_hash FROM users "
+                        "WHERE id = 'existing-user'"
+                    )
+                ).one()
+            ) == ("existing@example.com", "Existing User", "$argon2id$existing")
+            assert tuple(
+                connection.execute(
+                    text(
+                        "SELECT user_id, organization_id, token_hash, revoked_at "
+                        "FROM user_sessions WHERE id = 'existing-session'"
+                    )
+                ).one()
+            ) == ("existing-user", organization_id, "a" * 64, None)
+            assert tuple(
+                connection.execute(
+                    text(
+                        "SELECT organization_id, user_id, role "
+                        "FROM organization_memberships WHERE id = 'existing-membership'"
+                    )
+                ).one()
+            ) == (organization_id, "existing-user", "owner")
+
+        command.upgrade(config, "head")
+        inspector = inspect(engine)
+        assert inspector.has_table("email_verification_tokens")
+        assert inspector.has_table("password_reset_tokens")
+        assert inspector.has_table("identity_email_deliveries")
+        assert "email_verified_at" in {column["name"] for column in inspector.get_columns("users")}
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text("SELECT COUNT(*) FROM users WHERE id = 'existing-user'")
+                ).scalar_one()
+                == 1
+            )
+            assert (
+                connection.execute(
+                    text("SELECT COUNT(*) FROM user_sessions WHERE id = 'existing-session'")
+                ).scalar_one()
+                == 1
+            )
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT COUNT(*) FROM organization_memberships "
+                        "WHERE id = 'existing-membership'"
+                    )
+                ).scalar_one()
+                == 1
+            )
+    finally:
+        if engine is not None:
+            engine.dispose()
+        get_settings.cache_clear()
+
+
+def test_postgresql_17_identity_lifecycle_migration_upgrade_downgrade_and_reupgrade(
+    monkeypatch,
+):
+    database_url = os.getenv("OGNIVAR_TEST_POSTGRES_URL")
+    if not database_url:
+        pytest.skip("OGNIVAR_TEST_POSTGRES_URL is not configured.")
+
+    from app.config import get_settings
+
+    schema_name = f"ognivar_identity_migration_test_{uuid.uuid4().hex}"
+    admin_engine = create_engine(database_url)
+    migration_engine = None
+    get_settings.cache_clear()
+    try:
+        with admin_engine.begin() as connection:
+            server_version = str(connection.execute(text("SHOW server_version_num")).scalar_one())
+            assert server_version.startswith("17"), (
+                "Online identity migration tests require PostgreSQL 17"
+            )
+            connection.execute(text(f'CREATE SCHEMA "{schema_name}"'))
+
+        isolated_url = make_url(database_url).update_query_dict(
+            {"options": f"-csearch_path={schema_name}"}
+        )
+        isolated_database_url = isolated_url.render_as_string(hide_password=False)
+        monkeypatch.setenv("DATABASE_URL", isolated_database_url)
+        monkeypatch.setenv("DATABASE_URL_UNPOOLED", isolated_database_url)
+        get_settings.cache_clear()
+
+        repository_root = Path(__file__).resolve().parents[1]
+        config = Config(str(repository_root / "alembic.ini"))
+        config.set_main_option("script_location", str(repository_root / "alembic"))
+        migration_engine = create_engine(isolated_database_url)
+        command.upgrade(config, "0019_incident_communications")
+
+        organization_id = "00000000-0000-4000-8000-000000000001"
+        now = datetime.now(UTC)
+        with migration_engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO users (
+                        id, email, display_name, password_hash, created_at, disabled_at
+                    ) VALUES (
+                        'pg-existing-user', 'pg-existing@example.test', 'Existing PG User',
+                        '$argon2id$existing', :now, NULL
+                    )
+                    """
+                ),
+                {"now": now},
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO organization_memberships (
+                        id, organization_id, user_id, role, created_at, updated_at
+                    ) VALUES (
+                        'pg-existing-membership', :organization_id, 'pg-existing-user',
+                        'owner', :now, :now
+                    )
+                    """
+                ),
+                {"organization_id": organization_id, "now": now},
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO user_sessions (
+                        id, user_id, organization_id, token_hash, created_at, expires_at
+                    ) VALUES (
+                        'pg-existing-session', 'pg-existing-user', :organization_id,
+                        :token_hash, :now, :expires_at
+                    )
+                    """
+                ),
+                {
+                    "organization_id": organization_id,
+                    "token_hash": "f" * 64,
+                    "now": now,
+                    "expires_at": now + timedelta(hours=2),
+                },
+            )
+
+        assert not inspect(migration_engine).has_table("email_verification_tokens")
+        command.upgrade(config, "head")
+        inspector = inspect(migration_engine)
+        for table_name in (
+            "email_verification_tokens",
+            "password_reset_tokens",
+            "identity_email_deliveries",
+        ):
+            assert inspector.has_table(table_name)
+        assert "email_verified_at" in {column["name"] for column in inspector.get_columns("users")}
+        for table_name, expected_fk in (
+            ("email_verification_tokens", "fk_email_verification_tokens_user"),
+            ("password_reset_tokens", "fk_password_reset_tokens_user"),
+            ("identity_email_deliveries", "fk_identity_email_deliveries_user"),
+        ):
+            foreign_keys = {
+                (
+                    foreign_key["name"],
+                    tuple(foreign_key["constrained_columns"]),
+                    foreign_key["referred_table"],
+                    tuple(foreign_key["referred_columns"]),
+                    foreign_key["options"].get("ondelete"),
+                )
+                for foreign_key in inspector.get_foreign_keys(table_name)
+            }
+            assert foreign_keys == {
+                (
+                    expected_fk,
+                    ("user_id",),
+                    "users",
+                    ("id",),
+                    "CASCADE",
+                )
+            }
+        assert {
+            constraint["name"]
+            for constraint in inspector.get_check_constraints("identity_email_deliveries")
+        } == {
+            "ck_identity_email_deliveries_status",
+            "ck_identity_email_deliveries_attempt_count",
+            "ck_identity_email_deliveries_event_type",
+        }
+        assert {index["name"] for index in inspector.get_indexes("email_verification_tokens")} >= {
+            "ux_email_verification_tokens_token_hash",
+            "ix_email_verification_tokens_user_expires",
+            "ix_email_verification_tokens_expires",
+            "uq_email_verification_tokens_outstanding_user",
+        }
+        assert {index["name"] for index in inspector.get_indexes("password_reset_tokens")} >= {
+            "ux_password_reset_tokens_token_hash",
+            "ix_password_reset_tokens_user_expires",
+            "ix_password_reset_tokens_expires",
+            "uq_password_reset_tokens_outstanding_user",
+        }
+        assert {index["name"] for index in inspector.get_indexes("identity_email_deliveries")} >= {
+            "ix_identity_email_deliveries_claim",
+            "ix_identity_email_deliveries_user_created",
+        }
+        assert "uq_identity_email_deliveries_user_idempotency" in {
+            constraint["name"]
+            for constraint in inspector.get_unique_constraints("identity_email_deliveries")
+        }
+
+        with migration_engine.connect() as connection:
+            assert tuple(
+                connection.execute(
+                    text(
+                        "SELECT email, display_name, password_hash, email_verified_at "
+                        "FROM users WHERE id = 'pg-existing-user'"
+                    )
+                ).one()
+            ) == ("pg-existing@example.test", "Existing PG User", "$argon2id$existing", None)
+            assert tuple(
+                connection.execute(
+                    text(
+                        "SELECT user_id, organization_id, token_hash, revoked_at "
+                        "FROM user_sessions WHERE id = 'pg-existing-session'"
+                    )
+                ).one()
+            ) == ("pg-existing-user", organization_id, "f" * 64, None)
+            assert tuple(
+                connection.execute(
+                    text(
+                        "SELECT organization_id, user_id, role "
+                        "FROM organization_memberships WHERE id = 'pg-existing-membership'"
+                    )
+                ).one()
+            ) == (organization_id, "pg-existing-user", "owner")
+
+        for table_name, purpose_column in (
+            ("email_verification_tokens", "revoked_at"),
+            ("password_reset_tokens", "consumed_at"),
+        ):
+            with migration_engine.begin() as connection:
+                connection.execute(
+                    text(
+                        f"""
+                        INSERT INTO {table_name} (
+                            id, user_id, email, token_hash, created_at, expires_at
+                        ) VALUES (
+                            'partial-one', 'pg-existing-user', 'pg-existing@example.test',
+                            :token_hash, :now, :expires_at
+                        )
+                        """
+                    ),
+                    {
+                        "token_hash": "1" * 64,
+                        "now": now,
+                        "expires_at": now + timedelta(minutes=30),
+                    },
+                )
+            with pytest.raises(IntegrityError):
+                with migration_engine.begin() as connection:
+                    connection.execute(
+                        text(
+                            f"""
+                            INSERT INTO {table_name} (
+                                id, user_id, email, token_hash, created_at, expires_at
+                            ) VALUES (
+                                'partial-two', 'pg-existing-user', 'pg-existing@example.test',
+                                :token_hash, :now, :expires_at
+                            )
+                            """
+                        ),
+                        {
+                            "token_hash": "2" * 64,
+                            "now": now,
+                            "expires_at": now + timedelta(minutes=30),
+                        },
+                    )
+            with migration_engine.begin() as connection:
+                connection.execute(
+                    text(
+                        f"UPDATE {table_name} SET {purpose_column} = :now WHERE id = 'partial-one'"
+                    ),
+                    {"now": now},
+                )
+                connection.execute(
+                    text(
+                        f"""
+                        INSERT INTO {table_name} (
+                            id, user_id, email, token_hash, created_at, expires_at
+                        ) VALUES (
+                            'partial-two', 'pg-existing-user', 'pg-existing@example.test',
+                            :token_hash, :now, :expires_at
+                        )
+                        """
+                    ),
+                    {
+                        "token_hash": "2" * 64,
+                        "now": now,
+                        "expires_at": now + timedelta(minutes=30),
+                    },
+                )
+
+        with migration_engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO users (
+                        id, email, display_name, password_hash, created_at, disabled_at
+                    ) VALUES (
+                        'pg-cascade-user', 'pg-cascade@example.test', 'Cascade User',
+                        '$argon2id$cascade', :now, NULL
+                    )
+                    """
+                ),
+                {"now": now},
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO email_verification_tokens (
+                        id, user_id, email, token_hash, created_at, expires_at
+                    ) VALUES (
+                        'pg-cascade-token', 'pg-cascade-user', 'pg-cascade@example.test',
+                        :token_hash, :now, :expires_at
+                    )
+                    """
+                ),
+                {
+                    "token_hash": "3" * 64,
+                    "now": now,
+                    "expires_at": now + timedelta(minutes=30),
+                },
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO identity_email_deliveries (
+                        id, user_id, event_type, token_id, idempotency_key, payload,
+                        status, attempt_count, available_at, created_at, updated_at
+                    ) VALUES (
+                        'pg-cascade-delivery', 'pg-cascade-user', 'email_verification',
+                        'pg-cascade-token', 'email_verification:pg-cascade-token', '{}',
+                        'queued', 0, :now, :now, :now
+                    )
+                    """
+                ),
+                {"now": now},
+            )
+            connection.execute(text("DELETE FROM users WHERE id = 'pg-cascade-user'"))
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT COUNT(*) FROM email_verification_tokens "
+                        "WHERE user_id = 'pg-cascade-user'"
+                    )
+                ).scalar_one()
+                == 0
+            )
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT COUNT(*) FROM identity_email_deliveries "
+                        "WHERE user_id = 'pg-cascade-user'"
+                    )
+                ).scalar_one()
+                == 0
+            )
+
+        command.downgrade(config, "0019_incident_communications")
+        inspector = inspect(migration_engine)
+        for table_name in (
+            "email_verification_tokens",
+            "password_reset_tokens",
+            "identity_email_deliveries",
+        ):
+            assert not inspector.has_table(table_name)
+        assert "email_verified_at" not in {
+            column["name"] for column in inspector.get_columns("users")
+        }
+        with migration_engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text("SELECT COUNT(*) FROM users WHERE id = 'pg-existing-user'")
+                ).scalar_one()
+                == 1
+            )
+            assert (
+                connection.execute(
+                    text("SELECT COUNT(*) FROM user_sessions WHERE id = 'pg-existing-session'")
+                ).scalar_one()
+                == 1
+            )
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT COUNT(*) FROM organization_memberships "
+                        "WHERE id = 'pg-existing-membership'"
+                    )
+                ).scalar_one()
+                == 1
+            )
+
+        command.upgrade(config, "head")
+        inspector = inspect(migration_engine)
+        assert inspector.has_table("email_verification_tokens")
+        assert inspector.has_table("password_reset_tokens")
+        assert inspector.has_table("identity_email_deliveries")
+        assert "email_verified_at" in {column["name"] for column in inspector.get_columns("users")}
+        with migration_engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text("SELECT COUNT(*) FROM users WHERE id = 'pg-existing-user'")
+                ).scalar_one()
+                == 1
+            )
+            assert (
+                connection.execute(
+                    text("SELECT COUNT(*) FROM user_sessions WHERE id = 'pg-existing-session'")
+                ).scalar_one()
+                == 1
+            )
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT COUNT(*) FROM organization_memberships "
+                        "WHERE id = 'pg-existing-membership'"
+                    )
+                ).scalar_one()
+                == 1
+            )
     finally:
         get_settings.cache_clear()
         if migration_engine is not None:

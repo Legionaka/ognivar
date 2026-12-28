@@ -5,12 +5,12 @@
 
 ## Scope
 
-This document describes the current backend architecture: organisation identity and access control, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion and temporal incident correlation, on-call rotations and timed incident escalation, incident postmortems, first-party telemetry ingestion, tenant-scoped SLO configuration and management/reporting APIs, an internal probe-based SLI service, on-demand error-budget and multi-window burn-rate engines, tenant-safe SLO alert-policy configuration, scheduled alert evaluation and lifecycle history, SLO webhook delivery analytics, and the tenant-scoped reliability overview API. API-key authentication remains supported alongside organisation-scoped user sessions. The reliability overview and opt-in public status read models are implemented as JSON APIs; no first-party browser frontend is shipped. GitHub deployment-to-incident temporal correlation is implemented.
+This document describes the current backend architecture: organisation identity and access control, email verification and password recovery, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion and temporal incident correlation, on-call rotations and timed incident escalation, incident postmortems, first-party telemetry ingestion, tenant-scoped SLO configuration and management/reporting APIs, an internal probe-based SLI service, on-demand error-budget and multi-window burn-rate engines, tenant-safe SLO alert-policy configuration, scheduled alert evaluation and lifecycle history, SLO webhook delivery analytics, and the tenant-scoped reliability overview API. API-key authentication remains supported alongside organisation-scoped user sessions. The reliability overview and opt-in public status read models are implemented as JSON APIs; no first-party browser frontend is shipped. GitHub deployment-to-incident temporal correlation is implemented. MFA is not implemented.
 
 ## Runtime components
 
 - **FastAPI API:** authenticates either organisation API keys or user sessions and enforces scopes or membership roles.
-- **PostgreSQL:** stores organisations, users, memberships, sessions, invitations, audit events, API-key metadata, services, SLO definitions and alert policies, jobs, immutable check results, and tenant-scoped telemetry metric definitions, attribute series and timestamped samples.
+- **PostgreSQL:** stores organisations, users, memberships, sessions, invitations, email verification and password reset tokens, identity email deliveries, audit events, API-key metadata, services, SLO definitions and alert policies, jobs, immutable check results, and tenant-scoped telemetry metric definitions, attribute series and timestamped samples.
 - **Worker:** claims due jobs with row locks, executes bounded HTTP checks, persists results, evaluates SLO alert policies, advances durable incident escalation steps, dispatches signed webhook deliveries, and performs bounded telemetry and rate-limit retention cleanup.
 - **Alembic:** owns schema evolution; API startup does not mutate the schema.
 
@@ -44,13 +44,26 @@ Admins cannot grant or manage Owner/Admin memberships or invitations. The API pr
 - Invitation tokens are high-entropy bearer credentials; only their SHA-256 hashes are stored.
 - Invitations expire after 72 hours and can be accepted once.
 - A new invitee creates an account with a password and display name. An existing account must verify its current password before joining another organisation.
-- This milestone returns an invitation token to the caller; automated email delivery and email verification are not implemented. Deliver tokens through a trusted channel.
+- Invitation tokens are still returned to the caller and delivered through a trusted channel; automated invitation email is not implemented. Account email verification and password recovery use the separate identity lifecycle email flow.
+
+## Email verification and password recovery
+
+Accounts are global identities and can hold memberships in multiple organisations. Identity lifecycle actions operate on the global user and do not create organisation memberships or change roles. `GET /api/v1/auth/me` exposes `email_verified` and `email_verified_at` alongside the current organisation context.
+
+- Verification and reset tokens are cryptographically derived from a secure random token ID and a server-side HMAC key. Only the token ID and SHA-256 token hash are stored; the raw token is re-derived by the worker at delivery time and never persisted, logged or returned in email payloads.
+- Tokens are bound to the user's email address at issuance, expire after a configured lifetime (default 30 minutes) and are single-use. Requesting a replacement revokes earlier outstanding tokens and cancels their queued messages.
+- Redemption uses row locks and conditional updates guarded by unconsumed, unrevoked and unexpired predicates. Partial unique indexes permit one outstanding token per user and purpose, and concurrent PostgreSQL redemptions result in at most one accepted request.
+- Password reset requests are enumeration-safe: unknown, unverified, disabled and eligible addresses receive the same 202 response. Only active, verified accounts receive a token, queued message and audit events.
+- A completed reset changes the Argon2id hash under the existing password policy, revokes every active session for that user across all organisations, revokes other outstanding reset tokens, cancels queued reset messages and does not sign the user in.
+- Identity emails use the existing Resend-backed worker and a separate global `identity_email_deliveries` outbox. They bypass tenant incident/SLO notification preferences. The action URL is built only from the validated operator-configured `OGNIVAR_PUBLIC_ACTION_BASE_URL`; callers cannot supply redirect URLs.
+- Missing email, public URL or identity token configuration leaves identity messages queued without simulating delivery or affecting unrelated monitoring. Worker logs omit tokens, recipient addresses and message bodies.
+- All four identity lifecycle routes are rate-limited through the shared PostgreSQL limiter, with additional account-level buckets on verification and reset requests. See [docs/identity-lifecycle-security.md](identity-lifecycle-security.md).
 
 ## Audit events
 
-Security-sensitive identity and access actions are recorded with an organisation ID, actor identity when available, action, target and non-secret details. Current coverage includes owner bootstrap, session creation/revocation, invitation creation/acceptance/revocation, membership role changes/removals and API-key creation/revocation.
+Security-sensitive identity and access actions are recorded with an organisation ID, actor identity when available, action, target and non-secret details. Current coverage includes owner bootstrap, session creation/revocation, invitation creation/acceptance/revocation, membership role changes/removals, API-key creation/revocation, and email verification/password recovery events. Identity lifecycle events include requested, superseded, verified and reset-completed actions without token or password values.
 
-Audit events are exposed read-only through the API to Owners and Admins. There is no API endpoint to modify or delete audit rows. Database administrators remain capable of altering database contents; tamper-evident external audit storage is future hardening.
+Audit events are exposed read-only through the API to Owners and Admins. There is no API endpoint to modify or delete audit rows. Database administrators remain capable of altering database contents; tamper-evident external audit storage is future hardening. Because audit rows are organisation-scoped, global account events are written to every organisation where the user currently holds a membership; a user with no membership does not receive stored account audit events, and no synthetic membership is created.
 
 ## API-key lifecycle
 
@@ -185,7 +198,7 @@ Alembic revision `0008_incident_postmortems` follows `0007_github_deployments` a
 ## Data model
 
 - `organizations`: tenant identity and slug.
-- `users`: globally unique email, display name, Argon2id password hash and disabled marker.
+- `users`: globally unique email, display name, Argon2id password hash, email verification timestamp and disabled marker.
 - `organization_memberships`: unique user/organisation pairing and role.
 - `user_sessions`: organisation-bound session token hash, expiry, usage and revocation.
 - `organization_invitations`: invitee email, role, token hash, expiry and acceptance/revocation state.
@@ -200,6 +213,8 @@ Alembic revision `0008_incident_postmortems` follows `0007_github_deployments` a
 - `webhook_endpoints`: organisation-owned HTTPS destinations, subscribed incident event types and enabled state.
 - `notification_deliveries`: durable signed-webhook outbox rows with immutable payloads, idempotency keys, leases, automatic and manual retry counts, response metadata and retry scheduling.
 - `email_notification_preferences` and `email_notification_deliveries`: per-user, per-organisation opt-in flags and a separate durable plain-text email outbox; recipient addresses are resolved at send time.
+- `email_verification_tokens` / `password_reset_tokens`: global-account lifecycle tokens bound to the user's email address, storing only token IDs, SHA-256 hashes, expiry, consumption and revocation state, with one-outstanding-token partial unique indexes.
+- `identity_email_deliveries`: global-account durable outbox for verification and recovery messages, independent of tenant notification preferences and storing only token IDs and minimal expiry metadata.
 - `incident_updates`: append-only, tenant-bound, owner/admin-authored public incident messages.
 - `on_call_schedules` / `on_call_schedule_members`: organisation-owned rotation intervals and ordered, same-organisation active-member assignments.
 - `incident_escalation_policies` / `incident_escalation_steps`: one optional service policy and its ordered schedule/delay steps.
@@ -216,19 +231,20 @@ The latest status on `services` is a fast read projection; `service_checks` rema
 
 ## Remaining security and product work
 
-1. Add email delivery/verification, password reset and MFA, or integrate a suitable external identity provider before broad public rollout.
+1. Add MFA or integrate a suitable external identity provider before broad public rollout. Email verification and password recovery are implemented in Milestone 7.4.
 2. Enforce external network egress policy in production infrastructure; application-level DNS pinning is not a firewall.
-3. Add trusted-ingress global/per-client throttling and verify trusted proxy configuration; PostgreSQL-backed application throttling is already implemented for sensitive identity/bootstrap routes.
+3. Add trusted-ingress global/per-client throttling and verify trusted proxy configuration; PostgreSQL-backed application throttling is implemented for sensitive identity, verification, recovery and bootstrap routes.
 4. Establish and rehearse encrypted backups, restore procedures and operational alerting in the target environment.
 5. Configure production on-call schedules and escalation policies, integrate a real paging receiver, and rehearse acknowledgement, recovery and escalation-cancellation procedures.
+6. Configure and verify live Resend email delivery, `OGNIVAR_PUBLIC_ACTION_BASE_URL` and `OGNIVAR_IDENTITY_TOKEN_KEY` in the target environment before relying on identity emails operationally.
 
 ## Application request throttling
 
-Sensitive identity and provisioning routes use atomic PostgreSQL-backed fixed-window counters shared across API replicas. Login is limited to 5 requests per transport peer per minute; bootstrap/default-key/organisation provisioning shares a 3-per-5-minute bucket; invitation acceptance is limited to 5 per 5 minutes. The application ignores untrusted `X-Forwarded-For`, HMACs bucket identifiers, returns `429` with retry guidance, and fails closed with `503` if the limiter database is unavailable. The worker deletes expired buckets in bounded batches. Production ingress must still apply global and trusted per-client limits before traffic reaches the API.
+Sensitive identity and provisioning routes use atomic PostgreSQL-backed fixed-window counters shared across API replicas. Login is limited to 5 requests per transport peer per minute; bootstrap/default-key/organisation provisioning shares a 3-per-5-minute bucket; invitation acceptance is limited to 5 per 5 minutes. Email verification request is limited to 5 per 5 minutes (plus a 5-per-5-minute user-ID account bucket); email verification confirm to 10 per 5 minutes; password reset request to 10 per 15 minutes (plus a 5-per-15-minute normalised-email HMAC account bucket); and password reset confirm to 10 per 15 minutes. The application ignores untrusted `X-Forwarded-For`, HMACs bucket identifiers, returns `429` with retry guidance, and fails closed with `503` if the limiter database is unavailable. Raw email addresses and tokens are never stored in limiter storage. The worker deletes expired buckets in bounded batches. Production ingress must still apply global and trusted per-client limits before traffic reaches the API.
 
 ## Deployment security requirements
 
-The application provides shared PostgreSQL-backed fixed-window throttling for login, owner/bootstrap-key provisioning, organisation creation and invitation acceptance. This is defense in depth, not a substitute for global ingress limits, account/organisation abuse controls, trusted proxy configuration or network-level protection. Before internet exposure, configure TLS, ingress-only API access, explicit proxy trust, egress controls, secret management and tested database backups. The application-layer session and permission checks do not replace those controls. See [the production-readiness checklist](production-readiness.md) and [operations runbook](operations-runbook.md).
+The application provides shared PostgreSQL-backed fixed-window throttling for login, owner/bootstrap-key provisioning, organisation creation, invitation acceptance, email verification and password recovery. This is defense in depth, not a substitute for global ingress limits, account/organisation abuse controls, trusted proxy configuration or network-level protection. Before internet exposure, configure TLS, ingress-only API access, explicit proxy trust, egress controls, secret management and tested database backups. The application-layer session and permission checks do not replace those controls. See [the production-readiness checklist](production-readiness.md) and [operations runbook](operations-runbook.md).
 
 
 ## Milestone 5.1 — signed webhook outbox
@@ -265,7 +281,10 @@ transaction as the source event. A dedicated worker claims email rows with
 `SKIP LOCKED`, rechecks membership, account activity and opt-in state, resolves the
 current address and applies bounded retries. The fixed Resend HTTPS destination is
 DNS-pinned and cannot be supplied by an API caller. The email outbox is independent
-of the existing signed-webhook outbox.
+of the existing signed-webhook outbox. Email verification and password recovery
+reuse the same provider adapter and worker through the separate global
+`identity_email_deliveries` table, bypassing tenant incident/SLO preferences. See
+[docs/identity-lifecycle-security.md](identity-lifecycle-security.md).
 
 Public incident updates are append-only rows tied to the incident's organisation by
 a composite foreign key. Only Owner/Admin sessions can publish. The public status

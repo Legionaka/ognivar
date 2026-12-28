@@ -5,14 +5,14 @@
 
 ## Scope and current assessment
 
-Milestone 7.1 reviews the repository's current controls and records the infrastructure work required before a first public deployment. The application already provides tenant-scoped API keys and sessions, role-derived permissions, Argon2id password hashing, hashed session/invitation/API-key tokens, audit events, DNS-pinned outbound HTTP checks, signed webhook delivery, privacy-limited public status JSON read models and PostgreSQL-backed durable queues.
+Milestone 7.1 reviews the repository's current controls and records the infrastructure work required before a first public deployment. The application already provides tenant-scoped API keys and sessions, role-derived permissions, Argon2id password hashing, hashed session/invitation/API-key/identity-token storage, email verification and enumeration-safe password recovery, audit events, DNS-pinned outbound HTTP checks, signed webhook delivery, privacy-limited public status JSON read models and PostgreSQL-backed durable queues.
 
 The following controls remain external or incomplete and must be implemented and verified in the chosen hosting environment:
 
 | Control | Current repository position | Required before public exposure |
 |---|---|---|
 | HTTPS and HSTS | TLS terminates outside FastAPI | Use a managed certificate at the trusted ingress; redirect HTTP to HTTPS; add HSTS only after HTTPS is confirmed for the entire hostname scope. |
-| Request throttling | PostgreSQL-backed fixed-window limits protect login, bootstrap and invitation acceptance. Login also has an HMAC-pseudonymised account bucket; source-address buckets remain in place. | Keep global and per-client limits at a trusted reverse proxy/API gateway. Application limits complement, but do not replace, ingress protection. |
+| Request throttling | PostgreSQL-backed fixed-window limits protect login, bootstrap, invitation acceptance, email verification and password recovery. Login and identity request routes also have HMAC-pseudonymised account buckets; source-address buckets remain in place. | Keep global and per-client limits at a trusted reverse proxy/API gateway. Application limits complement, but do not replace, ingress protection. |
 | Trusted proxy headers | Uvicorn proxy-header middleware is configured with an explicit IP/CIDR allowlist; settings validation rejects invalid entries, wildcards and all-address networks. Defaults trust loopback only. | The ingress must overwrite forwarded headers. Set OGNIVAR_TRUSTED_PROXY_HOSTS to the exact private ingress addresses that connect directly to the API. |
 | Network egress | Application DNS pinning is not a network boundary | Enforce an independent egress firewall for API and worker workloads. Deny private, loopback, link-local, metadata and other non-public destinations. |
 | Database security | Neon TLS verification is enforced; Psycopg connection establishment is bounded; direct/local PostgreSQL uses a bounded SQLAlchemy pool and Neon PgBouncer uses NullPool. | Tune pool budgets per process, use least-privilege app and migration roles, restrict network access, keep direct migration credentials out of API/worker containers and rotate credentials. |
@@ -23,7 +23,7 @@ The following controls remain external or incomplete and must be implemented and
 
 ## Findings from the repository review
 
-1. **Rate limiting is layered.** The application applies shared PostgreSQL-backed fixed-window limits to sensitive routes, with HMAC-pseudonymised account throttling for login. A trusted edge must still enforce global and per-client limits before traffic reaches FastAPI.
+1. **Rate limiting is layered.** The application applies shared PostgreSQL-backed fixed-window limits to sensitive routes, with HMAC-pseudonymised account throttling for login, verification requests and password reset requests. A trusted edge must still enforce global and per-client limits before traffic reaches FastAPI.
 2. **Bootstrap provisioning is disabled by default in production.** `OGNIVAR_BOOTSTRAP_ENABLED=false` blocks default-key issuance, organisation creation and first-owner setup even when a valid bootstrap key is supplied. Enable it only for a controlled provisioning window, then disable it again and restart the API. Development remains enabled by default.
 3. **The Neon Compose API is loopback-bound by default.** The API port is published on 127.0.0.1 only, with a database-backed readiness health check and a 45-second stop grace period. A same-host reverse proxy can connect to it; a remote/container ingress needs a private network path and firewall rules rather than a public API listener.
 4. **Outbound destination validation is not a firewall.** DNS pinning rejects non-public targets at the application layer, but production network policy must independently deny internal and metadata ranges. Apply the policy to every process that can initiate user-influenced outbound requests, especially the worker.
@@ -57,6 +57,11 @@ Example Nginx policy fragment (illustrative; adapt and test in the correct http/
             limit_req zone=ognivar_login burst=5 nodelay;
             proxy_pass http://127.0.0.1:8000;
         }
+        location ~ ^/api/v1/auth/(email-verification|password-reset)/ {
+            limit_req zone=ognivar_general burst=40 nodelay;
+            limit_req zone=ognivar_login burst=5 nodelay;
+            proxy_pass http://127.0.0.1:8000;
+        }
         location = /api/v1/auth/bootstrap-owner {
             limit_req zone=ognivar_general burst=40 nodelay;
             limit_req zone=ognivar_bootstrap burst=2 nodelay;
@@ -76,7 +81,7 @@ Example Nginx policy fragment (illustrative; adapt and test in the correct http/
         }
     }
 
-This fragment is not a complete virtual host: production configuration must also define TLS, upstream health, timeouts, forwarding headers and access logging. The example applies a stricter limit to the invitation-acceptance route as well. IP limits alone do not prevent distributed abuse; add account/organisation controls at a gateway or dedicated rate-limit service. If multiple ingress instances are used, use shared counters rather than independent local buckets.
+This fragment is not a complete virtual host: production configuration must also define TLS, upstream health, timeouts, forwarding headers and access logging. The example applies a stricter limit to the invitation-acceptance route and identity verification/recovery routes as well. IP limits alone do not prevent distributed abuse; add account/organisation controls at a gateway or dedicated rate-limit service. If multiple ingress instances are used, use shared counters rather than independent local buckets.
 
 Do not enable proxy-header trust for arbitrary client networks. Uvicorn must trust only the actual proxy address(es); never use an unrestricted trusted-host setting on a publicly reachable listener.
 
@@ -92,13 +97,16 @@ Do not enable proxy-header trust for arbitrary client networks. Uvicorn must tru
 
 ## Secret management and rotation
 
-Required secrets include DATABASE_URL, DATABASE_URL_UNPOOLED for migrations only, OGNIVAR_BOOTSTRAP_KEY, OGNIVAR_BOOTSTRAP_ENABLED, OGNIVAR_WEBHOOK_SIGNING_KEY and OGNIVAR_GITHUB_INTEGRATION_KEY.
+Required secrets include DATABASE_URL, DATABASE_URL_UNPOOLED for migrations only, OGNIVAR_BOOTSTRAP_KEY, OGNIVAR_BOOTSTRAP_ENABLED, OGNIVAR_WEBHOOK_SIGNING_KEY, OGNIVAR_GITHUB_INTEGRATION_KEY, OGNIVAR_IDENTITY_TOKEN_KEY and, when email delivery is enabled, OGNIVAR_EMAIL_API_KEY. Also configure the non-secret OGNIVAR_PUBLIC_ACTION_BASE_URL for identity action links.
 
 - Generate secrets with a cryptographically secure generator; do not use example placeholders.
 - Inject secrets from the deployment secret manager, not source control, image layers, command-line arguments or public build logs.
 - Restrict secret read access to the smallest set of workloads and operators.
 - Assign an owner and rotation procedure for every secret.
 - Treat signing-key rotation as coordinated: existing derived webhook secrets depend on the configured signing key, so coordinate receiver updates and verify deliveries after rotation.
+- Keep `OGNIVAR_IDENTITY_TOKEN_KEY` stable and shared between API and worker. Drain or let queued identity emails expire before rotating it, because queued deliveries derive the raw token at send time; already-issued token hashes remain redeemable. Configure a separate key rather than relying on the bootstrap key, which the Compose worker deliberately leaves blank.
+- Configure `OGNIVAR_PUBLIC_ACTION_BASE_URL` as an absolute HTTPS base URL with no credentials, query string or fragment. Never accept redirect URLs from API callers; links are built only from this configured value.
+- Identity email delivery requires Resend credentials plus the identity token key and public action base URL. Missing configuration leaves identity messages queued and does not block unrelated monitoring; do not claim delivery is enabled until configured and verified in the target environment.
 - Rotate database credentials and revoke old credentials after confirming the new credentials work.
 - Restrict bootstrap endpoints at the network edge. Keep the bootstrap secret out of the worker environment. Production defaults to `OGNIVAR_BOOTSTRAP_ENABLED=false`; enable it only during a controlled provisioning window, disable it again and restart the API after provisioning. Rotate the bootstrap secret according to deployment policy.
 - Never paste production secrets into issues, pull requests, logs or chat.
@@ -120,8 +128,9 @@ Do not mark the service production-ready until an operator has checked every ite
 - [ ] HTTPS is enforced and certificate renewal is monitored.
 - [ ] Ingress is the only public network entry point; direct API listener access is blocked.
 - [ ] Forwarded headers are overwritten by the trusted proxy and only trusted proxy addresses are accepted.
-- [ ] Global and route-specific ingress throttles return 429 under controlled tests; application-backed limits are also verified against the shared database.
+- [ ] Global and route-specific ingress throttles return 429 under controlled tests; application-backed limits are also verified against the shared database, including email verification and password recovery limits.
 - [ ] Bootstrap routes are network-restricted, `OGNIVAR_BOOTSTRAP_ENABLED=false` is verified after provisioning, and bootstrap secrets are rotated.
+- [ ] Email delivery is configured with verified sender/provider credentials, `OGNIVAR_PUBLIC_ACTION_BASE_URL` is HTTPS-only and `OGNIVAR_IDENTITY_TOKEN_KEY` is a stable dedicated secret shared by API and worker; verification and reset messages have been tested end-to-end in the target environment (provider acceptance does not prove inbox delivery).
 - [ ] API and worker egress restrictions are tested against private and metadata destinations.
 - [ ] Runtime and migration database credentials are separate and least-privilege.
 - [ ] Production secrets are stored in a secret manager and rotation ownership is assigned.
