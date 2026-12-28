@@ -279,6 +279,12 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
         assert "ck_services_failure_threshold_range" in generated_sql
         assert "ck_services_recovery_threshold_range" in generated_sql
         assert "ck_services_flapping_state_consistent" in generated_sql
+        assert "0016_incident_detection -> 0017_deployment_correlation" in generated_sql
+        assert "CREATE TABLE incident_deployments" in generated_sql
+        assert "uq_incident_deployments_incident_deployment" in generated_sql
+        assert "fk_incident_deployments_incident_tenant" in generated_sql
+        assert "fk_incident_deployments_deployment_tenant" in generated_sql
+        assert "deployment_correlated" in generated_sql
 
         output.seek(0)
         output.truncate(0)
