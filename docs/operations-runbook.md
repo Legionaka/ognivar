@@ -90,6 +90,17 @@ For provider PITR, restore to a new branch/database first. Validate it before an
 5. Check for a stuck outbound destination, network egress block or repeated webhook failure.
 6. Verify new checks and delivery attempts are progressing after recovery.
 
+### On-call escalation and paging
+
+1. Create an on-call schedule with active organisation members using `POST /api/v1/on-call/schedules`. Check `GET /api/v1/on-call/schedules/{id}` and confirm `current_on_call` names the expected assignee and rotation window.
+2. Attach a service escalation policy with `POST /api/v1/services/{service_id}/escalation-policy`. Verify the ordered steps and delays with the corresponding GET endpoint.
+3. Create or update an HTTPS webhook endpoint subscribed to `incident.escalated`. OGNIVAR queues each step through the signed outbox; the receiver or paging provider is responsible for converting it into email, SMS or push notifications. OGNIVAR does not send those channels natively.
+4. During an incident, inspect `GET /api/v1/incidents/{incident_id}` for the escalation status, current step, next due time and `escalated` / `escalation_cancelled` timeline events. Inspect the notification-delivery APIs for queued, delivered or dead webhook attempts.
+5. Acknowledge the incident to cancel pending escalation immediately. Automatic recovery and policy disable also cancel the pending cursor. If an escalation must be reconfigured, disable the policy first; active runs are cancelled before its steps can be replaced.
+6. If an escalation event has `assignment_status=unassigned`, verify the schedule is enabled, its rotation start time has passed, and its member still has an active Owner/Admin/Member membership in the same organisation. Check whether the schedule has any eligible members.
+
+Escalation steps are logical events, not delivery guarantees. The webhook outbox retries failed HTTP delivery; operators must still monitor the receiver and its downstream paging provider.
+
 ### Suspected credential exposure
 
 1. Restrict access to the affected ingress/secret immediately.
