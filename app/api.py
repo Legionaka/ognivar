@@ -36,6 +36,7 @@ from app.metrics import (
     is_metrics_client_allowed,
     verify_metrics_bearer_token,
 )
+from app.mfa_api import router as mfa_router
 from app.models import (
     APIKey,
     AuditEvent,
@@ -410,6 +411,7 @@ def create_app() -> FastAPI:
     )
 
     application.include_router(identity_router)
+    application.include_router(mfa_router)
     application.include_router(telemetry_router)
     application.include_router(status_pages_router)
     application.include_router(oncall_router)

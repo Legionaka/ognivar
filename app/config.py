@@ -77,6 +77,9 @@ class Settings:
     ognivar_identity_token_key: str = ""
     email_verification_token_minutes: int = 30
     password_reset_token_minutes: int = 30
+    ognivar_mfa_encryption_key: str = ""
+    ognivar_mfa_encryption_key_previous: str = ""
+    mfa_challenge_minutes: int = 5
     telemetry_retention_days: int = 90
     trusted_proxy_hosts: str = "127.0.0.1,::1"
     metrics_enabled: bool = True
@@ -197,6 +200,17 @@ def _identity_token_key() -> str:
     )
 
 
+def _mfa_encryption_key(name: str) -> str:
+    value = os.getenv(name, "")
+    if not value:
+        return ""
+    if len(value) < 32:
+        raise ValueError(f"{name} must be at least 32 characters long")
+    if any(character.isspace() for character in value):
+        raise ValueError(f"{name} must not contain whitespace")
+    return value
+
+
 @lru_cache
 def get_settings() -> Settings:
     """Load and validate process settings once, failing fast on unsafe values."""
@@ -245,6 +259,13 @@ def get_settings() -> Settings:
         ),
         password_reset_token_minutes=_bounded_int(
             "OGNIVAR_PASSWORD_RESET_TOKEN_MINUTES", 30, minimum=5, maximum=1440
+        ),
+        ognivar_mfa_encryption_key=_mfa_encryption_key("OGNIVAR_MFA_ENCRYPTION_KEY"),
+        ognivar_mfa_encryption_key_previous=_mfa_encryption_key(
+            "OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS"
+        ),
+        mfa_challenge_minutes=_bounded_int(
+            "OGNIVAR_MFA_CHALLENGE_MINUTES", 5, minimum=1, maximum=30
         ),
         telemetry_retention_days=_telemetry_retention_days(),
         trusted_proxy_hosts=_trusted_proxy_hosts(),

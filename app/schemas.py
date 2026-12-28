@@ -123,6 +123,7 @@ class BootstrapOwnerCreate(BaseModel):
     email: EmailStr
     display_name: str = Field(min_length=2, max_length=120)
     password: str = Field(min_length=12, max_length=128)
+    mfa_code: str | None = Field(default=None, min_length=6, max_length=32)
 
     @field_validator("email")
     @classmethod
@@ -231,6 +232,7 @@ class InvitationAccept(BaseModel):
     token: str = Field(min_length=20, max_length=256)
     password: str = Field(min_length=12, max_length=128)
     display_name: str | None = Field(default=None, min_length=2, max_length=120)
+    mfa_code: str | None = Field(default=None, min_length=6, max_length=32)
 
     @field_validator("display_name")
     @classmethod
@@ -241,6 +243,64 @@ class InvitationAccept(BaseModel):
         if not cleaned:
             raise ValueError("Display name cannot be blank")
         return cleaned
+
+
+class MFAChallengeOut(BaseModel):
+    mfa_required: Literal[True] = True
+    challenge_token: str
+    expires_at: datetime
+    methods: list[Literal["totp", "recovery_code"]] = Field(
+        default_factory=lambda: ["totp", "recovery_code"]
+    )
+
+
+class MFAVerifyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    challenge_token: str = Field(min_length=20, max_length=256)
+    code: str = Field(min_length=6, max_length=32)
+
+
+class MFACodeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(min_length=6, max_length=32)
+
+
+class MFAEnrollmentOut(BaseModel):
+    secret: str
+    otpauth_uri: str
+    algorithm: Literal["SHA1"] = "SHA1"
+    digits: Literal[6] = 6
+    period_seconds: Literal[30] = 30
+
+
+class MFARecoveryCodesOut(BaseModel):
+    mfa_enabled: Literal[True] = True
+    enabled_at: datetime
+    recovery_codes: list[str]
+    remaining_recovery_codes: int
+
+
+class MFAStatusOut(BaseModel):
+    enabled: bool
+    enabled_at: datetime | None
+    pending_enrollment: bool
+    recovery_codes_remaining: int
+
+
+class MFARecoveryCodeRegenerateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    password: str = Field(min_length=1, max_length=128)
+    code: str = Field(min_length=6, max_length=32)
+
+
+class MFADisableRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    password: str = Field(min_length=1, max_length=128)
+    code: str = Field(min_length=6, max_length=32)
 
 
 class MembershipRoleUpdate(BaseModel):
