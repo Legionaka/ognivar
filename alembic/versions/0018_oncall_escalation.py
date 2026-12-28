@@ -56,6 +56,8 @@ def _update_legacy_oncall_scopes(add: bool) -> None:
                             '"oncall:manage"'::jsonb
                         )
                     )::json
+                    WHERE api_keys.scopes::jsonb @>
+                        '["monitor:read", "monitor:write", "keys:manage"]'::jsonb
                     """
                 )
             )
