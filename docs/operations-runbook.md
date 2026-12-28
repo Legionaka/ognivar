@@ -258,6 +258,7 @@ Start the optional local monitoring stack (Prometheus is gated behind the `monit
 
 ```bash
 # 1. Create a local, untracked bearer token file readable by the Prometheus container (uid 65534)
+mkdir -p monitoring/secrets
 umask 022
 printf '%s' 'replace-with-a-random-metrics-token' > monitoring/secrets/metrics_token
 
