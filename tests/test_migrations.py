@@ -433,7 +433,7 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
                 ("organization_id", "policy_id"),
                 "incident_escalation_policies",
                 ("organization_id", "id"),
-                "RESTRICT",
+                "CASCADE",
             ),
         }
         escalation_constraints = {
