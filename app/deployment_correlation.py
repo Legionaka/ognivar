@@ -145,8 +145,7 @@ def correlate_recent_deployments_to_incident(
         )
     )
     return sum(
-        _create_correlation(session, incident, deployment, observed_at)
-        for deployment in candidates
+        _create_correlation(session, incident, deployment, observed_at) for deployment in candidates
     )
 
 
@@ -185,6 +184,5 @@ def correlate_deployment_to_recent_incidents(
         )
     )
     return sum(
-        _create_correlation(session, incident, deployment, observed_at)
-        for incident in candidates
+        _create_correlation(session, incident, deployment, observed_at) for incident in candidates
     )
