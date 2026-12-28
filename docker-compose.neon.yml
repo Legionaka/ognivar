@@ -17,11 +17,22 @@ services:
       DATABASE_URL_UNPOOLED: ""
     command: ["uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000"]
     ports:
-      - "8000:8000"
+      - "127.0.0.1:${OGNIVAR_API_PUBLISHED_PORT:-8000}:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     depends_on:
       migrate:
         condition: service_completed_successfully
     restart: unless-stopped
+    stop_grace_period: 45s
 
   worker:
     build: .
@@ -35,4 +46,4 @@ services:
       migrate:
         condition: service_completed_successfully
     restart: unless-stopped
-    stop_grace_period: 30s
+    stop_grace_period: 45s
