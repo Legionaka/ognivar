@@ -23,11 +23,12 @@ from app.models import AuditEvent, CheckJob, Incident, IncidentEvent, Service, S
 from app.monitor import CheckResult, check_url
 from app.notification_worker import process_one_notification
 from app.notifications import enqueue_incident_event
+from app.observability import configure_logging
 from app.rate_limiting import prune_expired_rate_limits
 from app.slo_alerts import evaluate_due_slo_alerts
 from app.telemetry import prune_expired_telemetry
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+configure_logging("worker")
 logger = logging.getLogger("ognivar_monitor.worker")
 
 
