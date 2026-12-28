@@ -1,5 +1,9 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from threading import Event
+from urllib.error import HTTPError
+from urllib.request import Request as UrlRequest
+from urllib.request import urlopen
 
 import pytest
 from conftest import DEFAULT_TEST_KEY, DEFAULT_TEST_ORGANIZATION_ID
@@ -11,7 +15,12 @@ from sqlalchemy.orm import sessionmaker
 from app.api import create_app
 from app.config import get_settings
 from app.database import get_session
-from app.metrics import HttpMetrics, WorkerMetrics
+from app.metrics import (
+    HttpMetrics,
+    WorkerMetrics,
+    active_worker_metrics,
+    start_worker_metrics_server,
+)
 from app.models import (
     CheckJob,
     EmailNotificationDelivery,
@@ -25,6 +34,8 @@ from app.models import (
 )
 from app.monitor import CheckResult
 from app.notification_worker import process_one_notification
+from app.observability import request_id_var
+from app.worker import main as worker_main
 from app.worker import process_one_job, run_forever, run_once
 
 
@@ -512,7 +523,7 @@ def test_worker_metrics_record_success_failure_and_liveness(session_factory, mon
             active_worker_metrics.reset(token)
 
         after_broken = _parse_metrics(metrics.render_prometheus(staleness_seconds=30.0))
-        assert ({"category": "check_job", "outcome": "failed"}, 1.0) in after_broken[
+        assert ({"category": "check_job", "outcome": "retryable_failure"}, 1.0) in after_broken[
             "ognivar_worker_jobs_total"
         ]
     finally:
@@ -534,3 +545,367 @@ def test_multiprocess_isolation_keeps_process_local_metrics_separate(session_fac
     with _build_client(session_factory, client_host="127.0.0.1") as api_client:
         api_metrics = _parse_metrics(api_client.get("/metrics").text)
     assert "ognivar_worker_cycles_total" not in api_metrics
+
+
+def test_metrics_authorization_runs_before_database_acquisition(session_factory, monkeypatch):
+    monkeypatch.setenv("OGNIVAR_BOOTSTRAP_KEY", "test-bootstrap-secret")
+    get_settings.cache_clear()
+    db_acquisitions = 0
+    try:
+        application = create_app()
+        application.state.rate_limit_session_factory = session_factory
+
+        def counting_override():
+            nonlocal db_acquisitions
+            db_acquisitions += 1
+            with session_factory() as session:
+                yield session
+
+        application.dependency_overrides[get_session] = counting_override
+
+        # 1. External host rejected with 403 before DB acquisition.
+        with TestClient(application, client=("203.0.113.5", 50000)) as ext_client:
+            assert ext_client.get("/metrics").status_code == 403
+        assert db_acquisitions == 0
+
+        # 2. Token missing (401) and invalid token (403) rejected before DB acquisition.
+        monkeypatch.setenv("OGNIVAR_METRICS_TOKEN", "expected-token")
+        get_settings.cache_clear()
+        with TestClient(application, client=("127.0.0.1", 50000)) as local_client:
+            assert local_client.get("/metrics").status_code == 401
+            assert (
+                local_client.get("/metrics", headers={"Authorization": "Bearer wrong"}).status_code
+                == 403
+            )
+        assert db_acquisitions == 0
+
+        # 3. Disabled metrics (503) rejected before DB acquisition.
+        monkeypatch.setenv("OGNIVAR_METRICS_ENABLED", "false")
+        get_settings.cache_clear()
+        with TestClient(application, client=("127.0.0.1", 50000)) as disabled_client:
+            assert (
+                disabled_client.get(
+                    "/metrics", headers={"Authorization": "Bearer expected-token"}
+                ).status_code
+                == 503
+            )
+        assert db_acquisitions == 0
+
+        # 4. Authorized request acquires DB once and succeeds.
+        monkeypatch.setenv("OGNIVAR_METRICS_ENABLED", "true")
+        get_settings.cache_clear()
+        with TestClient(application, client=("127.0.0.1", 50000)) as auth_client:
+            assert (
+                auth_client.get(
+                    "/metrics", headers={"Authorization": "Bearer expected-token"}
+                ).status_code
+                == 200
+            )
+        assert db_acquisitions == 1
+    finally:
+        get_settings.cache_clear()
+
+
+def test_worker_modes_idle_stale_and_persistent_job_failure_semantics(session_factory, monkeypatch):
+    monkeypatch.setenv("OGNIVAR_BOOTSTRAP_KEY", "test-bootstrap-secret")
+    get_settings.cache_clear()
+    try:
+        metrics = WorkerMetrics(max_consecutive_job_failures=3)
+        stop_event = Event()
+
+        def idle_last_step(*_args, **_kwargs):
+            stop_event.set()
+            return False
+
+        monkeypatch.setattr("app.worker.schedule_due_checks", lambda *_a, **_kw: 0)
+        monkeypatch.setattr("app.worker.evaluate_due_slo_alerts", lambda *_a, **_kw: 0)
+        monkeypatch.setattr("app.worker.process_one_job", lambda *_a, **_kw: False)
+        monkeypatch.setattr("app.worker.process_one_escalation", lambda *_a, **_kw: False)
+        monkeypatch.setattr("app.worker.process_one_notification", lambda *_a, **_kw: False)
+        monkeypatch.setattr("app.worker.process_one_email_notification", idle_last_step)
+
+        # Idle continuous cycle: healthy=1, last_success > 0, last_progress stays 0.
+        run_forever(stop_event=stop_event, session_factory=session_factory, metrics=metrics)
+        parsed = _parse_metrics(metrics.render_prometheus(staleness_seconds=30.0))
+        assert ({"mode": "continuous", "outcome": "success"}, 1.0) in parsed[
+            "ognivar_worker_cycles_total"
+        ]
+        assert parsed["ognivar_worker_healthy"] == [({}, 1.0)]
+        assert parsed["ognivar_worker_last_success_timestamp_seconds"][0][1] > 0.0
+        assert parsed["ognivar_worker_last_progress_timestamp_seconds"] == [({}, 0.0)]
+
+        # Stale worker: becomes unhealthy when time advances past staleness_seconds.
+        future_unix = parsed["ognivar_worker_last_success_timestamp_seconds"][0][1] + 60.0
+        assert metrics.refresh_health(staleness_seconds=30.0, now_unix=future_unix) is False
+
+        # Persistent job failures mark worker unhealthy even if polling cycles succeed.
+        for _ in range(3):
+            metrics.record_job("check_job", "retryable_failure")
+        metrics.record_cycle_success(
+            mode="continuous", duration_seconds=0.01, made_progress=True, staleness_seconds=30.0
+        )
+        after_persistent_fail = _parse_metrics(metrics.render_prometheus(staleness_seconds=30.0))
+        assert after_persistent_fail["ognivar_worker_healthy"] == [({}, 0.0)]
+        assert after_persistent_fail["ognivar_worker_consecutive_job_failures"] == [({}, 3.0)]
+
+        # A successful job resets consecutive job failures and restores health on next cycle.
+        metrics.record_job("check_job", "success")
+        metrics.record_cycle_success(
+            mode="continuous", duration_seconds=0.01, made_progress=True, staleness_seconds=30.0
+        )
+        recovered = _parse_metrics(metrics.render_prometheus(staleness_seconds=30.0))
+        assert recovered["ognivar_worker_healthy"] == [({}, 1.0)]
+        assert recovered["ognivar_worker_consecutive_job_failures"] == [({}, 0.0)]
+
+        # Verify main() --once and continuous entry points dispatch to expected functions.
+        called_modes: list[str] = []
+        monkeypatch.setattr("sys.argv", ["app.worker", "--once"])
+        monkeypatch.setattr(
+            "app.worker.run_once",
+            lambda **_kw: (
+                called_modes.append("one_shot")
+                or type(
+                    "Summary",
+                    (),
+                    {
+                        "scheduled_checks": 0,
+                        "processed_check_jobs": 0,
+                        "processed_notifications": 0,
+                        "processed_email_notifications": 0,
+                        "processed_escalations": 0,
+                        "evaluated_slo_alert_policies": 0,
+                        "elapsed_seconds": 0.01,
+                        "time_budget_exhausted": False,
+                    },
+                )()
+            ),
+        )
+        worker_main()
+        monkeypatch.setattr("sys.argv", ["app.worker"])
+        monkeypatch.setattr(
+            "app.worker.run_forever", lambda *_a, **_kw: called_modes.append("continuous")
+        )
+        worker_main()
+        assert called_modes == ["one_shot", "continuous"]
+    finally:
+        get_settings.cache_clear()
+
+
+def test_worker_job_outcomes_permanent_cancelled_and_stale(session_factory):
+    metrics = WorkerMetrics()
+    now = datetime.now(UTC)
+    with session_factory() as session:
+        service = Service(
+            id="svc-out-1",
+            organization_id=DEFAULT_TEST_ORGANIZATION_ID,
+            name="Outcome Svc",
+            url="https://example.com/health",
+            monitor_interval_seconds=60,
+            timeout_seconds=5.0,
+            monitor_enabled=True,
+            next_check_at=now,
+            created_at=now,
+            updated_at=now,
+        )
+        endpoint = WebhookEndpoint(
+            id="wh-out-1",
+            organization_id=DEFAULT_TEST_ORGANIZATION_ID,
+            name="Disabled Endpoint",
+            url="https://hooks.example.com/disabled",
+            event_types=["incident.opened"],
+            enabled=False,
+            created_at=now,
+            updated_at=now,
+        )
+        incident = Incident(
+            id="inc-out-1",
+            organization_id=DEFAULT_TEST_ORGANIZATION_ID,
+            service_id=service.id,
+            status="open",
+            failure_count=1,
+            started_at=now,
+            last_failure_at=now,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add_all([service, endpoint, incident])
+        session.flush()
+        session.add_all(
+            [
+                CheckJob(
+                    id="job-perm-fail",
+                    service_id=service.id,
+                    status="queued",
+                    attempt_count=2,
+                    run_after=now - timedelta(seconds=1),
+                    created_at=now - timedelta(seconds=1),
+                ),
+                NotificationDelivery(
+                    id="notif-cancelled",
+                    organization_id=DEFAULT_TEST_ORGANIZATION_ID,
+                    endpoint_id=endpoint.id,
+                    incident_id=incident.id,
+                    event_type="incident.opened",
+                    idempotency_key="cancelled-1",
+                    payload={"event": "incident.opened"},
+                    status="queued",
+                    available_at=now - timedelta(seconds=1),
+                    created_at=now - timedelta(seconds=1),
+                ),
+                NotificationDelivery(
+                    id="notif-dead-lease",
+                    organization_id=DEFAULT_TEST_ORGANIZATION_ID,
+                    endpoint_id=endpoint.id,
+                    incident_id=incident.id,
+                    event_type="incident.opened",
+                    idempotency_key="dead-lease-1",
+                    payload={"event": "incident.opened"},
+                    status="delivering",
+                    attempt_count=8,
+                    available_at=now - timedelta(seconds=120),
+                    locked_at=now - timedelta(seconds=120),
+                    created_at=now - timedelta(seconds=120),
+                ),
+            ]
+        )
+        session.commit()
+
+    token = active_worker_metrics.set(metrics)
+    try:
+        # 3rd attempt failure -> permanent_failure
+        assert (
+            process_one_job(
+                session_factory,
+                checker=lambda _u, _t: (_ for _ in ()).throw(RuntimeError("boom")),
+            )
+            is True
+        )
+        # Disabled endpoint -> cancelled; expired max-attempt lease -> permanent_failure
+        assert process_one_notification(session_factory) is True
+        assert process_one_notification(session_factory) is True
+    finally:
+        active_worker_metrics.reset(token)
+
+    parsed = _parse_metrics(metrics.render_prometheus(staleness_seconds=30.0))
+    assert ({"category": "check_job", "outcome": "permanent_failure"}, 1.0) in parsed[
+        "ognivar_worker_jobs_total"
+    ]
+    assert ({"category": "webhook_notification", "outcome": "cancelled"}, 1.0) in parsed[
+        "ognivar_worker_jobs_total"
+    ]
+    assert ({"category": "webhook_notification", "outcome": "permanent_failure"}, 1.0) in parsed[
+        "ognivar_worker_jobs_total"
+    ]
+
+
+def test_worker_metrics_http_server_security_methods_and_shutdown():
+    metrics = WorkerMetrics()
+    server = start_worker_metrics_server(
+        host="127.0.0.1",
+        port=0,
+        metrics=metrics,
+        staleness_seconds=30.0,
+        allowed_hosts="127.0.0.1,::1",
+        metrics_token="worker-secret",
+    )
+    port = server.server_address[1]
+    base_url = f"http://127.0.0.1:{port}"
+    try:
+        # Missing token -> 401
+        with pytest.raises(HTTPError) as exc_401:
+            urlopen(f"{base_url}/metrics", timeout=3)
+        assert exc_401.value.code == 401
+
+        # Wrong token -> 403
+        with pytest.raises(HTTPError) as exc_403:
+            urlopen(
+                UrlRequest(f"{base_url}/metrics", headers={"Authorization": "Bearer nope"}),
+                timeout=3,
+            )
+        assert exc_403.value.code == 403
+
+        # Wrong path -> 404
+        with pytest.raises(HTTPError) as exc_404:
+            urlopen(
+                UrlRequest(f"{base_url}/other", headers={"Authorization": "Bearer worker-secret"}),
+                timeout=3,
+            )
+        assert exc_404.value.code == 404
+
+        # POST -> 405
+        with pytest.raises(HTTPError) as exc_405:
+            urlopen(
+                UrlRequest(
+                    f"{base_url}/metrics",
+                    method="POST",
+                    headers={"Authorization": "Bearer worker-secret"},
+                ),
+                timeout=3,
+            )
+        assert exc_405.value.code == 405
+
+        # Valid GET (with query string stripped) -> 200
+        with urlopen(
+            UrlRequest(
+                f"{base_url}/metrics?ignored=1",
+                headers={"Authorization": "Bearer worker-secret"},
+            ),
+            timeout=3,
+        ) as resp:
+            assert resp.status == 200
+            assert resp.headers.get("Cache-Control") == "no-store"
+            parsed = _parse_metrics(resp.read())
+            assert "ognivar_worker_healthy" in parsed
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_unsafe_worker_metrics_host_rejected(monkeypatch):
+    for bad_host in ("0.0.0.0", "::", "not-an-ip"):
+        monkeypatch.setenv("OGNIVAR_WORKER_METRICS_HOST", bad_host)
+        get_settings.cache_clear()
+        with pytest.raises(ValueError, match="OGNIVAR_WORKER_METRICS_HOST"):
+            get_settings()
+    get_settings.cache_clear()
+
+
+def test_metrics_failure_isolation_and_concurrent_scrapes(session_factory, monkeypatch):
+    monkeypatch.setenv("OGNIVAR_BOOTSTRAP_KEY", "test-bootstrap-secret")
+    get_settings.cache_clear()
+    try:
+        application = create_app()
+        application.state.rate_limit_session_factory = session_factory
+
+        def override_session():
+            with session_factory() as session:
+                yield session
+
+        application.dependency_overrides[get_session] = override_session
+
+        # Concurrent /metrics scrapes all return valid, duplicate-free Prometheus exposition.
+        with TestClient(application, client=("127.0.0.1", 50000)) as client:
+
+            def scrape():
+                r = client.get("/metrics")
+                assert r.status_code == 200
+                families = list(text_string_to_metric_families(r.text))
+                names = [f.name for f in families]
+                assert len(names) == len(set(names))
+                return r.status_code
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                results = list(pool.map(lambda _: scrape(), range(8)))
+            assert results == [200] * 8
+
+        # Failure in http_metrics must not break request handling or request_id_var cleanup.
+        def broken_observe(**_kwargs):
+            raise RuntimeError("metric sink failure")
+
+        monkeypatch.setattr(application.state.http_metrics, "observe_request", broken_observe)
+        with TestClient(application, client=("127.0.0.1", 50000)) as client:
+            resp = client.get("/health")
+            assert resp.status_code == 200
+            assert request_id_var.get() == "-"
+    finally:
+        get_settings.cache_clear()

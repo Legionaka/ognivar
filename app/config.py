@@ -143,6 +143,17 @@ def _metrics_allowed_hosts() -> str:
     return _ip_network_list("OGNIVAR_METRICS_ALLOWED_HOSTS", "127.0.0.1,::1")
 
 
+def _worker_metrics_host() -> str:
+    raw_value = os.getenv("OGNIVAR_WORKER_METRICS_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    try:
+        address = ipaddress.ip_address(raw_value)
+    except ValueError as exc:
+        raise ValueError("OGNIVAR_WORKER_METRICS_HOST must be a valid IP address") from exc
+    if address.is_unspecified:
+        raise ValueError("OGNIVAR_WORKER_METRICS_HOST must not be an unspecified wildcard address")
+    return str(address)
+
+
 @lru_cache
 def get_settings() -> Settings:
     """Load and validate process settings once, failing fast on unsafe values."""
@@ -188,8 +199,7 @@ def get_settings() -> Settings:
         metrics_enabled=_env_bool("OGNIVAR_METRICS_ENABLED", True),
         metrics_allowed_hosts=_metrics_allowed_hosts(),
         metrics_token=os.getenv("OGNIVAR_METRICS_TOKEN", ""),
-        worker_metrics_host=os.getenv("OGNIVAR_WORKER_METRICS_HOST", "127.0.0.1").strip()
-        or "127.0.0.1",
+        worker_metrics_host=_worker_metrics_host(),
         worker_metrics_port=_bounded_int(
             "OGNIVAR_WORKER_METRICS_PORT", 0, minimum=0, maximum=65535
         ),

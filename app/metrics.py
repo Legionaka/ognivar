@@ -11,10 +11,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock, Thread
+from urllib.parse import urlsplit
 
 from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram
 from prometheus_client.exposition import generate_latest
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, text
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -37,6 +38,17 @@ SUPPORTED_JOB_CATEGORIES = frozenset(
         "slo_alert_evaluation",
     }
 )
+ALLOWED_JOB_OUTCOMES = frozenset(
+    {
+        "success",
+        "retryable_failure",
+        "permanent_failure",
+        "cancelled",
+        "stale",
+    }
+)
+DEFAULT_MAX_CONSECUTIVE_JOB_FAILURES = 5
+QUEUE_DIAGNOSTICS_STATEMENT_TIMEOUT_MS = 2000
 HTTP_DURATION_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0)
 WORKER_DURATION_BUCKETS = (0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0)
 
@@ -140,10 +152,16 @@ class HttpMetrics:
 class WorkerMetrics:
     """Process-local worker cycle, job and progress metrics."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        max_consecutive_job_failures: int = DEFAULT_MAX_CONSECUTIVE_JOB_FAILURES,
+    ) -> None:
         self._lock = Lock()
         self._last_success_unix: float = 0.0
         self._consecutive_failures: int = 0
+        self._consecutive_job_failures: int = 0
+        self.max_consecutive_job_failures = max_consecutive_job_failures
         self.registry = CollectorRegistry(auto_describe=True)
         self.cycles_total = Counter(
             "ognivar_worker_cycles_total",
@@ -179,9 +197,14 @@ class WorkerMetrics:
             "Number of consecutive failed worker cycles in this worker process.",
             registry=self.registry,
         )
+        self.consecutive_job_failures = Gauge(
+            "ognivar_worker_consecutive_job_failures",
+            "Number of consecutive failed jobs without a successful job in this worker process.",
+            registry=self.registry,
+        )
         self.healthy = Gauge(
             "ognivar_worker_healthy",
-            "Whether this worker process has recent successful cycles without consecutive errors.",
+            "Whether this worker process has recent successful cycles without persistent failures.",
             registry=self.registry,
         )
 
@@ -189,8 +212,14 @@ class WorkerMetrics:
         if count <= 0:
             return
         bounded_category = category if category in SUPPORTED_JOB_CATEGORIES else "other"
-        bounded_outcome = "success" if outcome == "success" else "failed"
+        bounded_outcome = outcome if outcome in ALLOWED_JOB_OUTCOMES else "permanent_failure"
         self.jobs_total.labels(category=bounded_category, outcome=bounded_outcome).inc(count)
+        with self._lock:
+            if bounded_outcome == "success":
+                self._consecutive_job_failures = 0
+            elif bounded_outcome in {"retryable_failure", "permanent_failure"}:
+                self._consecutive_job_failures += count
+            self.consecutive_job_failures.set(self._consecutive_job_failures)
 
     def record_cycle_success(
         self,
@@ -246,6 +275,7 @@ class WorkerMetrics:
         is_healthy = (
             self._last_success_unix > 0.0
             and self._consecutive_failures == 0
+            and self._consecutive_job_failures < self.max_consecutive_job_failures
             and (now_unix - self._last_success_unix) <= staleness_seconds
         )
         self.healthy.set(1.0 if is_healthy else 0.0)
@@ -289,6 +319,9 @@ def collect_queue_diagnostics(
     """Query bounded queue depth, oldest pending age, expired leases and dead deliveries."""
     current_time = now or datetime.now(UTC)
     lease_cutoff = current_time - timedelta(seconds=lease_seconds)
+
+    if db.bind is not None and db.bind.dialect.name == "postgresql":
+        db.execute(text(f"SET LOCAL statement_timeout = {QUEUE_DIAGNOSTICS_STATEMENT_TIMEOUT_MS}"))
 
     check_pending_row = db.execute(
         select(func.count(CheckJob.id), func.min(CheckJob.created_at)).where(
@@ -413,6 +446,10 @@ def build_queue_diagnostics_registry(
     try:
         snapshot = collect_queue_diagnostics(db, lease_seconds=lease_seconds)
     except Exception as exc:
+        try:
+            db.rollback()
+        except Exception:
+            pass
         logger.warning(
             "queue_diagnostics_unavailable",
             extra={
@@ -467,22 +504,100 @@ def start_worker_metrics_server(
     port: int,
     metrics: WorkerMetrics,
     staleness_seconds: float,
+    allowed_hosts: str = "127.0.0.1,::1",
+    metrics_token: str = "",
 ) -> ThreadingHTTPServer:
     """Start an internal-only HTTP server exposing worker process metrics."""
 
     class WorkerMetricsHandler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
-            if self.path != "/metrics":
-                self.send_response(404)
-                self.end_headers()
+        def _send_error_response(
+            self,
+            status_code: int,
+            detail: str,
+            *,
+            extra_headers: dict[str, str] | None = None,
+        ) -> None:
+            body = detail.encode("utf-8")
+            self.send_response(status_code)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            if extra_headers:
+                for key, value in extra_headers.items():
+                    self.send_header(key, value)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def _authorize_request(self) -> bool:
+            client_host = self.client_address[0] if self.client_address else None
+            if not is_metrics_client_allowed(client_host, allowed_hosts):
+                self._send_error_response(403, "Forbidden")
+                return False
+            if metrics_token:
+                auth_header = self.headers.get("Authorization")
+                if not auth_header:
+                    self._send_error_response(
+                        401,
+                        "Unauthorized",
+                        extra_headers={"WWW-Authenticate": "Bearer"},
+                    )
+                    return False
+                if not verify_metrics_bearer_token(auth_header, metrics_token):
+                    self._send_error_response(403, "Forbidden")
+                    return False
+            return True
+
+        def _handle_read(self, *, send_body: bool) -> None:
+            if not self._authorize_request():
                 return
-            payload = metrics.render_prometheus(staleness_seconds=staleness_seconds)
+            if urlsplit(self.path).path != "/metrics":
+                self._send_error_response(404, "Not Found")
+                return
+            try:
+                payload = metrics.render_prometheus(staleness_seconds=staleness_seconds)
+            except Exception as exc:
+                logger.warning(
+                    "worker_metrics_render_failed",
+                    extra={
+                        "event": "metrics.worker.render_failed",
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                self._send_error_response(500, "Metrics unavailable")
+                return
             self.send_response(200)
             self.send_header("Content-Type", CONTENT_TYPE_LATEST)
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
-            self.wfile.write(payload)
+            if send_body:
+                self.wfile.write(payload)
+
+        def do_GET(self) -> None:  # noqa: N802
+            self._handle_read(send_body=True)
+
+        def do_HEAD(self) -> None:  # noqa: N802
+            self._handle_read(send_body=False)
+
+        def _method_not_allowed(self) -> None:
+            self._send_error_response(
+                405,
+                "Method Not Allowed",
+                extra_headers={"Allow": "GET, HEAD"},
+            )
+
+        def do_POST(self) -> None:  # noqa: N802
+            self._method_not_allowed()
+
+        def do_PUT(self) -> None:  # noqa: N802
+            self._method_not_allowed()
+
+        def do_DELETE(self) -> None:  # noqa: N802
+            self._method_not_allowed()
+
+        def do_PATCH(self) -> None:  # noqa: N802
+            self._method_not_allowed()
 
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             return

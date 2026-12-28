@@ -163,7 +163,7 @@ Escalation steps are logical events, not delivery guarantees. The webhook outbox
 
 ### Prometheus metrics and diagnostics
 
-The API exposes a Prometheus-compatible `GET /metrics` endpoint with `Cache-Control: no-store`. Access is restricted by `OGNIVAR_METRICS_ALLOWED_HOSTS` (default `127.0.0.1,::1`) and optional `OGNIVAR_METRICS_TOKEN` bearer authentication. Because `ProxyHeadersMiddleware` resolves `X-Forwarded-For` from trusted proxies, external clients forwarded through the ingress are rejected with `403`. Block `/metrics` at the public ingress as defense in depth, and configure Prometheus to scrape over a private network or loopback.
+The API exposes a Prometheus-compatible `GET /metrics` endpoint with `Cache-Control: no-store`. Access checks (`OGNIVAR_METRICS_ENABLED`, `OGNIVAR_METRICS_ALLOWED_HOSTS` defaulting to `127.0.0.1,::1`, and optional `OGNIVAR_METRICS_TOKEN` bearer authentication) run before database session acquisition, so disabled or unauthorized requests do not consume database connections. Because `ProxyHeadersMiddleware` resolves `X-Forwarded-For` from trusted proxies, external clients forwarded through the ingress are rejected with `403`. Block `/metrics` at the public ingress as defense in depth, and configure Prometheus to scrape over a private network or loopback.
 
 | Metric | Type | Labels | Scope & notes |
 |---|---|---|---|
@@ -177,11 +177,12 @@ The API exposes a Prometheus-compatible `GET /metrics` endpoint with `Cache-Cont
 | `ognivar_notification_deliveries_dead` | Gauge | `channel` | Shared DB count of dead deliveries (`webhook`, `email`) |
 | `ognivar_worker_cycles_total` | Counter | `mode`, `outcome` | Process-local per worker (`OGNIVAR_WORKER_METRICS_PORT` if enabled) |
 | `ognivar_worker_cycle_duration_seconds` | Histogram | `mode`, `outcome` | Process-local worker cycle duration in seconds |
-| `ognivar_worker_jobs_total` | Counter | `category`, `outcome` | Process-local job outcomes (`success` / `failed`) |
+| `ognivar_worker_jobs_total` | Counter | `category`, `outcome` | Process-local job outcomes (`success`, `retryable_failure`, `permanent_failure`, `cancelled`, `stale`) |
 | `ognivar_worker_last_success_timestamp_seconds` | Gauge | — | Unix timestamp of last successful worker cycle (`0` if none) |
 | `ognivar_worker_last_progress_timestamp_seconds` | Gauge | — | Unix timestamp of last worker cycle that processed/scheduled work |
-| `ognivar_worker_consecutive_failures` | Gauge | — | Consecutive failed worker cycles |
-| `ognivar_worker_healthy` | Gauge | — | `1` only after a recent successful cycle with `0` consecutive failures |
+| `ognivar_worker_consecutive_failures` | Gauge | — | Consecutive failed worker polling cycles |
+| `ognivar_worker_consecutive_job_failures` | Gauge | — | Consecutive failed jobs without a successful job |
+| `ognivar_worker_healthy` | Gauge | — | `1` on recent successful/idle cycles with `< 5` consecutive job failures; `0` otherwise |
 
 Example Prometheus scrape configuration (private network / loopback):
 
@@ -198,6 +199,8 @@ scrape_configs:
 
 Operational limitations:
 - HTTP and worker metrics are process-local. Aggregate across API replicas in Prometheus (`sum by (...)`), and do not treat a single replica's `/metrics` as fleet-wide totals.
+- Labeled Counter/Histogram series (for example, `ognivar_http_requests_total` or `ognivar_worker_jobs_total`) are emitted only after a label combination is observed; alert rules should account for missing initial series (e.g. `or vector(0)` where appropriate).
+- Queue diagnostics run 7 aggregate index-backed queries per scrape with a 2-second PostgreSQL `statement_timeout`. Keep scrape intervals reasonable (15s–30s), and note that `dead` notification counts scan the `dead` index slice; if DB diagnostics fail or time out, `ognivar_queue_diagnostics_available` is `0` and queue gauges are omitted rather than reported as `0`.
 - Application metrics do **not** replace external synthetic monitoring, alert routing, backups or infrastructure-level host/database observability.
 
 ### Recommended alerts

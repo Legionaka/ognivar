@@ -341,7 +341,15 @@ def create_app() -> FastAPI:
         request_id = normalize_request_id(request.headers.get("X-Request-ID"))
         token = request_id_var.set(request_id)
         http_metrics: HttpMetrics = request.app.state.http_metrics
-        http_metrics.requests_in_progress.inc()
+        in_progress_incremented = False
+        try:
+            http_metrics.requests_in_progress.inc()
+            in_progress_incremented = True
+        except Exception as exc:
+            logger.warning(
+                "http_metrics_failed",
+                extra={"event": "metrics.http.failed", "error_type": type(exc).__name__},
+            )
         started = time.perf_counter()
         status_code = 500
         try:
@@ -363,15 +371,22 @@ def create_app() -> FastAPI:
             raise
         finally:
             elapsed_seconds = time.perf_counter() - started
-            http_metrics.requests_in_progress.dec()
-            matched_route = request.scope.get("route")
-            route_label = getattr(matched_route, "path", None) or "unmatched"
-            http_metrics.observe_request(
-                method=request.method,
-                route=route_label,
-                status_code=status_code,
-                duration_seconds=elapsed_seconds,
-            )
+            try:
+                if in_progress_incremented:
+                    http_metrics.requests_in_progress.dec()
+                matched_route = request.scope.get("route")
+                route_label = getattr(matched_route, "path", None) or "unmatched"
+                http_metrics.observe_request(
+                    method=request.method,
+                    route=route_label,
+                    status_code=status_code,
+                    duration_seconds=elapsed_seconds,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "http_metrics_failed",
+                    extra={"event": "metrics.http.failed", "error_type": type(exc).__name__},
+                )
             duration_ms = round(elapsed_seconds * 1000, 2)
             logger.info(
                 "request_completed",
@@ -414,9 +429,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=503, detail="Database is unavailable") from exc
         return {"status": "ready", "database": "ok"}
 
-    @application.get("/metrics", include_in_schema=False)
-    def prometheus_metrics(request: Request, db: Session = Depends(get_session)) -> Response:
-        """Expose process-local HTTP metrics and bounded queue diagnostics."""
+    def require_metrics_access(request: Request) -> None:
         settings = get_settings()
         if not settings.metrics_enabled:
             raise HTTPException(
@@ -446,12 +459,31 @@ def create_app() -> FastAPI:
                     headers={"Cache-Control": "no-store"},
                 )
 
+    @application.get("/metrics", include_in_schema=False)
+    def prometheus_metrics(
+        request: Request,
+        _access: None = Depends(require_metrics_access),
+        db: Session = Depends(get_session),
+    ) -> Response:
+        """Expose process-local HTTP metrics and bounded queue diagnostics."""
+        settings = get_settings()
         queue_registry = build_queue_diagnostics_registry(
             db, lease_seconds=settings.worker_lease_seconds
         )
-        payload = generate_latest(request.app.state.http_metrics.registry) + generate_latest(
-            queue_registry
-        )
+        try:
+            payload = generate_latest(request.app.state.http_metrics.registry) + generate_latest(
+                queue_registry
+            )
+        except Exception as exc:
+            logger.warning(
+                "metrics_render_failed",
+                extra={"event": "metrics.render.failed", "error_type": type(exc).__name__},
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Operational metrics are temporarily unavailable",
+                headers={"Cache-Control": "no-store"},
+            ) from exc
         return Response(
             content=payload,
             media_type=CONTENT_TYPE_LATEST,
