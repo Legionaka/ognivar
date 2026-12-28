@@ -2,7 +2,7 @@ import hashlib
 
 from sqlalchemy import select
 
-from app.models import APIKey, AuditEvent
+from app.models import APIKey, AuditEvent, Service
 
 
 def test_health_is_public(client):
@@ -51,10 +51,74 @@ def test_create_and_list_service(client):
     assert created["name"] == "Public website"
     assert created["current_status"] == "unknown"
     assert created["monitor_enabled"] is True
+    assert created["failure_threshold"] == 2
+    assert created["recovery_threshold"] == 2
+    assert created["flapping_detection_enabled"] is True
+    assert created["flapping_window_seconds"] == 600
+    assert created["flapping_transition_threshold"] == 4
     listed = client.get("/api/v1/services")
     assert listed.status_code == 200
     assert len(listed.json()) == 1
     assert listed.json()[0]["id"] == created["id"]
+
+
+def test_service_incident_detection_settings_are_configurable(client):
+    created = client.post(
+        "/api/v1/services",
+        json={
+            "name": "Threshold service",
+            "url": "https://example.com/health",
+            "failure_threshold": 4,
+            "recovery_threshold": 3,
+            "flapping_detection_enabled": False,
+            "flapping_window_seconds": 900,
+            "flapping_transition_threshold": 6,
+        },
+    )
+    assert created.status_code == 201, created.text
+    service = created.json()
+    assert service["failure_threshold"] == 4
+    assert service["recovery_threshold"] == 3
+    assert service["flapping_detection_enabled"] is False
+    assert service["flapping_window_seconds"] == 900
+    assert service["flapping_transition_threshold"] == 6
+
+    updated = client.patch(
+        f"/api/v1/services/{service['id']}",
+        json={"failure_threshold": 3, "recovery_threshold": 2},
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["failure_threshold"] == 3
+    assert updated.json()["recovery_threshold"] == 2
+    assert updated.json()["flapping_detection_enabled"] is False
+
+    assert client.patch(f"/api/v1/services/{service['id']}", json={}).status_code == 422
+    assert (
+        client.patch(
+            f"/api/v1/services/{service['id']}",
+            json={"failure_threshold": None},
+        ).status_code
+        == 422
+    )
+
+    invalid = client.post(
+        "/api/v1/services",
+        json={
+            "name": "Invalid threshold",
+            "url": "https://example.com",
+            "failure_threshold": 11,
+        },
+    )
+    assert invalid.status_code == 422
+    invalid_flapping = client.post(
+        "/api/v1/services",
+        json={
+            "name": "Invalid flapping",
+            "url": "https://example.com",
+            "flapping_window_seconds": 30,
+        },
+    )
+    assert invalid_flapping.status_code == 422
 
 
 def test_create_service_rejects_local_network_targets(client):
@@ -98,13 +162,19 @@ def test_manual_check_creates_queued_job(client):
     assert job.json()["service_id"] == service_id
 
 
-def test_pause_and_resume_monitoring(client):
+def test_pause_and_resume_monitoring(client, session_factory):
     created = client.post(
         "/api/v1/services", json={"name": "API", "url": "https://example.com"}
     ).json()
+    with session_factory() as session:
+        service = session.get(Service, created["id"])
+        service.consecutive_failure_count = 1
+        service.consecutive_success_count = 0
+        session.commit()
     paused = client.patch(f"/api/v1/services/{created['id']}", json={"monitor_enabled": False})
     assert paused.status_code == 200
     assert paused.json()["monitor_enabled"] is False
+    assert paused.json()["consecutive_failure_count"] == 0
     resumed = client.patch(f"/api/v1/services/{created['id']}", json={"monitor_enabled": True})
     assert resumed.status_code == 200
     assert resumed.json()["monitor_enabled"] is True

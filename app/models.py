@@ -209,6 +209,35 @@ class APIKey(Base):
 class Service(Base):
     __tablename__ = "services"
     __table_args__ = (
+        CheckConstraint(
+            "failure_threshold BETWEEN 1 AND 10",
+            name="ck_services_failure_threshold_range",
+        ),
+        CheckConstraint(
+            "recovery_threshold BETWEEN 1 AND 10",
+            name="ck_services_recovery_threshold_range",
+        ),
+        CheckConstraint(
+            "consecutive_failure_count >= 0 AND consecutive_success_count >= 0",
+            name="ck_services_streak_counts_nonnegative",
+        ),
+        CheckConstraint(
+            "consecutive_failure_count = 0 OR consecutive_success_count = 0",
+            name="ck_services_streaks_mutually_exclusive",
+        ),
+        CheckConstraint(
+            "flapping_window_seconds BETWEEN 60 AND 3600",
+            name="ck_services_flapping_window_range",
+        ),
+        CheckConstraint(
+            "flapping_transition_threshold BETWEEN 2 AND 20",
+            name="ck_services_flapping_transition_range",
+        ),
+        CheckConstraint(
+            "(is_flapping AND flapping_since IS NOT NULL) OR "
+            "(NOT is_flapping AND flapping_since IS NULL)",
+            name="ck_services_flapping_state_consistent",
+        ),
         Index(
             "uq_services_organization_service",
             "organization_id",
@@ -229,6 +258,15 @@ class Service(Base):
     monitor_interval_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
     timeout_seconds: Mapped[float] = mapped_column(Float, nullable=False, default=8.0)
     monitor_enabled: Mapped[bool] = mapped_column(default=True, nullable=False)
+    failure_threshold: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
+    recovery_threshold: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
+    consecutive_failure_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    consecutive_success_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    flapping_detection_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    flapping_window_seconds: Mapped[int] = mapped_column(Integer, default=600, nullable=False)
+    flapping_transition_threshold: Mapped[int] = mapped_column(Integer, default=4, nullable=False)
+    is_flapping: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    flapping_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     current_status: Mapped[str] = mapped_column(String(16), default="unknown", nullable=False)
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)

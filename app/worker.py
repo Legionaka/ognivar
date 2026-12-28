@@ -34,6 +34,54 @@ class WorkerRunSummary:
     time_budget_exhausted: bool
 
 
+def _update_flapping_state(session, service: Service, observed_at: datetime) -> None:
+    """Update a service's bounded recent-transition flapping indicator and audit state changes."""
+    transition_count = 0
+    if service.flapping_detection_enabled:
+        cutoff = observed_at - timedelta(seconds=service.flapping_window_seconds)
+        recent_statuses = list(
+            session.scalars(
+                select(ServiceCheck.status)
+                .where(
+                    ServiceCheck.service_id == service.id,
+                    ServiceCheck.created_at >= cutoff,
+                )
+                .order_by(ServiceCheck.created_at.desc(), ServiceCheck.id.desc())
+                .limit(50)
+            )
+        )
+        recent_statuses.reverse()
+        transition_count = sum(
+            previous != current
+            for previous, current in zip(recent_statuses, recent_statuses[1:], strict=False)
+        )
+
+    should_be_flapping = (
+        service.flapping_detection_enabled
+        and transition_count >= service.flapping_transition_threshold
+    )
+    if should_be_flapping == service.is_flapping:
+        return
+
+    service.is_flapping = should_be_flapping
+    service.flapping_since = observed_at if should_be_flapping else None
+    session.add(
+        AuditEvent(
+            organization_id=service.organization_id,
+            action="service.flapping_started" if should_be_flapping else "service.flapping_stopped",
+            target_type="service",
+            target_id=service.id,
+            details={
+                "transition_count": transition_count,
+                "window_seconds": service.flapping_window_seconds,
+                "transition_threshold": service.flapping_transition_threshold,
+                "reason": None if service.flapping_detection_enabled else "detection_disabled",
+            },
+            created_at=observed_at,
+        )
+    )
+
+
 def schedule_due_checks(session_factory: sessionmaker, batch_size: int = 50) -> int:
     now = datetime.now(UTC)
     with session_factory() as session:
@@ -124,6 +172,15 @@ def process_one_job(
                 service.last_latency_ms = result.latency_ms
                 service.updated_at = finished_at
 
+                if result.status == "down":
+                    service.consecutive_failure_count += 1
+                    service.consecutive_success_count = 0
+                else:
+                    service.consecutive_success_count += 1
+                    service.consecutive_failure_count = 0
+
+                _update_flapping_state(session, service, finished_at)
+
                 active_incident = session.scalar(
                     select(Incident)
                     .where(
@@ -135,57 +192,71 @@ def process_one_job(
 
                 if result.status == "down":
                     if active_incident is None:
-                        active_incident = Incident(
-                            organization_id=service.organization_id,
-                            service_id=service.id,
-                            status="open",
-                            failure_count=1,
-                            started_at=finished_at,
-                            last_failure_at=finished_at,
-                            last_check_id=check.id,
-                            created_at=finished_at,
-                            updated_at=finished_at,
-                        )
-                        session.add(active_incident)
-                        session.flush()
-                        enqueue_incident_event(
-                            session,
-                            active_incident,
-                            service.name,
-                            "incident.opened",
-                            finished_at,
-                        )
-                        session.add(
-                            IncidentEvent(
+                        if service.consecutive_failure_count >= service.failure_threshold:
+                            active_incident = Incident(
                                 organization_id=service.organization_id,
-                                incident_id=active_incident.id,
-                                service_check_id=check.id,
-                                event_type="opened",
-                                message="Service failed its health check.",
-                                details={"status_code": result.status_code},
+                                service_id=service.id,
+                                status="open",
+                                failure_count=service.consecutive_failure_count,
+                                started_at=finished_at,
+                                last_failure_at=finished_at,
+                                last_check_id=check.id,
                                 created_at=finished_at,
+                                updated_at=finished_at,
                             )
-                        )
-                        session.add(
-                            AuditEvent(
-                                organization_id=service.organization_id,
-                                action="incident.opened",
-                                target_type="incident",
-                                target_id=active_incident.id,
-                                details={
-                                    "service_id": service.id,
-                                    "failure_count": 1,
-                                    "status_code": result.status_code,
-                                },
-                                created_at=finished_at,
+                            session.add(active_incident)
+                            session.flush()
+                            enqueue_incident_event(
+                                session,
+                                active_incident,
+                                service.name,
+                                "incident.opened",
+                                finished_at,
                             )
-                        )
+                            session.add(
+                                IncidentEvent(
+                                    organization_id=service.organization_id,
+                                    incident_id=active_incident.id,
+                                    service_check_id=check.id,
+                                    event_type="opened",
+                                    message=(
+                                        "Service failed the configured number of consecutive "
+                                        "health checks."
+                                    ),
+                                    details={
+                                        "status_code": result.status_code,
+                                        "consecutive_failures": service.consecutive_failure_count,
+                                        "failure_threshold": service.failure_threshold,
+                                        "is_flapping": service.is_flapping,
+                                    },
+                                    created_at=finished_at,
+                                )
+                            )
+                            session.add(
+                                AuditEvent(
+                                    organization_id=service.organization_id,
+                                    action="incident.opened",
+                                    target_type="incident",
+                                    target_id=active_incident.id,
+                                    details={
+                                        "service_id": service.id,
+                                        "failure_count": active_incident.failure_count,
+                                        "failure_threshold": service.failure_threshold,
+                                        "status_code": result.status_code,
+                                        "is_flapping": service.is_flapping,
+                                    },
+                                    created_at=finished_at,
+                                )
+                            )
                     else:
                         active_incident.failure_count += 1
                         active_incident.last_failure_at = finished_at
                         active_incident.last_check_id = check.id
                         active_incident.updated_at = finished_at
-                elif active_incident is not None:
+                elif (
+                    active_incident is not None
+                    and service.consecutive_success_count >= service.recovery_threshold
+                ):
                     active_incident.status = "resolved"
                     active_incident.resolved_at = finished_at
                     active_incident.resolution_check_id = check.id
@@ -203,8 +274,15 @@ def process_one_job(
                             incident_id=active_incident.id,
                             service_check_id=check.id,
                             event_type="resolved",
-                            message="Service passed its health check; incident resolved.",
-                            details={"status_code": result.status_code},
+                            message=(
+                                "Service passed the configured number of consecutive "
+                                "recovery checks; incident resolved."
+                            ),
+                            details={
+                                "status_code": result.status_code,
+                                "consecutive_successes": service.consecutive_success_count,
+                                "recovery_threshold": service.recovery_threshold,
+                            },
                             created_at=finished_at,
                         )
                     )
@@ -214,11 +292,14 @@ def process_one_job(
                             action="incident.resolved",
                             target_type="incident",
                             target_id=active_incident.id,
-                            details={"service_id": service.id},
+                            details={
+                                "service_id": service.id,
+                                "recovery_threshold": service.recovery_threshold,
+                                "consecutive_successes": service.consecutive_success_count,
+                            },
                             created_at=finished_at,
                         )
                     )
-
                 job.status = "completed"
                 job.last_error = None
                 job.completed_at = finished_at

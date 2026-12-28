@@ -77,14 +77,17 @@ This closes the validation-to-connection DNS rebinding gap at the application tr
 
 Monitoring results drive incident state in the same database transaction that persists the service check and updates the service's current status.
 
-- The first failed health check opens an incident immediately. This initial policy is intentionally simple; configurable failure thresholds and flapping controls are future work.
+- Each service configures a consecutive failure threshold (default 2, range 1–10) before an incident opens and a consecutive recovery threshold (default 2, range 1–10) before an active incident resolves. A successful observation resets the failure streak; a failed observation resets the recovery streak.
 - Repeated failed checks update the active incident's failure count, last-failure timestamp and latest failing check reference. They do not create duplicate incidents or unbounded per-check timeline rows.
-- A successful check resolves the active incident and records the recovery check. A subsequent failure creates a new incident, preserving the previous incident as resolved history.
+- A transient successful check does not resolve an active incident until the configured recovery streak is complete. A subsequent sustained outage creates a new incident, preserving the previous incident as resolved history.
+- Flapping detection evaluates recent up/down transitions in a configurable 60–3,600-second window (default 600 seconds); four or more transitions (configurable 2–20) mark the service as flapping. State changes are audited and exposed on the service read model. Detection is diagnostic: it never suppresses a sustained outage; failure/recovery hysteresis prevents brief oscillations from repeatedly opening and resolving incidents.
 - Acknowledgement is a manual transition from open to acknowledged. It does not stop failure tracking and does not suppress automatic recovery.
 - A resolved incident cannot be acknowledged. Repeated acknowledgement requests are idempotent.
 - Each incident has a compact event timeline for opening, acknowledgement and resolution. Lifecycle transitions are also written to the organisation audit log.
 
-The database enforces one active incident per service with a partial unique index covering open and acknowledged rows. Before inspecting or mutating the active incident, the worker locks the parent service row. This serializes incident transitions from concurrent workers; the unique index is the final database-level guard. A worker also fences stale job attempts so a worker whose lease was reclaimed cannot overwrite the newer attempt's result.
+The database enforces one active incident per service with a partial unique index covering open and acknowledged rows. Service threshold counters and flapping state are updated transactionally while the parent service row is locked, and flapping start/stop audit events are written only on state changes. Before inspecting or mutating the active incident, the worker locks the parent service row. This serializes incident transitions from concurrent workers; the unique index is the final database-level guard. A worker also fences stale job attempts so a worker whose lease was reclaimed cannot overwrite the newer attempt's result.
+
+See [docs/incident-detection.md](incident-detection.md) for per-service settings, state-machine semantics and operator guidance.
 
 Incident reads and acknowledgement are scoped by the authenticated organisation. Read operations require `monitor:read`; acknowledgement requires `monitor:write`, matching the existing API-key scopes and user roles.
 

@@ -23,6 +23,7 @@ from app.identity import record_audit_event
 from app.identity import router as identity_router
 from app.models import (
     APIKey,
+    AuditEvent,
     CheckJob,
     GitHubDeployment,
     GitHubDeploymentEvent,
@@ -621,10 +622,45 @@ def create_app() -> FastAPI:
         principal: Principal = Depends(require_scope("monitor:write")),
     ) -> Service:
         service = _tenant_service(db, service_id, principal.organization_id)
-        service.monitor_enabled = payload.monitor_enabled
-        service.updated_at = datetime.now(UTC)
-        if service.monitor_enabled:
-            service.next_check_at = datetime.now(UTC)
+        values = payload.model_dump(exclude_unset=True)
+        now = datetime.now(UTC)
+
+        if "monitor_enabled" in values and values["monitor_enabled"] != service.monitor_enabled:
+            service.consecutive_failure_count = 0
+            service.consecutive_success_count = 0
+            if values["monitor_enabled"]:
+                service.next_check_at = now
+            elif service.is_flapping:
+                db.add(
+                    AuditEvent(
+                        organization_id=service.organization_id,
+                        action="service.flapping_stopped",
+                        target_type="service",
+                        target_id=service.id,
+                        details={"reason": "monitoring_paused"},
+                        created_at=now,
+                    )
+                )
+                service.is_flapping = False
+                service.flapping_since = None
+
+        if values.get("flapping_detection_enabled") is False and service.is_flapping:
+            db.add(
+                AuditEvent(
+                    organization_id=service.organization_id,
+                    action="service.flapping_stopped",
+                    target_type="service",
+                    target_id=service.id,
+                    details={"reason": "detection_disabled"},
+                    created_at=now,
+                )
+            )
+            service.is_flapping = False
+            service.flapping_since = None
+
+        for field, value in values.items():
+            setattr(service, field, value)
+        service.updated_at = now
         db.commit()
         db.refresh(service)
         return service

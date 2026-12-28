@@ -235,6 +235,11 @@ class ServiceCreate(BaseModel):
     description: str | None = Field(default=None, max_length=500)
     monitor_interval_seconds: int = Field(default=60, ge=30, le=3600)
     timeout_seconds: float = Field(default=8.0, ge=1.0, le=30.0)
+    failure_threshold: int = Field(default=2, ge=1, le=10)
+    recovery_threshold: int = Field(default=2, ge=1, le=10)
+    flapping_detection_enabled: bool = True
+    flapping_window_seconds: int = Field(default=600, ge=60, le=3600)
+    flapping_transition_threshold: int = Field(default=4, ge=2, le=20)
 
     @field_validator("name")
     @classmethod
@@ -252,7 +257,22 @@ class ServiceCreate(BaseModel):
 
 
 class ServiceUpdate(BaseModel):
-    monitor_enabled: bool
+    model_config = ConfigDict(extra="forbid")
+
+    monitor_enabled: bool | None = None
+    failure_threshold: int | None = Field(default=None, ge=1, le=10)
+    recovery_threshold: int | None = Field(default=None, ge=1, le=10)
+    flapping_detection_enabled: bool | None = None
+    flapping_window_seconds: int | None = Field(default=None, ge=60, le=3600)
+    flapping_transition_threshold: int | None = Field(default=None, ge=2, le=20)
+
+    @model_validator(mode="after")
+    def require_update_fields(self):
+        if not self.model_fields_set:
+            raise ValueError("At least one service setting must be provided")
+        if any(getattr(self, field) is None for field in self.model_fields_set):
+            raise ValueError("Service settings cannot be null")
+        return self
 
 
 class ServiceOut(BaseModel):
@@ -265,6 +285,15 @@ class ServiceOut(BaseModel):
     monitor_interval_seconds: int
     timeout_seconds: float
     monitor_enabled: bool
+    failure_threshold: int
+    recovery_threshold: int
+    consecutive_failure_count: int
+    consecutive_success_count: int
+    flapping_detection_enabled: bool
+    flapping_window_seconds: int
+    flapping_transition_threshold: int
+    is_flapping: bool
+    flapping_since: datetime | None
     current_status: Literal["unknown", "up", "down"]
     last_checked_at: datetime | None
     last_latency_ms: float | None
