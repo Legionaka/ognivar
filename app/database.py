@@ -22,11 +22,13 @@ def build_engine(database_url: str | None = None):
 
     if backend == "postgresql":
         # Bound connection establishment even when a database endpoint is degraded.
-        engine_options["connect_args"] = {
-            **connect_args,
-            "connect_timeout": settings.database_connect_timeout_seconds,
-        }
-        if is_neon_pooled_url(url):
+        url = parsed_url.set(
+            query={
+                **parsed_url.query,
+                "connect_timeout": str(settings.database_connect_timeout_seconds),
+            }
+        )
+        if is_neon_pooled_url(url.render_as_string(hide_password=False)):
             # Neon already pools server connections through PgBouncer. Avoid
             # adding a second client-side pool in front of its transaction pooler.
             engine_options["poolclass"] = NullPool
