@@ -15,12 +15,13 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 
 ## Features
 
-- Register HTTP/HTTPS endpoints and configure monitoring intervals.
+- Register HTTP/HTTPS endpoints and configure monitoring intervals, failure/recovery thresholds and flapping detection.
 - Enable or pause scheduled monitoring and request immediate checks.
 - Process scheduled and manual jobs in a separate worker process.
 - Store HTTP status, latency, result and timestamp for every completed check.
-- Automatically open one active incident per service after a failed health check.
-- Deduplicate continuing failures, track consecutive failure counts and resolve incidents on recovery.
+- Open one active incident per service after its configurable consecutive-failure threshold is met (default 2, range 1–10).
+- Resolve incidents only after the configurable consecutive-recovery threshold is met (default 2, range 1–10), preventing single successful probes from clearing ongoing outages.
+- Detect service flapping from recent up/down transitions in a configurable time window, expose the state through service APIs and audit flapping start/stop transitions without suppressing sustained outages.
 - Record incident opening, acknowledgement and resolution in an incident timeline and organisation audit history.
 - Expose tenant-scoped incident list, detail, status filtering and acknowledgement endpoints.
 - Create one postmortem per resolved incident, publish immutable narratives and track corrective actions with organisation-scoped assignees and due dates.
@@ -341,7 +342,8 @@ The API does not yet provide email delivery, email verification, password reset 
 4. Incident detection, deduplication, state transitions and history
 5. Signed webhook notifications, GitHub deployment ingestion and incident postmortems
 6. Telemetry ingestion, SLO analytics and reliability overview API (complete)
-7. Reliability overview and public status-page JSON APIs (implemented; no first-party frontend). Production readiness and deployment controls are tracked in [docs/production-readiness.md](docs/production-readiness.md) and [docs/operations-runbook.md](docs/operations-runbook.md).
+7. Reliability overview and public status-page JSON APIs (implemented; no first-party frontend).
+8. Configurable incident failure/recovery thresholds and flapping detection (implemented in Milestone 8.1). Production readiness and deployment controls are tracked in [docs/production-readiness.md](docs/production-readiness.md) and [docs/operations-runbook.md](docs/operations-runbook.md).
 
 
 ### Webhook notifications

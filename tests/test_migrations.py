@@ -86,7 +86,13 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
                 text("SELECT id, name, slug FROM organizations WHERE slug = 'default'")
             ).one()
             service = connection.execute(
-                text("SELECT id, organization_id FROM services WHERE id = 'legacy-service'")
+                text(
+                    "SELECT id, organization_id, failure_threshold, recovery_threshold, "
+                    "consecutive_failure_count, consecutive_success_count, "
+                    "flapping_detection_enabled, flapping_window_seconds, "
+                    "flapping_transition_threshold, is_flapping, flapping_since "
+                    "FROM services WHERE id = 'legacy-service'"
+                )
             ).one()
             api_key_count = connection.execute(text("SELECT COUNT(*) FROM api_keys")).scalar_one()
             legacy_scopes = json.loads(
@@ -166,6 +172,15 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
 
         assert organization.name == "Default Organization"
         assert service.organization_id == organization.id
+        assert service.failure_threshold == 2
+        assert service.recovery_threshold == 2
+        assert service.consecutive_failure_count == 0
+        assert service.consecutive_success_count == 0
+        assert service.flapping_detection_enabled == 1
+        assert service.flapping_window_seconds == 600
+        assert service.flapping_transition_threshold == 4
+        assert service.is_flapping == 0
+        assert service.flapping_since is None
         assert api_key_count == 2
         assert set(legacy_scopes) == {"keys:manage"}
         assert set(legacy_full_scopes) == {
@@ -260,6 +275,10 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
         assert "slos:read" in generated_sql
         assert "slos:write" in generated_sql
         assert "ck_service_level_objectives_latency_threshold" in generated_sql
+        assert "0015_application_rate_limits -> 0016_incident_detection_thresholds" in generated_sql
+        assert "ck_services_failure_threshold_range" in generated_sql
+        assert "ck_services_recovery_threshold_range" in generated_sql
+        assert "ck_services_flapping_state_consistent" in generated_sql
 
         output.seek(0)
         output.truncate(0)

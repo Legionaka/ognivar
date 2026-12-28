@@ -13,7 +13,11 @@ from app.monitor import CheckResult
 from app.worker import process_one_job
 
 
-def _create_service(session_factory, organization_id="test-default-organization"):
+def _create_service(
+    session_factory,
+    organization_id="test-default-organization",
+    **service_settings,
+):
     now = datetime.now(UTC)
     with session_factory() as session:
         service = Service(
@@ -24,6 +28,7 @@ def _create_service(session_factory, organization_id="test-default-organization"
             timeout_seconds=5,
             monitor_enabled=True,
             current_status="unknown",
+            **service_settings,
             next_check_at=now + timedelta(hours=1),
             created_at=now,
             updated_at=now,
@@ -90,6 +95,13 @@ def test_repeated_failures_deduplicate_and_recovery_resolves_incident(session_fa
 
     with session_factory() as session:
         incident = session.scalar(select(Incident).where(Incident.service_id == service_id))
+        assert incident.status == "open"
+        assert incident.resolved_at is None
+
+    _run_check(session_factory, service_id, "up", 200)
+
+    with session_factory() as session:
+        incident = session.scalar(select(Incident).where(Incident.service_id == service_id))
         assert incident.status == "resolved"
         assert incident.resolved_at is not None
         assert incident.resolution_check_id is not None
@@ -106,6 +118,7 @@ def test_repeated_failures_deduplicate_and_recovery_resolves_incident(session_fa
 
     # A later outage is a new incident, not a reopening of the resolved record.
     _run_check(session_factory, service_id, "down", 503)
+    _run_check(session_factory, service_id, "down", 503)
     with session_factory() as session:
         incidents = list(
             session.scalars(
@@ -120,11 +133,12 @@ def test_repeated_failures_deduplicate_and_recovery_resolves_incident(session_fa
         checks = list(
             session.scalars(select(ServiceCheck).where(ServiceCheck.service_id == service_id))
         )
-        assert len(checks) == 4
+        assert len(checks) == 6
 
 
 def test_acknowledged_incident_continues_deduplicating_until_recovery(session_factory):
     service_id = _create_service(session_factory)
+    _run_check(session_factory, service_id, "down", 503)
     _run_check(session_factory, service_id, "down", 503)
 
     with session_factory() as session:
@@ -138,13 +152,101 @@ def test_acknowledged_incident_continues_deduplicating_until_recovery(session_fa
     with session_factory() as session:
         incident = session.scalar(select(Incident).where(Incident.service_id == service_id))
         assert incident.status == "acknowledged"
-        assert incident.failure_count == 2
+        assert incident.failure_count == 3
+
+    _run_check(session_factory, service_id, "up", 200)
+
+    with session_factory() as session:
+        incident = session.scalar(select(Incident).where(Incident.service_id == service_id))
+        assert incident.status == "acknowledged"
 
     _run_check(session_factory, service_id, "up", 200)
 
     with session_factory() as session:
         incident = session.scalar(select(Incident).where(Incident.service_id == service_id))
         assert incident.status == "resolved"
+
+
+def test_configurable_failure_and_recovery_thresholds(session_factory):
+    service_id = _create_service(
+        session_factory,
+        failure_threshold=3,
+        recovery_threshold=2,
+    )
+
+    _run_check(session_factory, service_id, "down", 503)
+    _run_check(session_factory, service_id, "down", 503)
+    with session_factory() as session:
+        assert list(
+            session.scalars(select(Incident).where(Incident.service_id == service_id))
+        ) == []
+        service = session.get(Service, service_id)
+        assert service.consecutive_failure_count == 2
+
+    # A successful check breaks the failure streak; a partial failure run must not open.
+    _run_check(session_factory, service_id, "up", 200)
+    _run_check(session_factory, service_id, "down", 503)
+    _run_check(session_factory, service_id, "down", 503)
+    with session_factory() as session:
+        assert list(
+            session.scalars(select(Incident).where(Incident.service_id == service_id))
+        ) == []
+
+    _run_check(session_factory, service_id, "down", 503)
+    with session_factory() as session:
+        incident = session.scalar(select(Incident).where(Incident.service_id == service_id))
+        assert incident.status == "open"
+        assert incident.failure_count == 3
+
+    _run_check(session_factory, service_id, "up", 200)
+    with session_factory() as session:
+        incident = session.scalar(select(Incident).where(Incident.service_id == service_id))
+        assert incident.status == "open"
+
+    _run_check(session_factory, service_id, "up", 200)
+    with session_factory() as session:
+        incident = session.scalar(select(Incident).where(Incident.service_id == service_id))
+        assert incident.status == "resolved"
+
+
+def test_flapping_is_detected_without_hiding_a_sustained_outage(session_factory):
+    service_id = _create_service(session_factory)
+
+    for status, code in [
+        ("down", 503),
+        ("up", 200),
+        ("down", 503),
+        ("up", 200),
+        ("down", 503),
+    ]:
+        _run_check(session_factory, service_id, status, code)
+
+    with session_factory() as session:
+        service = session.get(Service, service_id)
+        assert service.is_flapping is True
+        assert service.flapping_since is not None
+        assert service.consecutive_failure_count == 1
+        assert list(
+            session.scalars(select(Incident).where(Incident.service_id == service_id))
+        ) == []
+        started = list(
+            session.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.action == "service.flapping_started",
+                    AuditEvent.target_id == service_id,
+                )
+            )
+        )
+        assert len(started) == 1
+        assert started[0].details["transition_count"] == 4
+
+    # Hysteresis still opens a real incident once failures are sustained, even while flapping.
+    _run_check(session_factory, service_id, "down", 503)
+    with session_factory() as session:
+        incident = session.scalar(select(Incident).where(Incident.service_id == service_id))
+        assert incident is not None
+        assert incident.status == "open"
+        assert incident.failure_count == 2
 
 
 def test_incident_api_is_tenant_scoped_and_acknowledgement_is_idempotent(client, session_factory):

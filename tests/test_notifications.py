@@ -169,6 +169,8 @@ def test_incident_transitions_enqueue_matching_webhook_deliveries(session_factor
             monitor_interval_seconds=60,
             timeout_seconds=5,
             monitor_enabled=True,
+            failure_threshold=1,
+            recovery_threshold=1,
             current_status="unknown",
             next_check_at=now + timedelta(hours=1),
             created_at=now,
