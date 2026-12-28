@@ -276,16 +276,6 @@ def create_app() -> FastAPI:
         description="Multi-tenant application health monitoring and reliability API.",
     )
     application.state.rate_limit_session_factory = SessionLocal
-    trusted_proxy_hosts = [
-        host.strip()
-        for host in get_settings().trusted_proxy_hosts.split(",")
-        if host.strip()
-    ]
-    application.add_middleware(
-        ProxyHeadersMiddleware,
-        trusted_hosts=trusted_proxy_hosts,
-    )
-
     @application.middleware("http")
     async def sensitive_route_rate_limit(request: Request, call_next):
         policy = get_rate_limit_policy(request.method, request.url.path)
@@ -330,6 +320,16 @@ def create_app() -> FastAPI:
         response = await call_next(request)
         response.headers.update(headers)
         return response
+
+    trusted_proxy_hosts = [
+        host.strip()
+        for host in get_settings().trusted_proxy_hosts.split(",")
+        if host.strip()
+    ]
+    application.add_middleware(
+        ProxyHeadersMiddleware,
+        trusted_hosts=trusted_proxy_hosts,
+    )
 
     application.include_router(identity_router)
     application.include_router(telemetry_router)
