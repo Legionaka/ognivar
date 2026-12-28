@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.auth import API_KEY_SCOPES, Principal, issue_api_key, require_bootstrap_key, require_scope
 from app.burn_rate import calculate_burn_rate
+from app.communications import router as communications_router
 from app.config import get_settings
 from app.database import SessionLocal, get_session
 from app.deployment_correlation import correlate_deployment_to_recent_incidents
@@ -322,6 +323,7 @@ def create_app() -> FastAPI:
     application.include_router(telemetry_router)
     application.include_router(status_pages_router)
     application.include_router(oncall_router)
+    application.include_router(communications_router)
 
     @application.get("/health", tags=["system"])
     def health() -> dict[str, str]:

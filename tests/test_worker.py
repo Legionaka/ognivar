@@ -117,7 +117,13 @@ def test_continuous_worker_repeats_scheduling_and_processes_both_queues(
     session_factory, monkeypatch
 ):
     stop_event = Event()
-    calls = {"schedule": 0, "check": 0, "notification": 0, "escalation": 0}
+    calls = {
+        "schedule": 0,
+        "check": 0,
+        "notification": 0,
+        "email_notification": 0,
+        "escalation": 0,
+    }
 
     def schedule(_session_factory, _batch_size):
         calls["schedule"] += 1
@@ -129,7 +135,11 @@ def test_continuous_worker_repeats_scheduling_and_processes_both_queues(
 
     def process_notification(_session_factory, *, lease_seconds):
         calls["notification"] += 1
-        if calls["notification"] == 2:
+        return True
+
+    def process_email_notification(_session_factory, *, lease_seconds):
+        calls["email_notification"] += 1
+        if calls["email_notification"] == 2:
             stop_event.set()
         return True
 
@@ -149,11 +159,18 @@ def test_continuous_worker_repeats_scheduling_and_processes_both_queues(
     monkeypatch.setattr("app.worker.schedule_due_checks", schedule)
     monkeypatch.setattr("app.worker.process_one_job", process_check)
     monkeypatch.setattr("app.worker.process_one_notification", process_notification)
+    monkeypatch.setattr("app.worker.process_one_email_notification", process_email_notification)
     monkeypatch.setattr("app.worker.process_one_escalation", process_escalation)
 
     run_forever(stop_event, session_factory)
 
-    assert calls == {"schedule": 2, "check": 2, "notification": 2, "escalation": 2}
+    assert calls == {
+        "schedule": 2,
+        "check": 2,
+        "notification": 2,
+        "email_notification": 2,
+        "escalation": 2,
+    }
 
 
 def test_continuous_worker_waits_when_idle_and_retries_cycle_errors(session_factory, monkeypatch):

@@ -28,3 +28,19 @@ The endpoint accepts an optional `window` query parameter: `24h` (default), `7d`
 It excludes service URLs/descriptions, check error messages and raw records, latency samples, telemetry, incident event messages/details, postmortems, SLO targets, organisation identifiers, credentials, webhook endpoints and delivery records. Paused monitoring appears as unknown. Disabled pages return 404 from the JSON read endpoint.
 
 Logo URLs must be HTTPS and contain no embedded credentials. The API returns structured JSON only; rendering, page security headers, caching policy and browser-side content escaping belong to the separately hosted client. The backend has no `/status/{slug}` HTML route or static frontend assets.
+
+
+## Public incident updates
+
+The public response also contains an `updates` array populated from explicitly
+published incident updates. Only updates for incidents on services selected by the
+enabled page are included; the incident must be active or have been resolved in the
+preceding 30 days. At most 100 updates are returned, newest first.
+
+Each update exposes the service name, approved update state (`investigating`,
+`identified`, `monitoring` or `resolved`), plain-text message and publication
+timestamp. It does not expose incident IDs, author IDs, organisation IDs, raw check
+errors, telemetry or internal incident-event details. Owners and admins publish
+append-only updates through `POST /api/v1/incidents/{incident_id}/updates`.
+See [incident communications](incident-communications.md) for the authoring and
+privacy contract. A separately hosted client must escape message text when rendering.

@@ -1417,3 +1417,141 @@ class IncidentEscalation(Base):
     )
 
     incident: Mapped[Incident] = relationship(back_populates="escalation")
+
+
+class EmailNotificationPreference(Base):
+    __tablename__ = "email_notification_preferences"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "user_id"],
+            ["organization_memberships.organization_id", "organization_memberships.user_id"],
+            name="fk_email_notification_preferences_membership_tenant",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint(
+            "organization_id",
+            "user_id",
+            name="uq_email_notification_preferences_membership",
+        ),
+        Index("ix_email_notification_preferences_organization", "organization_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    user_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    incident_notifications_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    slo_alert_notifications_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class EmailNotificationDelivery(Base):
+    __tablename__ = "email_notification_deliveries"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "recipient_user_id"],
+            ["organization_memberships.organization_id", "organization_memberships.user_id"],
+            name="fk_email_notification_deliveries_membership_tenant",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint(
+            "organization_id",
+            "recipient_user_id",
+            "idempotency_key",
+            name="uq_email_notification_deliveries_recipient_idempotency",
+        ),
+        CheckConstraint(
+            "status IN ('queued', 'delivering', 'delivered', 'dead', 'cancelled')",
+            name="ck_email_notification_deliveries_status",
+        ),
+        CheckConstraint(
+            "attempt_count >= 0",
+            name="ck_email_notification_deliveries_attempt_count",
+        ),
+        CheckConstraint(
+            "event_type IN ('incident.opened', 'incident.acknowledged', "
+            "'incident.resolved', 'incident.escalated', 'slo.alert.firing', "
+            "'slo.alert.resolved')",
+            name="ck_email_notification_deliveries_event_type",
+        ),
+        Index(
+            "ix_email_notification_deliveries_claim",
+            "status",
+            "available_at",
+            "created_at",
+        ),
+        Index(
+            "ix_email_notification_deliveries_organization_created",
+            "organization_id",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    recipient_user_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(180), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="queued")
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    response_status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class IncidentUpdate(Base):
+    __tablename__ = "incident_updates"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["incident_id", "organization_id"],
+            ["incidents.id", "incidents.organization_id"],
+            name="fk_incident_updates_incident_tenant",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["created_by_user_id"],
+            ["users.id"],
+            name="fk_incident_updates_created_by_user",
+            ondelete="SET NULL",
+        ),
+        CheckConstraint(
+            "status IN ('investigating', 'identified', 'monitoring', 'resolved')",
+            name="ck_incident_updates_status",
+        ),
+        CheckConstraint(
+            "length(trim(message)) BETWEEN 1 AND 2000",
+            name="ck_incident_updates_message_length",
+        ),
+        Index(
+            "ix_incident_updates_public_feed",
+            "organization_id",
+            "published_at",
+        ),
+        Index("ix_incident_updates_incident_published", "incident_id", "published_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    incident_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    created_by_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

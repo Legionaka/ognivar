@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.auth import Principal
 from app.database import get_session
 from app.identity import record_audit_event, require_roles
-from app.models import Incident, PublicStatusPage, Service, ServiceCheck
+from app.models import Incident, IncidentUpdate, PublicStatusPage, Service, ServiceCheck
 
 router = APIRouter(tags=["public-status-pages"])
 SLUG_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
@@ -155,6 +155,13 @@ class PublicStatusIncidentOut(BaseModel):
     resolved_at: datetime | None
 
 
+class PublicStatusIncidentUpdateOut(BaseModel):
+    service_name: str
+    status: Literal["investigating", "identified", "monitoring", "resolved"]
+    message: str
+    published_at: datetime
+
+
 class PublicStatusPageView(BaseModel):
     name: str
     description: str | None
@@ -163,6 +170,7 @@ class PublicStatusPageView(BaseModel):
     window: Literal["24h", "7d", "30d"]
     services: list[PublicStatusServiceOut]
     incidents: list[PublicStatusIncidentOut]
+    updates: list[PublicStatusIncidentUpdateOut] = Field(default_factory=list)
 
 
 def _page_out(page: PublicStatusPage) -> PublicStatusPageOut:
@@ -380,6 +388,7 @@ def get_public_status_page(
         )
 
     incidents = []
+    public_updates = []
     if service_ids:
         rows = db.execute(
             select(Incident, Service.name)
@@ -406,6 +415,34 @@ def get_public_status_page(
             )
             for incident, service_name in rows
         ]
+        update_rows = db.execute(
+            select(IncidentUpdate, Service.name)
+            .join(Incident, Incident.id == IncidentUpdate.incident_id)
+            .join(Service, Service.id == Incident.service_id)
+            .where(
+                IncidentUpdate.organization_id == page.organization_id,
+                Incident.organization_id == page.organization_id,
+                Service.organization_id == page.organization_id,
+                Incident.service_id.in_(service_ids),
+                IncidentUpdate.published_at <= now,
+                (Incident.status.in_(("open", "acknowledged")))
+                | (
+                    (Incident.status == "resolved")
+                    & (Incident.resolved_at >= now - timedelta(days=30))
+                ),
+            )
+            .order_by(IncidentUpdate.published_at.desc(), IncidentUpdate.id.desc())
+            .limit(100)
+        )
+        public_updates = [
+            PublicStatusIncidentUpdateOut(
+                service_name=service_name,
+                status=update.status,
+                message=update.message,
+                published_at=update.published_at,
+            )
+            for update, service_name in update_rows
+        ]
 
     return PublicStatusPageView(
         name=page.name,
@@ -415,4 +452,5 @@ def get_public_status_page(
         window=window,
         services=public_services,
         incidents=incidents,
+        updates=public_updates,
     )

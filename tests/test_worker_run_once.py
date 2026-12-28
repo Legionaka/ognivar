@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -99,11 +100,51 @@ def test_run_once_respects_notification_limit(session_factory, monkeypatch):
     assert notification_calls == 2
 
 
+def test_run_once_respects_email_notification_limit(session_factory, monkeypatch):
+    email_notification_calls = 0
+
+    def process_email_notification(_session_factory, *, lease_seconds):
+        nonlocal email_notification_calls
+        email_notification_calls += 1
+        return True
+
+    monkeypatch.setattr(
+        "app.worker.get_settings",
+        lambda: SimpleNamespace(
+            max_check_batch=50,
+            worker_lease_seconds=90,
+            telemetry_retention_days=90,
+        ),
+    )
+    monkeypatch.setattr("app.worker.prune_expired_telemetry", lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr("app.worker.prune_expired_rate_limits", lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr("app.worker.evaluate_due_slo_alerts", lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr("app.worker.schedule_due_checks", lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr("app.worker.process_one_job", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr("app.worker.process_one_escalation", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr("app.worker.process_one_notification", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr("app.worker.process_one_email_notification", process_email_notification)
+
+    summary = run_once(
+        session_factory,
+        max_check_jobs=0,
+        max_notification_jobs=0,
+        max_email_notification_jobs=2,
+        max_escalation_jobs=0,
+        max_slo_alert_policies=0,
+        max_runtime_seconds=5,
+    )
+
+    assert summary.processed_email_notifications == 2
+    assert email_notification_calls == 2
+
+
 @pytest.mark.parametrize(
     ("options", "message"),
     [
         ({"max_check_jobs": -1}, "Worker job limits must be zero or greater"),
         ({"max_notification_jobs": -1}, "Worker job limits must be zero or greater"),
+        ({"max_email_notification_jobs": -1}, "Worker job limits must be zero or greater"),
         ({"max_runtime_seconds": 0}, "Worker runtime budget must be greater than zero"),
     ],
 )

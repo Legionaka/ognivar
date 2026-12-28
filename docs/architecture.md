@@ -111,7 +111,7 @@ Each service can have one tenant-scoped escalation policy containing 1–10 orde
 
 The worker processes due escalation cursors with database row locks and rechecks incident status before each step. The current on-call member is resolved when the step executes, not when the incident first opens. Each step appends an `escalated` incident event, creates an organisation audit event and enqueues `incident.escalated` in the existing signed webhook outbox. Per-step idempotency keys distinguish logical steps from delivery retries. The final configured step marks the run completed. Acknowledgement, automatic recovery, or policy disable cancels an active run and clears its due timestamp.
 
-On-call reads require `oncall:read`; schedule and policy management requires `oncall:manage`. Owner/Admin sessions and legacy full-access API keys receive management access; Member/Viewer sessions receive read access only. Every schedule member, service policy and escalation step is tenant-bound by composite foreign keys or tenant-filtered queries. OGNIVAR does not provide built-in email, SMS or push delivery: configure an HTTPS webhook receiver or paging integration subscribed to `incident.escalated` for those channels.
+On-call reads require `oncall:read`; schedule and policy management requires `oncall:manage`. Owner/Admin sessions and legacy full-access API keys receive management access; Member/Viewer sessions receive read access only. Every schedule member, service policy and escalation step is tenant-bound by composite foreign keys or tenant-filtered queries. OGNIVAR now provides opt-in plain-text email delivery for incident and SLO lifecycle events through its Resend adapter and separate database outbox. SMS and push remain external receiver/paging-provider responsibilities.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
@@ -198,7 +198,9 @@ Alembic revision `0008_incident_postmortems` follows `0007_github_deployments` a
 - `incident_deployments`: tenant-enforced, unique associations between incidents and temporally relevant GitHub deployments, with `preceding` / `during` classification and correlation timestamps.
 - `incident_events`: compact opening, acknowledgement, resolution, deployment-correlation and escalation timeline.
 - `webhook_endpoints`: organisation-owned HTTPS destinations, subscribed incident event types and enabled state.
-- `notification_deliveries`: durable outbox rows with immutable payloads, idempotency keys, leases, automatic and manual retry counts, response metadata and retry scheduling.
+- `notification_deliveries`: durable signed-webhook outbox rows with immutable payloads, idempotency keys, leases, automatic and manual retry counts, response metadata and retry scheduling.
+- `email_notification_preferences` and `email_notification_deliveries`: per-user, per-organisation opt-in flags and a separate durable plain-text email outbox; recipient addresses are resolved at send time.
+- `incident_updates`: append-only, tenant-bound, owner/admin-authored public incident messages.
 - `on_call_schedules` / `on_call_schedule_members`: organisation-owned rotation intervals and ordered, same-organisation active-member assignments.
 - `incident_escalation_policies` / `incident_escalation_steps`: one optional service policy and its ordered schedule/delay steps.
 - `incident_escalations`: one durable per-incident escalation cursor, current step, due time and completed/cancelled state.
@@ -253,3 +255,22 @@ The response contains:
 - A preview of at most the 10 most recently started active incidents, including the service name and lifecycle timestamps. Use the incident and SLO APIs for full detail and pagination.
 
 The endpoint calculates one generated-at timestamp per response. SLO calculations use up to three grouped database aggregates, one for each supported 7-, 30- and 90-day window, rather than issuing one query per objective. No overview-specific tables, migrations, caches or scheduled aggregates are introduced.
+
+
+## Incident communications
+
+Email preferences are user-owned within an organisation and default to disabled.
+Incident and SLO state transitions enqueue minimal email payloads in the same
+transaction as the source event. A dedicated worker claims email rows with
+`SKIP LOCKED`, rechecks membership, account activity and opt-in state, resolves the
+current address and applies bounded retries. The fixed Resend HTTPS destination is
+DNS-pinned and cannot be supplied by an API caller. The email outbox is independent
+of the existing signed-webhook outbox.
+
+Public incident updates are append-only rows tied to the incident's organisation by
+a composite foreign key. Only Owner/Admin sessions can publish. The public status
+read model queries updates only for explicitly selected services on an enabled page
+and only while the incident is active or recently resolved. It exposes only the
+approved message, state, service name and publication time. Internal event details,
+check errors, raw telemetry, organisation IDs and author IDs remain private.
+See [docs/incident-communications.md](incident-communications.md).

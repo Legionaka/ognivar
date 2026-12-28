@@ -59,7 +59,18 @@ def test_public_status_page_is_opt_in_tenant_safe_and_privacy_limited(client, se
     assert service_response.status_code == 201, service_response.text
     service = service_response.json()
     now = datetime.now(UTC)
+    incident_id = None
     with session_factory() as session:
+        incident = Incident(
+            organization_id="test-default-organization",
+            service_id=service["id"],
+            status="open",
+            failure_count=1,
+            started_at=now - timedelta(minutes=2),
+            last_failure_at=now - timedelta(minutes=2),
+            created_at=now - timedelta(minutes=2),
+            updated_at=now,
+        )
         session.add_all(
             [
                 ServiceCheck(
@@ -78,18 +89,11 @@ def test_public_status_page_is_opt_in_tenant_safe_and_privacy_limited(client, se
                     error_message="PRIVATE_CHECK_ERROR",
                     created_at=now - timedelta(minutes=2),
                 ),
-                Incident(
-                    organization_id="test-default-organization",
-                    service_id=service["id"],
-                    status="open",
-                    failure_count=1,
-                    started_at=now - timedelta(minutes=2),
-                    last_failure_at=now - timedelta(minutes=2),
-                    created_at=now - timedelta(minutes=2),
-                    updated_at=now,
-                ),
             ]
         )
+        session.add(incident)
+        session.flush()
+        incident_id = incident.id
         session.commit()
 
     client.headers.pop("X-API-Key")
@@ -104,6 +108,12 @@ def test_public_status_page_is_opt_in_tenant_safe_and_privacy_limited(client, se
         },
     )
     assert created.status_code == 201, created.text
+    published = client.post(
+        f"/api/v1/incidents/{incident_id}/updates",
+        headers=owner,
+        json={"status": "investigating", "message": "Our team is investigating the interruption."},
+    )
+    assert published.status_code == 201, published.text
 
     response = client.get("/api/v1/public/status-pages/example-status?window=24h")
     assert response.status_code == 200
@@ -112,6 +122,8 @@ def test_public_status_page_is_opt_in_tenant_safe_and_privacy_limited(client, se
     assert body["services"][0]["good_checks"] == 1
     assert body["services"][0]["uptime_percentage"] == 50.0
     assert body["incidents"][0]["status"] == "open"
+    assert body["updates"][0]["status"] == "investigating"
+    assert body["updates"][0]["message"] == "Our team is investigating the interruption."
     private_values = (
         "example.com/private-health",
         "PRIVATE_CHECK_ERROR",
