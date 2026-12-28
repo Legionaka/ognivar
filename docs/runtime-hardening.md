@@ -44,7 +44,7 @@ The API Compose health check calls GET /ready, which checks database connectivit
 
 The worker handles SIGINT and SIGTERM by setting its stop event. It checks that event between processing operations and waits interruptibly while idle or backing off after a temporary cycle failure. An operation already in progress is allowed to finish; outbound operations remain bounded by their configured timeouts.
 
-Worker failures include tracebacks, but log messages must not include monitored target URLs, authorization headers, request bodies, connection strings or secret values. The current application/worker log format is plain text; route container stdout/stderr to a restricted central logging service and configure retention and alerting there. Structured log shipping and metrics/alert routing remain hosting-platform responsibilities.
+Worker failures include tracebacks, but log messages must not include monitored target URLs, authorization headers, request bodies, connection strings or secret values. API and worker processes emit newline-delimited JSON logs to stdout. API request records include a validated UUID request ID, method, path, status and duration; responses return the same value in `X-Request-ID`. Invalid caller-supplied IDs are replaced. Log fields use an explicit allowlist, and exception records retain the exception class without serialising potentially sensitive exception text. The application does not log query strings, request bodies, authorization headers, connection strings or monitored target URLs. Route container stdout/stderr to a restricted central logging service and configure retention and alerting there; durable log storage and alert routing remain hosting-platform responsibilities.
 
 ## Operator verification
 
