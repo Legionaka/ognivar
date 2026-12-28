@@ -1112,7 +1112,6 @@ class SLODeliveryAnalyticsOut(BaseModel):
 
 
 
-
 class OnCallScheduleCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -1141,9 +1140,7 @@ class OnCallScheduleUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     name: StrictStr | None = Field(default=None, min_length=2, max_length=120)
-    rotation_interval_seconds: int | None = Field(
-        default=None, ge=3600, le=2678400, strict=True
-    )
+    rotation_interval_seconds: int | None = Field(default=None, ge=3600, le=2678400, strict=True)
     rotation_starts_at: datetime | None = None
     enabled: bool | None = None
     member_user_ids: list[StrictStr] | None = Field(default=None, min_length=1, max_length=25)
