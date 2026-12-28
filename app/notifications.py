@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.email_notifications import enqueue_incident_email_event, enqueue_slo_alert_email_event
 from app.models import Incident, NotificationDelivery, Service, WebhookEndpoint
 from app.ssrf import PinnedHTTPSConnection, resolve_public_target
 
@@ -93,6 +94,7 @@ def enqueue_incident_event(
             )
         )
         enqueued += 1
+    enqueue_incident_email_event(session, incident, service_name, event_type, occurred_at)
     return enqueued
 
 
@@ -156,6 +158,15 @@ def enqueue_slo_alert_event(
             )
         )
         enqueued += 1
+    service_name = service.name if service is not None else None
+    enqueue_slo_alert_email_event(
+        session,
+        policy=policy,
+        objective=objective,
+        alert_event=alert_event,
+        service_name=service_name,
+        occurred_at=occurred_at,
+    )
     return enqueued
 
 

@@ -12,6 +12,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.config import get_settings
 from app.database import SessionLocal
+from app.email_notification_worker import process_one_email_notification
 from app.deployment_correlation import correlate_recent_deployments_to_incident
 from app.escalation import (
     cancel_incident_escalation,
@@ -35,6 +36,7 @@ class WorkerRunSummary:
     scheduled_checks: int
     processed_check_jobs: int
     processed_notifications: int
+    processed_email_notifications: int
     processed_escalations: int
     evaluated_slo_alert_policies: int
     elapsed_seconds: float
@@ -352,6 +354,7 @@ def run_once(
     *,
     max_check_jobs: int = 10,
     max_notification_jobs: int = 10,
+    max_email_notification_jobs: int = 10,
     max_escalation_jobs: int = 10,
     max_slo_alert_policies: int = 10,
     max_runtime_seconds: float = 45.0,
@@ -361,6 +364,7 @@ def run_once(
     if (
         max_check_jobs < 0
         or max_notification_jobs < 0
+        or max_email_notification_jobs < 0
         or max_escalation_jobs < 0
         or max_slo_alert_policies < 0
     ):
@@ -388,6 +392,7 @@ def run_once(
     scheduled_checks = schedule_due_checks(session_factory, settings.max_check_batch)
     processed_check_jobs = 0
     processed_notifications = 0
+    processed_email_notifications = 0
     processed_escalations = 0
 
     while time.monotonic() < deadline:
@@ -424,6 +429,18 @@ def run_once(
                 processed_notifications += 1
                 made_progress = True
 
+        if time.monotonic() >= deadline:
+            break
+
+        if processed_email_notifications < max_email_notification_jobs:
+            processed = process_one_email_notification(
+                session_factory,
+                lease_seconds=settings.worker_lease_seconds,
+            )
+            if processed:
+                processed_email_notifications += 1
+                made_progress = True
+
         if not made_progress:
             break
 
@@ -432,6 +449,7 @@ def run_once(
         scheduled_checks=scheduled_checks,
         processed_check_jobs=processed_check_jobs,
         processed_notifications=processed_notifications,
+        processed_email_notifications=processed_email_notifications,
         processed_escalations=processed_escalations,
         evaluated_slo_alert_policies=evaluated_slo_alert_policies,
         elapsed_seconds=elapsed_seconds,
@@ -484,6 +502,11 @@ def run_forever(
             notification_processed = process_one_notification(
                 session_factory, lease_seconds=settings.worker_lease_seconds
             )
+            if stop_event.is_set():
+                break
+            email_notification_processed = process_one_email_notification(
+                session_factory, lease_seconds=settings.worker_lease_seconds
+            )
         except Exception as exc:
             # Keep polling after temporary database failures without logging connection details.
             logger.warning(
@@ -499,6 +522,7 @@ def run_forever(
             and not evaluated
             and not processed
             and not notification_processed
+            and not email_notification_processed
             and not escalation_processed
         ):
             stop_event.wait(settings.worker_poll_seconds)
@@ -515,6 +539,7 @@ def main() -> None:
     )
     parser.add_argument("--max-check-jobs", type=int, default=10)
     parser.add_argument("--max-notification-jobs", type=int, default=10)
+    parser.add_argument("--max-email-notification-jobs", type=int, default=10)
     parser.add_argument("--max-escalation-jobs", type=int, default=10)
     parser.add_argument("--max-slo-alert-policies", type=int, default=10)
     parser.add_argument("--max-runtime-seconds", type=float, default=45.0)
@@ -539,17 +564,19 @@ def main() -> None:
     summary = run_once(
         max_check_jobs=args.max_check_jobs,
         max_notification_jobs=args.max_notification_jobs,
+        max_email_notification_jobs=args.max_email_notification_jobs,
         max_escalation_jobs=args.max_escalation_jobs,
         max_slo_alert_policies=args.max_slo_alert_policies,
         max_runtime_seconds=args.max_runtime_seconds,
     )
     logger.info(
         "One-shot worker finished: scheduled_checks=%s check_jobs=%s notifications=%s "
-        "escalations=%s slo_alert_policies=%s "
+        "email_notifications=%s escalations=%s slo_alert_policies=%s "
         "elapsed=%.2fs time_budget_exhausted=%s",
         summary.scheduled_checks,
         summary.processed_check_jobs,
         summary.processed_notifications,
+        summary.processed_email_notifications,
         summary.processed_escalations,
         summary.evaluated_slo_alert_policies,
         summary.elapsed_seconds,

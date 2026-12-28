@@ -62,6 +62,9 @@ class Settings:
     ognivar_webhook_signing_key: str = ""
     ognivar_github_integration_key: str = ""
     webhook_timeout_seconds: float = 8.0
+    ognivar_email_api_key: str = ""
+    ognivar_email_from: str = ""
+    email_timeout_seconds: float = 8.0
     telemetry_retention_days: int = 90
 
 
@@ -111,5 +114,8 @@ def get_settings() -> Settings:
         ognivar_webhook_signing_key=os.getenv("OGNIVAR_WEBHOOK_SIGNING_KEY", ""),
         ognivar_github_integration_key=os.getenv("OGNIVAR_GITHUB_INTEGRATION_KEY", ""),
         webhook_timeout_seconds=float(os.getenv("WEBHOOK_TIMEOUT_SECONDS", "8")),
+        ognivar_email_api_key=os.getenv("OGNIVAR_EMAIL_API_KEY", ""),
+        ognivar_email_from=os.getenv("OGNIVAR_EMAIL_FROM", ""),
+        email_timeout_seconds=float(os.getenv("EMAIL_TIMEOUT_SECONDS", "8")),
         telemetry_retention_days=_telemetry_retention_days(),
     )
