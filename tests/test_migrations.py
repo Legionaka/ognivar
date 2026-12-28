@@ -359,6 +359,84 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
 
         command.upgrade(config, "head")
         inspector = inspect(migration_engine)
+        on_call_tables = {
+            "on_call_schedules",
+            "on_call_schedule_members",
+            "incident_escalation_policies",
+            "incident_escalation_steps",
+            "incident_escalations",
+        }
+        assert all(inspector.has_table(table_name) for table_name in on_call_tables)
+
+        on_call_member_foreign_keys = {
+            (
+                tuple(foreign_key["constrained_columns"]),
+                foreign_key["referred_table"],
+                tuple(foreign_key["referred_columns"]),
+                foreign_key["options"].get("ondelete"),
+            )
+            for foreign_key in inspector.get_foreign_keys("on_call_schedule_members")
+        }
+        assert on_call_member_foreign_keys == {
+            (
+                ("organization_id", "schedule_id"),
+                "on_call_schedules",
+                ("organization_id", "id"),
+                "CASCADE",
+            ),
+            (
+                ("organization_id", "user_id"),
+                "organization_memberships",
+                ("organization_id", "user_id"),
+                "CASCADE",
+            ),
+        }
+        escalation_foreign_keys = {
+            (
+                tuple(foreign_key["constrained_columns"]),
+                foreign_key["referred_table"],
+                tuple(foreign_key["referred_columns"]),
+                foreign_key["options"].get("ondelete"),
+            )
+            for foreign_key in inspector.get_foreign_keys("incident_escalations")
+        }
+        assert escalation_foreign_keys == {
+            (
+                ("incident_id", "organization_id"),
+                "incidents",
+                ("id", "organization_id"),
+                "CASCADE",
+            ),
+            (
+                ("organization_id", "policy_id"),
+                "incident_escalation_policies",
+                ("organization_id", "id"),
+                "RESTRICT",
+            ),
+        }
+        escalation_constraints = {
+            constraint["name"]
+            for table_name in (
+                "on_call_schedules",
+                "on_call_schedule_members",
+                "incident_escalation_steps",
+                "incident_escalations",
+            )
+            for constraint in inspector.get_check_constraints(table_name)
+        }
+        assert escalation_constraints == {
+            "ck_on_call_schedules_rotation_interval",
+            "ck_on_call_schedule_members_position",
+            "ck_incident_escalation_steps_number",
+            "ck_incident_escalation_steps_delay",
+            "ck_incident_escalations_status",
+            "ck_incident_escalations_current_step",
+            "ck_incident_escalations_state_timestamps",
+        }
+        assert "ck_incident_events_type" in {
+            constraint["name"] for constraint in inspector.get_check_constraints("incident_events")
+        }
+
         postmortem_foreign_keys = {
             (
                 "incident_postmortems",
