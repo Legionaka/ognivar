@@ -337,7 +337,6 @@ def test_bootstrap_enabled_rejects_invalid_boolean_configuration(monkeypatch):
         get_settings.cache_clear()
 
 
-
 def test_login_uses_dummy_argon_verification_for_unknown_accounts(client, monkeypatch):
     created = _bootstrap_owner(client)
     assert created.status_code == 201
