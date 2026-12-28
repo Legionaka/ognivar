@@ -15,6 +15,14 @@ Expected production topology:
 
 The repository Compose files are development and deployment building blocks, not a complete production network perimeter. The Neon Compose API port binds to host loopback by default. A same-host reverse proxy can connect to it; a containerised or remote ingress requires a private network path and explicit firewall rules. See [runtime hardening](runtime-hardening.md).
 
+## Logs and request tracing
+
+- API and worker logs are newline-delimited JSON on container stdout. Parse each line as JSON rather than relying on the former plain-text format.
+- Use `request_id` to correlate an API response (`X-Request-ID`) with its `http.request.completed` log event. A caller-provided request ID is accepted only when it is a UUID; otherwise the API generates one.
+- Filter API request events by `event=http.request.completed`, then inspect `method`, `path`, `status_code` and `duration_ms` for latency and error trends.
+- Worker records use the same JSON envelope. Review worker-cycle failures, job completion events and exception classes; exception text is intentionally omitted to reduce the chance of leaking credentials or remote target details.
+- Restrict log access and retention. Do not add secrets, authorization values, request bodies, query strings or monitored target URLs to log fields.
+
 ## Routine health checks
 
 - GET /health: process liveness only. A 200 response does not prove database connectivity or worker progress.
