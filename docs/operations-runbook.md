@@ -181,7 +181,7 @@ The API exposes a Prometheus-compatible `GET /metrics` endpoint with `Cache-Cont
 | `ognivar_worker_last_success_timestamp_seconds` | Gauge | — | Unix timestamp of last successful worker cycle (`0` if none) |
 | `ognivar_worker_last_progress_timestamp_seconds` | Gauge | — | Unix timestamp of last worker cycle that processed/scheduled work |
 | `ognivar_worker_consecutive_failures` | Gauge | — | Consecutive failed worker polling cycles |
-| `ognivar_worker_consecutive_job_failures` | Gauge | — | Consecutive failed jobs without a successful job |
+| `ognivar_worker_consecutive_job_failures` | Gauge | — | Consecutive failed jobs (`check_job`, `escalation`, `webhook_notification`, `email_notification`) without an execution success |
 | `ognivar_worker_healthy` | Gauge | — | `1` on recent successful/idle cycles with `< 5` consecutive job failures; `0` otherwise |
 
 Example Prometheus scrape configuration (private network / loopback):
@@ -195,6 +195,35 @@ scrape_configs:
     #   credentials: "<OGNIVAR_METRICS_TOKEN>"
     static_configs:
       - targets: ["127.0.0.1:8000"]
+
+  # Optional: when scraping a containerised worker over a private Docker/VPC network,
+  # set OGNIVAR_WORKER_METRICS_PORT=9101, OGNIVAR_WORKER_METRICS_HOST=0.0.0.0,
+  # OGNIVAR_METRICS_TOKEN=<secret>, and OGNIVAR_METRICS_ALLOWED_HOSTS=<private-cidr>.
+  # Do not publish the worker metrics port to the host or public internet.
+  - job_name: ognivar-worker
+    scrape_interval: 15s
+    metrics_path: /metrics
+    authorization:
+      credentials: "<OGNIVAR_METRICS_TOKEN>"
+    static_configs:
+      - targets: ["worker:9101"]
+```
+
+Example operational PromQL queries:
+
+```promql
+# Fleet-wide HTTP request rate by route and status class
+sum by (route, status_class) (rate(ognivar_http_requests_total[5m]))
+
+# Fleet-wide HTTP 5xx error ratio
+sum(rate(ognivar_http_requests_total{status_class="5xx"}[5m]))
+  / clamp_min(sum(rate(ognivar_http_requests_total[5m])), 1e-9)
+
+# p95 HTTP request latency across API replicas
+histogram_quantile(0.95, sum by (le, route) (rate(ognivar_http_request_duration_seconds_bucket[5m])))
+
+# Oldest queued check job age (seconds)
+max(ognivar_queue_oldest_pending_age_seconds{category="check_job"})
 ```
 
 Operational limitations:

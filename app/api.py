@@ -459,7 +459,7 @@ def create_app() -> FastAPI:
                     headers={"Cache-Control": "no-store"},
                 )
 
-    @application.get("/metrics", include_in_schema=False)
+    @application.api_route("/metrics", methods=["GET", "HEAD"], include_in_schema=False)
     def prometheus_metrics(
         request: Request,
         _access: None = Depends(require_metrics_access),
@@ -484,10 +484,11 @@ def create_app() -> FastAPI:
                 detail="Operational metrics are temporarily unavailable",
                 headers={"Cache-Control": "no-store"},
             ) from exc
+        headers = {"Cache-Control": "no-store", "Content-Length": str(len(payload))}
         return Response(
-            content=payload,
+            content=b"" if request.method == "HEAD" else payload,
             media_type=CONTENT_TYPE_LATEST,
-            headers={"Cache-Control": "no-store"},
+            headers=headers,
         )
 
     @application.post(

@@ -641,6 +641,11 @@ def test_worker_modes_idle_stale_and_persistent_job_failure_semantics(session_fa
         # Persistent job failures mark worker unhealthy even if polling cycles succeed.
         for _ in range(3):
             metrics.record_job("check_job", "retryable_failure")
+        # Scheduling, SLO evaluation, cancelled, and stale outcomes must NOT mask job failures.
+        metrics.record_job("check_schedule", "success")
+        metrics.record_job("slo_alert_evaluation", "success")
+        metrics.record_job("webhook_notification", "cancelled")
+        metrics.record_job("check_job", "stale")
         metrics.record_cycle_success(
             mode="continuous", duration_seconds=0.01, made_progress=True, staleness_seconds=30.0
         )
@@ -856,18 +861,81 @@ def test_worker_metrics_http_server_security_methods_and_shutdown():
             assert resp.headers.get("Cache-Control") == "no-store"
             parsed = _parse_metrics(resp.read())
             assert "ognivar_worker_healthy" in parsed
+
+        # Valid HEAD -> 200 with empty body
+        with urlopen(
+            UrlRequest(
+                f"{base_url}/metrics",
+                method="HEAD",
+                headers={"Authorization": "Bearer worker-secret"},
+            ),
+            timeout=3,
+        ) as head_resp:
+            assert head_resp.status == 200
+            assert head_resp.read() == b""
     finally:
         server.shutdown()
         server.server_close()
 
 
 def test_unsafe_worker_metrics_host_rejected(monkeypatch):
+    monkeypatch.delenv("OGNIVAR_METRICS_TOKEN", raising=False)
     for bad_host in ("0.0.0.0", "::", "not-an-ip"):
         monkeypatch.setenv("OGNIVAR_WORKER_METRICS_HOST", bad_host)
         get_settings.cache_clear()
         with pytest.raises(ValueError, match="OGNIVAR_WORKER_METRICS_HOST"):
             get_settings()
+
+    # Wildcard container bind is permitted when OGNIVAR_METRICS_TOKEN is configured.
+    monkeypatch.setenv("OGNIVAR_WORKER_METRICS_HOST", "0.0.0.0")
+    monkeypatch.setenv("OGNIVAR_METRICS_TOKEN", "container-scrape-secret")
     get_settings.cache_clear()
+    assert get_settings().worker_metrics_host == "0.0.0.0"
+    get_settings.cache_clear()
+
+
+def test_api_metrics_ipv6_head_and_unsupported_methods(session_factory, monkeypatch):
+    monkeypatch.setenv("OGNIVAR_BOOTSTRAP_KEY", "test-bootstrap-secret")
+    get_settings.cache_clear()
+    try:
+        with _build_client(session_factory, client_host="::1") as ipv6_local:
+            head_resp = ipv6_local.head("/metrics?token=ignored")
+            assert head_resp.status_code == 200
+            assert head_resp.headers["Cache-Control"] == "no-store"
+            assert ipv6_local.post("/metrics").status_code == 405
+
+        with _build_client(session_factory, client_host="2001:db8::1") as ipv6_ext:
+            assert ipv6_ext.get("/metrics").status_code == 403
+    finally:
+        get_settings.cache_clear()
+
+
+def test_worker_metrics_concurrent_updates_are_thread_safe():
+    metrics = WorkerMetrics(max_consecutive_job_failures=5)
+
+    def worker_thread(idx: int) -> None:
+        for _ in range(20):
+            metrics.record_job("check_job", "retryable_failure" if idx % 2 == 0 else "success")
+            metrics.record_cycle_success(
+                mode="continuous",
+                duration_seconds=0.005,
+                made_progress=True,
+                staleness_seconds=30.0,
+            )
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(worker_thread, range(4)))
+
+    parsed = _parse_metrics(metrics.render_prometheus(staleness_seconds=30.0))
+    assert ({"mode": "continuous", "outcome": "success"}, 80.0) in parsed[
+        "ognivar_worker_cycles_total"
+    ]
+    assert ({"category": "check_job", "outcome": "retryable_failure"}, 40.0) in parsed[
+        "ognivar_worker_jobs_total"
+    ]
+    assert ({"category": "check_job", "outcome": "success"}, 40.0) in parsed[
+        "ognivar_worker_jobs_total"
+    ]
 
 
 def test_metrics_failure_isolation_and_concurrent_scrapes(session_factory, monkeypatch):

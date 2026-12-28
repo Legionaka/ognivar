@@ -18,7 +18,7 @@ The API and worker load settings once per process. Invalid operational settings 
 - OGNIVAR_METRICS_ENABLED: boolean (`true` by default); when `false`, `GET /metrics` returns HTTP `503`.
 - OGNIVAR_METRICS_ALLOWED_HOSTS: comma-separated IP addresses/CIDRs permitted to scrape `GET /metrics` (default `127.0.0.1,::1`). Invalid values, wildcards and all-address networks are rejected.
 - OGNIVAR_METRICS_TOKEN: optional bearer token required on `GET /metrics` when set.
-- OGNIVAR_WORKER_METRICS_HOST / OGNIVAR_WORKER_METRICS_PORT: optional internal-only HTTP metrics listener for the worker process (`0` disabled by default; `127.0.0.1` host by default). Unspecified wildcard bind addresses (`0.0.0.0`, `::`) are rejected, and the listener enforces `OGNIVAR_METRICS_ALLOWED_HOSTS` and `OGNIVAR_METRICS_TOKEN`.
+- OGNIVAR_WORKER_METRICS_HOST / OGNIVAR_WORKER_METRICS_PORT: optional internal-only HTTP metrics listener for the worker process (`0` disabled by default; `127.0.0.1` host by default). Unspecified wildcard bind addresses (`0.0.0.0`, `::`) are rejected unless `OGNIVAR_METRICS_TOKEN` is configured, and the listener enforces `OGNIVAR_METRICS_ALLOWED_HOSTS` and `OGNIVAR_METRICS_TOKEN`.
 
 Use the example environment files as the canonical list of supported settings. Pool settings do not create a client-side pool for Neon PgBouncer connections.
 

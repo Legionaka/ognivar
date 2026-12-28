@@ -38,6 +38,14 @@ SUPPORTED_JOB_CATEGORIES = frozenset(
         "slo_alert_evaluation",
     }
 )
+EXECUTION_HEALTH_CATEGORIES = frozenset(
+    {
+        "check_job",
+        "escalation",
+        "webhook_notification",
+        "email_notification",
+    }
+)
 ALLOWED_JOB_OUTCOMES = frozenset(
     {
         "success",
@@ -215,7 +223,7 @@ class WorkerMetrics:
         bounded_outcome = outcome if outcome in ALLOWED_JOB_OUTCOMES else "permanent_failure"
         self.jobs_total.labels(category=bounded_category, outcome=bounded_outcome).inc(count)
         with self._lock:
-            if bounded_outcome == "success":
+            if bounded_outcome == "success" and bounded_category in EXECUTION_HEALTH_CATEGORIES:
                 self._consecutive_job_failures = 0
             elif bounded_outcome in {"retryable_failure", "permanent_failure"}:
                 self._consecutive_job_failures += count
