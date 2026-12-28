@@ -11,6 +11,7 @@ down_revision = "0017_deployment_correlation"
 branch_labels = None
 depends_on = None
 
+
 def _update_legacy_oncall_scopes(add: bool) -> None:
     context = op.get_context()
     if context.as_sql:
@@ -86,7 +87,6 @@ def _update_legacy_oncall_scopes(add: bool) -> None:
         connection.execute(
             sa.update(api_keys).where(api_keys.c.id == row.id).values(scopes=current)
         )
-
 
 
 def upgrade() -> None:
