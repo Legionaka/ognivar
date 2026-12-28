@@ -865,7 +865,11 @@ def test_mfa_enrollment_pending_rotation_status_confirm_and_leakage(
     _assert_not_stored(session_factory, sensitive_values)
     enabled_audits = _audit_events(session_factory, "mfa.enabled")
     assert len(enabled_audits) == 1
-    assert enabled_audits[0]["details"] == {"method": "totp", "recovery_code_count": 10, "sessions_revoked": 2}
+    assert enabled_audits[0]["details"] == {
+        "method": "totp",
+        "recovery_code_count": 10,
+        "sessions_revoked": 2,
+    }
     assert all(code not in str(enabled_audits[0]["details"]) for code in sensitive_values)
 
     enabled_status = client.get("/api/v1/auth/mfa/status")
