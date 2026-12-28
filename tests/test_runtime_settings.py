@@ -77,8 +77,9 @@ def test_local_postgres_engine_uses_configured_pool_and_connect_timeout(monkeypa
         assert engine.pool._max_overflow == 1
         assert engine.pool._timeout == 9
         assert engine.pool._recycle == 600
+        assert engine.url.query["connect_timeout"] == "6"
         _, connect_args = engine.dialect.create_connect_args(engine.url)
-        assert connect_args["connect_timeout"] == 6
+        assert connect_args["connect_timeout"] == "6"
     finally:
         engine.dispose()
 
@@ -90,8 +91,9 @@ def test_neon_pooler_keeps_null_pool_and_uses_connect_timeout(monkeypatch):
     )
     try:
         assert isinstance(engine.pool, NullPool)
+        assert engine.url.query["connect_timeout"] == "4"
         _, connect_args = engine.dialect.create_connect_args(engine.url)
-        assert connect_args["connect_timeout"] == 4
+        assert connect_args["connect_timeout"] == "4"
         assert engine.url.query["sslmode"] == "verify-full"
         assert engine.url.query["channel_binding"] == "require"
     finally:
