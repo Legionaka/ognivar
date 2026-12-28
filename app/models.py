@@ -1320,7 +1320,7 @@ class IncidentEscalationStep(Base):
             ["organization_id", "schedule_id"],
             ["on_call_schedules.organization_id", "on_call_schedules.id"],
             name="fk_incident_escalation_steps_schedule_tenant",
-            ondelete="RESTRICT",
+            ondelete="CASCADE",
         ),
         UniqueConstraint(
             "policy_id", "step_number", name="uq_incident_escalation_steps_policy_number"
@@ -1361,7 +1361,7 @@ class IncidentEscalation(Base):
                 "incident_escalation_policies.id",
             ],
             name="fk_incident_escalations_policy_tenant",
-            ondelete="RESTRICT",
+            ondelete="CASCADE",
         ),
         UniqueConstraint("incident_id", name="uq_incident_escalations_incident"),
         CheckConstraint(
@@ -1392,7 +1392,7 @@ class IncidentEscalation(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     organization_id: Mapped[str] = mapped_column(String(36), nullable=False)
     incident_id: Mapped[str] = mapped_column(String(36), nullable=False)
-    policy_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    policy_id: Mapped[str] = mapped_column(String(36), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
     current_step_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     next_escalation_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
