@@ -329,3 +329,90 @@ def test_disabling_escalation_policy_cancels_current_incident_schedule(
         )
         assert escalation.status == "cancelled"
         assert escalation.cancellation_reason == "policy_disabled"
+
+def test_future_on_call_rotation_has_no_current_assignee(client, session_factory):
+    user_id = _create_users(session_factory, count=1)[0]
+    starts_at = datetime.now(UTC) + timedelta(hours=2)
+    response = client.post(
+        "/api/v1/on-call/schedules",
+        json={
+            "name": "Future on-call",
+            "rotation_interval_seconds": 3600,
+            "rotation_starts_at": starts_at.isoformat(),
+            "member_user_ids": [user_id],
+        },
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["current_on_call"] is None
+
+
+def test_escalation_steps_can_only_change_after_policy_is_disabled(client, session_factory):
+    first_user, second_user = _create_users(session_factory)
+    primary = _create_schedule(client, first_user, "Current escalation rota")
+    replacement = _create_schedule(client, second_user, "Replacement escalation rota")
+    service = _create_service(client)
+    _create_policy(client, service["id"], primary["id"])
+    incident_id = _open_incident(session_factory, service["id"])
+
+    conflict = client.patch(
+        f"/api/v1/services/{service['id']}/escalation-policy",
+        json={"steps": [{"schedule_id": replacement["id"], "delay_seconds": 60}]},
+    )
+    assert conflict.status_code == 409
+
+    updated = client.patch(
+        f"/api/v1/services/{service['id']}/escalation-policy",
+        json={
+            "enabled": False,
+            "steps": [{"schedule_id": replacement["id"], "delay_seconds": 60}],
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["enabled"] is False
+    assert updated.json()["steps"][0]["schedule_id"] == replacement["id"]
+
+    with session_factory() as session:
+        escalation = session.scalar(
+            select(IncidentEscalation).where(IncidentEscalation.incident_id == incident_id)
+        )
+        assert escalation.status == "cancelled"
+
+    reenabled = client.patch(
+        f"/api/v1/services/{service['id']}/escalation-policy",
+        json={"enabled": True},
+    )
+    assert reenabled.status_code == 200, reenabled.text
+    assert reenabled.json()["enabled"] is True
+
+
+def test_successful_recovery_cancels_pending_escalation(client, session_factory):
+    user_id = _create_users(session_factory, count=1)[0]
+    primary = _create_schedule(client, user_id, "Recovery responders")
+    service = _create_service(client)
+    _create_policy(client, service["id"], primary["id"])
+    incident_id = _open_incident(session_factory, service["id"])
+
+    with session_factory() as session:
+        session.add(
+            CheckJob(
+                service_id=service["id"],
+                status="queued",
+                run_after=datetime.now(UTC) - timedelta(seconds=1),
+            )
+        )
+        session.commit()
+
+    assert process_one_job(
+        session_factory,
+        checker=lambda _url, _timeout: CheckResult("up", 200, 5.0, None),
+    )
+    with session_factory() as session:
+        incident = session.get(Incident, incident_id)
+        escalation = session.scalar(
+            select(IncidentEscalation).where(IncidentEscalation.incident_id == incident_id)
+        )
+        assert incident.status == "resolved"
+        assert escalation.status == "cancelled"
+        assert escalation.cancellation_reason == "incident_resolved"
+        assert escalation.next_escalation_at is None
+    assert process_one_escalation(session_factory) is False
