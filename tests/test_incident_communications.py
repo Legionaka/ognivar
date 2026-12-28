@@ -299,4 +299,3 @@ def test_opted_in_slo_alert_email_uses_a_recipient_scoped_outbox_row(
         assert "API burn-rate policy" in delivery.payload["subject"]
         assert "API availability" in delivery.payload["text"]
         assert "evaluator" not in delivery.payload["text"].lower()
-
