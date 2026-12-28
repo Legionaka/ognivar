@@ -189,7 +189,14 @@ def create_on_call_schedule(
         updated_at=now,
     )
     db.add(schedule)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An on-call schedule with this name already exists",
+        ) from exc
     for position, user_id in enumerate(payload.member_user_ids):
         db.add(
             OnCallScheduleMember(
@@ -456,7 +463,14 @@ def create_incident_escalation_policy(
         updated_at=now,
     )
     db.add(policy)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An escalation policy already exists for this service",
+        ) from exc
     policy.steps.extend(
         IncidentEscalationStep(
             organization_id=principal.organization_id,
