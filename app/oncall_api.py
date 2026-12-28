@@ -1,5 +1,9 @@
 """Tenant-scoped on-call schedule and incident escalation policy APIs."""
 
+# FastAPI dependency defaults use Depends(...) as the standard injection pattern.
+# This file intentionally follows the same convention as the main API router.
+# ruff: noqa: B008
+
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -70,7 +74,10 @@ def _validate_schedule_users(
     if eligible_ids != set(user_ids):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Every on-call member must be an active Owner, Admin or Member of this organisation",
+            detail=(
+                "Every on-call member must be an active Owner, Admin or Member "
+                "of this organisation"
+            ),
         )
 
 
@@ -160,7 +167,10 @@ def _ensure_schedule_not_in_enabled_policy(db: Session, schedule_id: str) -> Non
     if referenced is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Disable the service escalation policies using this schedule before disabling it",
+            detail=(
+                "Disable the service escalation policies using this schedule "
+                "before disabling it"
+            ),
         )
 
 
@@ -499,7 +509,10 @@ def create_incident_escalation_policy(
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="An escalation policy already exists for this service or a referenced schedule changed",
+            detail=(
+                "An escalation policy already exists for this service or a "
+                "referenced schedule changed"
+            ),
         ) from exc
     return _load_policy(db, service.id, principal.organization_id)
 
