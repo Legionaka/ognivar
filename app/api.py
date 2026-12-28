@@ -4,6 +4,8 @@ from datetime import UTC, datetime
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from sqlalchemy import case, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
@@ -274,6 +276,15 @@ def create_app() -> FastAPI:
         description="Multi-tenant application health monitoring and reliability API.",
     )
     application.state.rate_limit_session_factory = SessionLocal
+    trusted_proxy_hosts = [
+        host.strip()
+        for host in get_settings().trusted_proxy_hosts.split(",")
+        if host.strip()
+    ]
+    application.add_middleware(
+        ProxyHeadersMiddleware,
+        trusted_hosts=trusted_proxy_hosts,
+    )
 
     @application.middleware("http")
     async def sensitive_route_rate_limit(request: Request, call_next):
@@ -286,7 +297,8 @@ def create_app() -> FastAPI:
         settings = get_settings()
         hash_key = settings.ognivar_rate_limit_hash_key or settings.ognivar_bootstrap_key
         try:
-            decision = consume_rate_limit(
+            decision = await run_in_threadpool(
+                consume_rate_limit,
                 request.app.state.rate_limit_session_factory,
                 bucket_name=policy.bucket_name,
                 client_address=client_address,
