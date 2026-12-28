@@ -11,8 +11,6 @@ request_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
     "ognivar_request_id", default="-"
 )
 
-_RESERVED = set(logging.makeLogRecord({}).__dict__) | {"message", "asctime"}
-
 
 class JsonLogFormatter(logging.Formatter):
     """Emit stable JSON records with a deliberately small, safe field allowlist."""
