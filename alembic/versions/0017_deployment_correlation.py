@@ -75,9 +75,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute(
-        "DELETE FROM incident_events WHERE event_type = 'deployment_correlated'"
-    )
+    op.execute("DELETE FROM incident_events WHERE event_type = 'deployment_correlated'")
     with op.batch_alter_table("incident_events") as batch_op:
         batch_op.drop_constraint("ck_incident_events_type", type_="check")
         batch_op.create_check_constraint(
