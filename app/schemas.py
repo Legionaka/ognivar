@@ -1111,7 +1111,6 @@ class SLODeliveryAnalyticsOut(BaseModel):
     manual_retries: int
 
 
-
 class OnCallScheduleCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
