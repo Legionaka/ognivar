@@ -10,7 +10,6 @@ from app.models import (
     IncidentEvent,
     NotificationDelivery,
     OrganizationMembership,
-    Service,
     User,
     WebhookEndpoint,
 )
