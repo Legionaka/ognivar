@@ -23,11 +23,12 @@ from app.models import AuditEvent, CheckJob, Incident, IncidentEvent, Service, S
 from app.monitor import CheckResult, check_url
 from app.notification_worker import process_one_notification
 from app.notifications import enqueue_incident_event
+from app.observability import configure_logging
 from app.rate_limiting import prune_expired_rate_limits
 from app.slo_alerts import evaluate_due_slo_alerts
 from app.telemetry import prune_expired_telemetry
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+configure_logging("worker")
 logger = logging.getLogger("ognivar_monitor.worker")
 
 
@@ -468,8 +469,9 @@ def run_forever(
     last_telemetry_cleanup = 0.0
     last_rate_limit_cleanup = 0.0
     while not stop_event.is_set():
+        cycle_started = time.monotonic()
         try:
-            now_monotonic = time.monotonic()
+            now_monotonic = cycle_started
             if now_monotonic - last_telemetry_cleanup >= 300:
                 pruned = prune_expired_telemetry(
                     session_factory,
@@ -519,13 +521,29 @@ def run_forever(
             continue
 
         if (
-            not scheduled
-            and not evaluated
-            and not processed
-            and not notification_processed
-            and not email_notification_processed
-            and not escalation_processed
+            scheduled
+            or evaluated
+            or processed
+            or notification_processed
+            or email_notification_processed
+            or escalation_processed
         ):
+            logger.info(
+                "worker_cycle_completed",
+                extra={
+                    "event": "worker.cycle.completed",
+                    "worker_cycle": "continuous",
+                    "scheduled_checks": scheduled,
+                    "processed_check_jobs": int(processed),
+                    "processed_notifications": int(notification_processed),
+                    "processed_email_notifications": int(email_notification_processed),
+                    "processed_escalations": int(escalation_processed),
+                    "evaluated_slo_alert_policies": evaluated,
+                    "elapsed_seconds": round(time.monotonic() - cycle_started, 3),
+                    "time_budget_exhausted": False,
+                },
+            )
+        else:
             stop_event.wait(settings.worker_poll_seconds)
 
     logger.info("OGNIVAR Monitor worker stopped")
@@ -571,17 +589,19 @@ def main() -> None:
         max_runtime_seconds=args.max_runtime_seconds,
     )
     logger.info(
-        "One-shot worker finished: scheduled_checks=%s check_jobs=%s notifications=%s "
-        "email_notifications=%s escalations=%s slo_alert_policies=%s "
-        "elapsed=%.2fs time_budget_exhausted=%s",
-        summary.scheduled_checks,
-        summary.processed_check_jobs,
-        summary.processed_notifications,
-        summary.processed_email_notifications,
-        summary.processed_escalations,
-        summary.evaluated_slo_alert_policies,
-        summary.elapsed_seconds,
-        summary.time_budget_exhausted,
+        "worker_cycle_completed",
+        extra={
+            "event": "worker.cycle.completed",
+            "worker_cycle": "one_shot",
+            "scheduled_checks": summary.scheduled_checks,
+            "processed_check_jobs": summary.processed_check_jobs,
+            "processed_notifications": summary.processed_notifications,
+            "processed_email_notifications": summary.processed_email_notifications,
+            "processed_escalations": summary.processed_escalations,
+            "evaluated_slo_alert_policies": summary.evaluated_slo_alert_policies,
+            "elapsed_seconds": round(summary.elapsed_seconds, 3),
+            "time_budget_exhausted": summary.time_budget_exhausted,
+        },
     )
 
 
