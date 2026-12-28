@@ -1,10 +1,9 @@
 # Telemetry ingestion — data model and API contract
 
-**Status:** Contract for Milestone 6.1  
-**Branch:** `feat/milestone-6-telemetry-ingestion`  
-**Migration target:** `0009_telemetry_ingestion` (after `0008_incident_postmortems`)
+**Status:** Implemented backend contract.  
+**Schema:** Alembic revision `0009_telemetry_ingestion` (after `0008_incident_postmortems`).
 
-This document defines the first bounded telemetry release. It establishes durable, tenant-scoped metric ingestion and raw-data querying. It does not introduce SLO configuration/calculation, histogram aggregation, alert rules, dashboard UI, an external telemetry collector, or production deployment.
+This document records the bounded telemetry ingestion and raw-data query contract. SLO configuration, probe-based SLI/error-budget/burn-rate calculations and SLO alerting are implemented in separate backend services and documented in `docs/slo.md`. Histogram aggregation, dashboard UI, an external telemetry collector and production deployment are outside this telemetry API's scope.
 
 ## 1. Goals and boundaries
 
@@ -18,7 +17,7 @@ The design should:
 - Scope every read and write to the authenticated organisation and a service owned by that organisation.
 - Bound batch size, metric count, series cardinality, attribute size, query range, and retention.
 - Make retries safe against duplicate samples.
-- Preserve enough raw data for the following SLO analytics milestone.
+- Preserve timestamped samples and counter-reset information for downstream consumers; current probe-based SLO calculations use service-check history, not telemetry samples.
 - Avoid adding Redis, TimescaleDB, a message broker, or a separate metrics database before measured workload justifies them.
 
 This is a first-party JSON API, not a claim of Prometheus remote-write or OpenTelemetry OTLP compatibility. An OTLP/Prometheus adapter can be added later without changing the canonical storage contract.
@@ -32,7 +31,7 @@ The first release supports two metric types:
 | `gauge` | A value observed at a point in time, such as queue depth or temperature | May increase or decrease; any finite numeric value is allowed |
 | `counter` | A monotonically increasing cumulative total, such as total requests or errors | Must be finite and non-negative; a decrease between samples is retained as a counter reset, not rewritten |
 
-Counter samples are cumulative totals, not interval deltas. Consumers must account for resets when deriving increases or rates. The following SLO milestone will implement and test reset-aware counter calculations.
+Counter samples are cumulative totals, not interval deltas. Any future telemetry-native increase or rate calculation must account for counter resets. The implemented SLO engine uses historical service checks and does not derive SLI results from these telemetry samples.
 
 Histogram/distribution metrics, exemplars, summaries, traces, logs, and arbitrary nested values are out of scope for this release.
 
@@ -265,7 +264,7 @@ The worker maintenance operation must be covered by tests for batch limits, repe
 
 Use stable, non-sensitive error codes/details. Do not disclose whether foreign-tenant services, metrics, or series exist.
 
-## 8. Migration and implementation sequence
+## 8. Migration and verification
 
 Migration `0009_telemetry_ingestion` follows `0008_incident_postmortems` and:
 
@@ -274,27 +273,19 @@ Migration `0009_telemetry_ingestion` follows `0008_incident_postmortems` and:
 3. Backfills telemetry read/write scopes onto existing broad API keys only.
 4. Downgrade removes the new scopes and drops the telemetry tables in dependency order.
 
-Implementation order:
+The implementation is in `app/telemetry.py` with request/response schemas in `app/schemas.py`; the existing worker performs bounded retention cleanup. The migration is part of the linear Alembic history and is covered by the repository's migration and PostgreSQL 17 CI checks.
 
-1. Add the model definitions and schemas with strict request validation.
-2. Add migration 0009 and scope compatibility tests.
-3. Implement atomic, race-safe batch ingestion and tenant-scoped catalog/sample reads.
-4. Implement bounded retention maintenance in the existing worker.
-5. Add API, model, migration, cardinality, duplicate/idempotency, and worker tests.
-6. Update README and architecture documentation after behaviour is implemented.
-7. Verify PostgreSQL 17 online upgrade/downgrade/re-upgrade, offline SQL generation, SQLite API-test compatibility, Ruff, full pytest, Docker build and runtime smoke checks.
-
-No migration should be run against Neon or production as part of this milestone.
+Apply this migration in a deployed environment only through the controlled release procedure: verify a recoverable backup, review the migration, run the dedicated migration job once, and confirm the resulting Alembic revision. Do not run schema changes automatically during API startup or as an ad-hoc production action.
 
 ## 9. Explicitly out of scope
 
-- SLO definitions, targets, error budgets, burn rates, and SLI aggregation.
+- The separate probe-based SLO, error-budget and burn-rate APIs are implemented using historical service checks, not raw telemetry samples; see `docs/slo.md`.
 - Histograms, distributions, exemplars, tracing, and logs.
 - Prometheus remote-write or OpenTelemetry OTLP compatibility.
 - Alert rules and telemetry-triggered incident creation.
-- Dashboard UI and public status pages.
+- First-party dashboard UI; public status pages are implemented as JSON APIs and documented in `docs/public-status-pages.md`.
 - Metric deletion or mutation APIs.
 - Production deployment or production migrations.
 - A separate time-series database, Redis, or a message broker.
 
-The next milestone can build on this canonical metric/series/sample model to implement reset-aware counter aggregation, availability/latency SLI definitions, SLO targets, error budgets, and reporting windows.
+Future telemetry work can add reset-aware counter aggregation, histograms/distributions and OTLP/Prometheus adapters. SLI/SLO targets, availability/latency calculations and error-budget reporting are already implemented separately against service-check history, not raw telemetry samples.

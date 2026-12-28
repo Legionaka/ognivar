@@ -2,7 +2,7 @@
 
 **An OGNIVAR Systems product.** OGNIVAR Monitor is an application reliability foundation for engineering teams. It registers HTTP/HTTPS services, schedules health checks, records availability history and processes monitoring work through a durable background queue.
 
-> **The reliability dashboard overview API is implemented.** OGNIVAR Monitor includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, tenant-scoped telemetry ingestion/query APIs, probe-based SLI and error-budget calculations, multi-window burn rates, scheduled SLO alert evaluation, alert lifecycle history and SLO webhook delivery analytics. The browser reliability dashboard and opt-in public status pages are implemented. Deployment-to-incident correlation remains future work.
+> **The reliability overview API is implemented.** OGNIVAR Monitor includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, tenant-scoped telemetry ingestion/query APIs, probe-based SLI and error-budget calculations, multi-window burn rates, scheduled SLO alert evaluation, alert lifecycle history and SLO webhook delivery analytics. The reliability overview and opt-in public status-page read models are implemented as JSON APIs. This repository does not ship a first-party browser frontend. Deployment-to-incident correlation remains future work.
 
 ## Identity
 
@@ -29,7 +29,7 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 - Manage per-service SLOs through tenant-scoped create, list, retrieve, update and delete endpoints; retrieve on-demand SLI results through a read-scoped reporting endpoint.
 - Calculate remaining error budgets from rolling probe-based SLI observations using exact decimal arithmetic, preserving negative budgets when an allowance is exceeded.
 - Aggregate tenant-scoped service health, incident activity, SLO compliance and firing SLO alerts through a bounded reliability overview endpoint.
-- Publish opt-in public status pages with explicit service selection, safe incident summaries and aggregated 24-hour, 7-day or 30-day uptime.
+- Manage opt-in public status-page definitions and expose privacy-limited service health, incident summaries and aggregated uptime through an anonymous JSON API.
 - Configure organisation-scoped HTTPS webhook endpoints for incident lifecycle events.
 - Queue signed webhook deliveries transactionally through a durable outbox with leases, idempotency keys, bounded retries and delivery history.
 - Inspect delivery details and tenant-scoped queue summaries; manually retry dead deliveries with audited, bounded recovery controls.
@@ -177,7 +177,6 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 | GET/POST | `/api/v1/status-pages` | List or create public pages (owner/admin session required) |
 | PATCH/DELETE | `/api/v1/status-pages/{id}` | Update or remove a public page (owner/admin session required) |
 | GET | `/api/v1/public/status-pages/{slug}` | Anonymous public status data |
-| GET | `/status/{slug}` | Public status page website |
 | GET | `/api/v1/services/{id}` | Read service details |
 | PATCH | `/api/v1/services/{id}` | Enable or pause monitoring |
 | POST | `/api/v1/services/{id}/checks` | Queue an immediate check |
@@ -215,7 +214,7 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 
 The normal monitoring API accepts either `X-API-Key` or `Authorization: Bearer`. API keys retain their scope restrictions; user sessions receive permissions from their current organisation role. Telemetry uses dedicated `telemetry:read` and `telemetry:write` scopes: Owner/Admin/Member roles receive both and Viewer receives read-only access. Supply only one credential type per request.
 
-Telemetry accepts gauges and cumulative counters. A metric's type and unit cannot change after registration. Samples are grouped into attribute series and are unique by series and observation timestamp; identical retries are idempotent and conflicting values return 409. Each service may register up to 100 metrics, each metric up to 100 series, and each batch up to 500 points. Query ranges are limited to 31 days and use keyset pagination. The worker removes expired samples in bounded batches using the configured `TELEMETRY_RETENTION_DAYS` value (default 90 days, allowed range 7–365). Telemetry ingestion is JSON API only in this release; OTLP/Prometheus remote-write and histograms remain future work. The internal SLI engine calculates probe-based availability and latency against persisted SLO objectives. SLO management/reporting, error-budget and multi-window burn-rate calculations, alert-policy management, scheduled evaluation, alert-state history, SLO webhook delivery and delivery analytics are implemented. The reliability overview API aggregates tenant-scoped service health, incidents, SLO compliance and currently firing alerts; the browser reliability dashboard and opt-in public status pages are implemented.
+Telemetry accepts gauges and cumulative counters. A metric's type and unit cannot change after registration. Samples are grouped into attribute series and are unique by series and observation timestamp; identical retries are idempotent and conflicting values return 409. Each service may register up to 100 metrics, each metric up to 100 series, and each batch up to 500 points. Query ranges are limited to 31 days and use keyset pagination. The worker removes expired samples in bounded batches using the configured `TELEMETRY_RETENTION_DAYS` value (default 90 days, allowed range 7–365). Telemetry ingestion is JSON API only in this release; OTLP/Prometheus remote-write and histograms remain future work. The internal SLI engine calculates probe-based availability and latency against persisted SLO objectives. SLO management/reporting, error-budget and multi-window burn-rate calculations, alert-policy management, scheduled evaluation, alert-state history, SLO webhook delivery and delivery analytics are implemented. The reliability overview API aggregates tenant-scoped service health, incidents, SLO compliance and currently firing alerts; opt-in public status pages are exposed as an anonymous JSON API for separately hosted clients.
 
 ## One-shot worker execution
 
@@ -332,7 +331,7 @@ docker-compose.yml
 
 Passwords use Argon2id. Session and invitation credentials are random bearer tokens whose hashes are stored in the database. The API enforces organisation membership and role permissions for user sessions, while integration API keys remain independently scoped. Security-sensitive identity, membership, invitation and API-key actions are written to the organisation audit log.
 
-The API does not yet provide email delivery, email verification, password reset, MFA, browser cookie/CSRF handling, a web dashboard, or built-in distributed rate limiting. Before internet exposure, enforce per-IP and per-account/organisation throttling for login, invitation acceptance and provisioning routes at the API gateway, and protect bootstrap endpoints with network access controls. Do not expose development bootstrap credentials publicly. Production deployment also requires a network egress firewall that independently denies private, loopback, link-local, metadata and other non-public destinations.
+The API does not yet provide email delivery, email verification, password reset or MFA. It deliberately ships no first-party browser UI and does not issue cookie-based browser sessions; externally hosted clients must implement their own session, CSRF, content-security and output-escaping controls. PostgreSQL-backed fixed-window throttling protects login, bootstrap and invitation acceptance, but production ingress must still enforce global and per-client limits. Protect bootstrap endpoints with network access controls. Do not expose development bootstrap credentials publicly. Production deployment also requires a network egress firewall that independently denies private, loopback, link-local, metadata and other non-public destinations.
 
 ## Roadmap
 
@@ -341,8 +340,8 @@ The API does not yet provide email delivery, email verification, password reset,
 3. User accounts, invitations, member roles and audit events
 4. Incident detection, deduplication, state transitions and history
 5. Signed webhook notifications, GitHub deployment ingestion and incident postmortems
-6. Telemetry ingestion, SLO analytics and reliability dashboard overview API (complete)
-7. Browser dashboard and public status pages (implemented); production readiness and deployment controls are tracked in [docs/production-readiness.md](docs/production-readiness.md) and [docs/operations-runbook.md](docs/operations-runbook.md).
+6. Telemetry ingestion, SLO analytics and reliability overview API (complete)
+7. Reliability overview and public status-page JSON APIs (implemented; no first-party frontend). Production readiness and deployment controls are tracked in [docs/production-readiness.md](docs/production-readiness.md) and [docs/operations-runbook.md](docs/operations-runbook.md).
 
 
 ### Webhook notifications

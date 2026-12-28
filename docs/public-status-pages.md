@@ -1,20 +1,30 @@
-# Public status pages
+# Public status-page API
 
-**Status:** Implemented in Milestone 6.6.
+**Status:** Backend API implemented in migration `0014_public_status_pages`.
 
-Only authenticated organisation owners and admins can create, list, update or delete public pages. API keys and member/viewer sessions cannot manage publication.
+OGNIVAR Monitor stores opt-in status-page configuration and exposes a privacy-limited anonymous JSON read model. It does not ship or serve an HTML/CSS/JavaScript status-page frontend. A separately hosted website or client can consume the public read endpoint.
 
-- `POST /api/v1/status-pages`: create a page with globally unique lowercase slug, name, optional description/logo, enabled flag and explicit service IDs.
-- `GET /api/v1/status-pages`: list pages in the authenticated organisation.
-- `PATCH /api/v1/status-pages/{id}`: update branding, slug, enabled state or service selection.
-- `DELETE /api/v1/status-pages/{id}`: delete a page.
-- `GET /api/v1/public/status-pages/{slug}?window=24h|7d|30d`: anonymous public read model.
-- `GET /status/{slug}`: public browser page.
+## Management API
+
+Only authenticated organisation owners and admins can manage publication. API keys and Member/Viewer sessions cannot create, update or delete pages.
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/api/v1/status-pages` | Create a page with a globally unique lowercase slug, branding and explicit service IDs |
+| GET | `/api/v1/status-pages` | List pages in the authenticated organisation |
+| PATCH | `/api/v1/status-pages/{id}` | Update branding, slug, enabled state or service selection |
+| DELETE | `/api/v1/status-pages/{id}` | Delete a page |
 
 Service selection is opt-in and validated against the current organisation on every create/update. Public reads resolve selected IDs only within the page's owning organisation. Pages are not created automatically. Slugs are globally unique and do not expose organisation IDs.
 
-The anonymous response contains only page branding, selected service names, coarse current status, last-check timestamps, aggregate uptime and lifecycle status/timestamps for incidents on selected services. Uptime uses recorded check counts over 24 hours, 7 days or 30 days; no observations produce a null percentage. At most 50 incidents are returned, including resolved incidents from the previous 30 days.
+## Anonymous read model
 
-It excludes service URLs/descriptions, check error messages and raw records, latency samples, telemetry, incident event messages/details, postmortems, SLO targets, organisation identifiers, credentials, webhook endpoints and delivery records. Paused monitoring appears as unknown. Disabled pages return 404 from both public routes.
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/v1/public/status-pages/{slug}` | Read published status data without authentication |
 
-Logo URLs must be HTTPS and contain no embedded credentials. The public document uses a restrictive same-origin CSP, frame protection, MIME-sniffing protection, no-referrer policy and no-store caching. Migration `0014_public_status_pages` adds page configuration only; this PR does not change any production database or deployment.
+The endpoint accepts an optional `window` query parameter: `24h` (default), `7d` or `30d`. The anonymous response contains only page branding, selected service names, coarse current status, last-check timestamps, aggregated uptime and lifecycle status/timestamps for incidents on selected services. Uptime uses recorded check counts over the requested window; no observations produce a null percentage. At most 50 incidents are returned, including resolved incidents from the previous 30 days.
+
+It excludes service URLs/descriptions, check error messages and raw records, latency samples, telemetry, incident event messages/details, postmortems, SLO targets, organisation identifiers, credentials, webhook endpoints and delivery records. Paused monitoring appears as unknown. Disabled pages return 404 from the JSON read endpoint.
+
+Logo URLs must be HTTPS and contain no embedded credentials. The API returns structured JSON only; rendering, page security headers, caching policy and browser-side content escaping belong to the separately hosted client. The backend has no `/status/{slug}` HTML route or static frontend assets.

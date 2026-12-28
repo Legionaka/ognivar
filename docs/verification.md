@@ -1,22 +1,27 @@
-# OGNIVAR Monitor milestone 1 verification
+# Verification and release evidence
 
-## Local verification after CI repair preparation — 23 December 2026
+## Latest verified repository state
 
-The application package was restored to the Git repository from the Milestone 1 source archive after the first pushed commit omitted the `app/` directory. Ruff findings from the first CI run were corrected, and setuptools package discovery was explicitly limited to the `app` package so editable installation does not mistake the Alembic migration directory for a second top-level Python package.
+**Branch:** `main`  
+**Commit:** `8cd8aa0e7580cc20166854d940a52892341c2cf8`  
+**Verified:** 27 December 2026  
+**GitHub Actions run:** [CI run 52181796704](https://github.com/Legionaka/ognivar/actions/runs/52181796704)
 
-| Check | Result | Notes |
+The latest main-branch CI run completed successfully.
+
+| Check | Result | Evidence |
 |---|---|---|
-| Python compilation | Passed | `compileall` over `app`, `tests` and `alembic` |
-| Automated tests | 26 passed | In-memory SQLite database and mocked HTTP responses |
-| Application coverage | 90% | `pytest-cov` |
-| Alembic upgrade | Passed | Initial schema created against SQLite |
-| Alembic downgrade/re-upgrade | Passed | Migration can be reversed and reapplied |
+| Ruff lint | Passed | `ruff check app tests alembic` |
+| Ruff formatting | Passed | `ruff format --check app tests alembic` |
+| Automated suite | 240 passed | `pytest --cov=app --cov-report=term-missing` |
+| Application coverage | 90% | CI coverage summary |
+| PostgreSQL integration | Passed | PostgreSQL 17 service provisioned for the test job |
+| Compose configuration | Passed | Local and Neon Compose validation |
+| Runtime image | Passed | Docker build completed |
+| Runtime import smoke test | Passed | Application imports from the built image |
 
-## Checks still requiring GitHub or Docker verification
+## What this does not prove
 
-- GitHub Actions must pass on this pull request to confirm editable installation, Ruff lint, formatting and the test suite against the restored repository tree.
-- Docker image build and PostgreSQL Compose runtime have not been executed in this environment.
-- The HTTP checker tests use a mocked transport; no external requests are made.
-- PostgreSQL-specific row-lock behaviour (`FOR UPDATE SKIP LOCKED`) needs verification against PostgreSQL in Compose or CI.
+A green CI run validates the checked-in code and isolated test environment. It does not prove that a live deployment has safe ingress/egress rules, correct production secrets, configured backups, a successful restore drill, operational alert routing or acceptable production load behaviour.
 
-The local verification above does not establish a production deployment or readiness for untrusted public monitoring. DNS rebinding protection and network egress isolation remain outstanding before arbitrary customer-provided URLs are accepted.
+Before public launch, complete the environment-specific controls in [production-readiness.md](production-readiness.md) and record the outcome using [operations-runbook.md](operations-runbook.md). Do not treat CI success as production approval.
