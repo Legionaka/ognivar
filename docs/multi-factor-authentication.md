@@ -244,8 +244,7 @@ Both enrollment-start and enrollment-confirm operations require fresh password
 verification in addition to the authenticated user session. This prevents a
 stolen session alone from registering an attacker-controlled authenticator.
 Successful confirmation revokes all existing sessions for that global user
-account atomically with MFA activation and recovery-code creation. Other users\x27
-sessions are unaffected. Pending enrollment does not enable MFA and does not
+account atomically with MFA activation and recovery-code creation. Other users' sessions are unaffected. Pending enrollment does not enable MFA and does not
 change password-only login until confirmation. There is no endpoint to cancel a
 pending enrollment; starting enrollment again replaces its pending secret.
 
