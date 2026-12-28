@@ -133,6 +133,11 @@ def confirm_mfa_enrollment(
         limit=5,
         window_seconds=300,
     )
+    if not _verify_password(user.password_hash, payload.password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid credentials",
+        )
     try:
         credential, recovery_codes = confirm_enrollment(db, user_id=user.id, code=payload.code)
     except MFAEnrollmentRequiredError as exc:
