@@ -542,8 +542,9 @@ def update_incident_escalation_policy(
     principal: Principal = Depends(require_scope("oncall:manage")),
 ) -> IncidentEscalationPolicy:
     policy = _load_policy(db, service_id, principal.organization_id, for_update=True)
+    requested_steps = payload.steps if "steps" in payload.model_fields_set else None
     changes = payload.model_dump(exclude_unset=True)
-    requested_steps = changes.pop("steps", None)
+    changes.pop("steps", None)
     disabling = changes.get("enabled") is False and policy.enabled
     enabling = changes.get("enabled") is True and not policy.enabled
 
