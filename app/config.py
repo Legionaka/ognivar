@@ -1,3 +1,5 @@
+import ipaddress
+import math
 import os
 import ssl
 from dataclasses import dataclass
@@ -52,6 +54,11 @@ class Settings:
     app_env: str = "development"
     database_url: str = "sqlite:///./ognivar_monitor.db"
     database_url_unpooled: str = "sqlite:///./ognivar_monitor.db"
+    database_pool_size: int = 5
+    database_max_overflow: int = 0
+    database_pool_timeout_seconds: float = 30.0
+    database_pool_recycle_seconds: int = 1800
+    database_connect_timeout_seconds: int = 10
     ognivar_bootstrap_key: str = ""
     bootstrap_enabled: bool = True
     ognivar_rate_limit_hash_key: str = ""
@@ -82,16 +89,50 @@ def _env_bool(name: str, default: bool) -> bool:
     raise ValueError(f"{name} must be a boolean value")
 
 
-def _telemetry_retention_days() -> int:
-    value = int(os.getenv("TELEMETRY_RETENTION_DAYS", "90"))
-    if not 7 <= value <= 365:
-        raise ValueError("TELEMETRY_RETENTION_DAYS must be between 7 and 365")
+def _positive_float(name: str, default: float, *, maximum: float) -> float:
+    try:
+        value = float(os.getenv(name, str(default)))
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a number") from exc
+    if not math.isfinite(value) or not 0 < value <= maximum:
+        raise ValueError(f"{name} must be greater than 0 and at most {maximum}")
     return value
+
+
+def _bounded_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+    if not minimum <= value <= maximum:
+        raise ValueError(f"{name} must be between {minimum} and {maximum}")
+    return value
+
+
+def _telemetry_retention_days() -> int:
+    return _bounded_int("TELEMETRY_RETENTION_DAYS", 90, minimum=7, maximum=365)
+
+
+def _trusted_proxy_hosts() -> str:
+    raw_value = os.getenv("OGNIVAR_TRUSTED_PROXY_HOSTS", "127.0.0.1,::1")
+    hosts = [item.strip() for item in raw_value.split(",") if item.strip()]
+    if not hosts:
+        raise ValueError("OGNIVAR_TRUSTED_PROXY_HOSTS must contain at least one IP or CIDR")
+    if "*" in hosts:
+        raise ValueError("OGNIVAR_TRUSTED_PROXY_HOSTS must not contain '*'")
+    for host in hosts:
+        try:
+            ipaddress.ip_network(host, strict=False)
+        except ValueError as exc:
+            raise ValueError(
+                "OGNIVAR_TRUSTED_PROXY_HOSTS entries must be valid IP addresses or CIDRs"
+            ) from exc
+    return ",".join(dict.fromkeys(hosts))
 
 
 @lru_cache
 def get_settings() -> Settings:
-    """Load settings from the environment once per process."""
+    """Load and validate process settings once, failing fast on unsafe values."""
     raw_database_url = os.getenv("DATABASE_URL") or "sqlite:///./ognivar_monitor.db"
     raw_database_url_unpooled = os.getenv("DATABASE_URL_UNPOOLED") or raw_database_url
 
@@ -101,6 +142,17 @@ def get_settings() -> Settings:
         app_env=app_env,
         database_url=normalize_database_url(raw_database_url),
         database_url_unpooled=normalize_database_url(raw_database_url_unpooled),
+        database_pool_size=_bounded_int("DATABASE_POOL_SIZE", 5, minimum=1, maximum=50),
+        database_max_overflow=_bounded_int("DATABASE_MAX_OVERFLOW", 0, minimum=0, maximum=50),
+        database_pool_timeout_seconds=_positive_float(
+            "DATABASE_POOL_TIMEOUT_SECONDS", 30.0, maximum=120.0
+        ),
+        database_pool_recycle_seconds=_bounded_int(
+            "DATABASE_POOL_RECYCLE_SECONDS", 1800, minimum=1, maximum=86400
+        ),
+        database_connect_timeout_seconds=_bounded_int(
+            "DATABASE_CONNECT_TIMEOUT_SECONDS", 10, minimum=1, maximum=60
+        ),
         ognivar_bootstrap_key=os.getenv("OGNIVAR_BOOTSTRAP_KEY", ""),
         bootstrap_enabled=_env_bool(
             "OGNIVAR_BOOTSTRAP_ENABLED", app_env.lower() not in {"production", "prod"}
@@ -108,16 +160,16 @@ def get_settings() -> Settings:
         ognivar_rate_limit_hash_key=(
             os.getenv("OGNIVAR_RATE_LIMIT_HASH_KEY") or os.getenv("OGNIVAR_BOOTSTRAP_KEY", "")
         ),
-        check_timeout_seconds=float(os.getenv("CHECK_TIMEOUT_SECONDS", "8")),
-        worker_poll_seconds=float(os.getenv("WORKER_POLL_SECONDS", "2")),
-        worker_lease_seconds=int(os.getenv("WORKER_LEASE_SECONDS", "90")),
-        max_check_batch=int(os.getenv("MAX_CHECK_BATCH", "50")),
+        check_timeout_seconds=_positive_float("CHECK_TIMEOUT_SECONDS", 8.0, maximum=60.0),
+        worker_poll_seconds=_positive_float("WORKER_POLL_SECONDS", 2.0, maximum=300.0),
+        worker_lease_seconds=_bounded_int("WORKER_LEASE_SECONDS", 90, minimum=10, maximum=3600),
+        max_check_batch=_bounded_int("MAX_CHECK_BATCH", 50, minimum=1, maximum=500),
         ognivar_webhook_signing_key=os.getenv("OGNIVAR_WEBHOOK_SIGNING_KEY", ""),
         ognivar_github_integration_key=os.getenv("OGNIVAR_GITHUB_INTEGRATION_KEY", ""),
-        webhook_timeout_seconds=float(os.getenv("WEBHOOK_TIMEOUT_SECONDS", "8")),
+        webhook_timeout_seconds=_positive_float("WEBHOOK_TIMEOUT_SECONDS", 8.0, maximum=60.0),
         ognivar_email_api_key=os.getenv("OGNIVAR_EMAIL_API_KEY", ""),
         ognivar_email_from=os.getenv("OGNIVAR_EMAIL_FROM", ""),
-        email_timeout_seconds=float(os.getenv("EMAIL_TIMEOUT_SECONDS", "8")),
+        email_timeout_seconds=_positive_float("EMAIL_TIMEOUT_SECONDS", 8.0, maximum=60.0),
         telemetry_retention_days=_telemetry_retention_days(),
-        trusted_proxy_hosts=os.getenv("OGNIVAR_TRUSTED_PROXY_HOSTS", "127.0.0.1,::1"),
+        trusted_proxy_hosts=_trusted_proxy_hosts(),
     )
