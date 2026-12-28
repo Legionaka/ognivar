@@ -450,7 +450,7 @@ def create_incident_escalation_policy(
     if existing is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="This service already has an escalation policy; update or disable it",
+            detail="This service already has an escalation policy; update the existing policy",
         )
     now = datetime.now(UTC)
     policy = IncidentEscalationPolicy(
