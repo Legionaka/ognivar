@@ -53,7 +53,7 @@ def _update_flapping_state(session, service: Service, observed_at: datetime) -> 
         recent_statuses.reverse()
         transition_count = sum(
             previous != current
-            for previous, current in zip(recent_statuses, recent_statuses[1:])
+            for previous, current in zip(recent_statuses, recent_statuses[1:], strict=False)
         )
 
     should_be_flapping = (
