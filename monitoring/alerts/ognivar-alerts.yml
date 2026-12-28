@@ -1,0 +1,210 @@
+# Version-controlled Prometheus alert rules for OGNIVAR Monitor.
+# Thresholds are conservative starting defaults and require production calibration.
+
+groups:
+  - name: ognivar_api_alerts
+    rules:
+      - alert: OgnivarApiTargetMissing
+        expr: up{job="ognivar-api"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "OGNIVAR API metrics target is unreachable"
+          description: "Prometheus cannot scrape {{ $labels.instance }} (job {{ $labels.job }}) for 2 minutes."
+          runbook: "docs/operations-runbook.md#api-unavailable"
+
+      - alert: OgnivarApiHighErrorRate
+        expr: |
+          (
+            sum(rate(ognivar_http_requests_total{route!="/metrics",status_class="5xx"}[5m]))
+            /
+            clamp_min(sum(rate(ognivar_http_requests_total{route!="/metrics"}[5m])), 1e-9)
+          ) > 0.05
+          and sum(rate(ognivar_http_requests_total{route!="/metrics"}[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Elevated HTTP 5xx error rate on OGNIVAR API"
+          description: "HTTP 5xx error ratio exceeded 5% over 5 minutes (excluding /metrics) with active traffic."
+          runbook: "docs/operations-runbook.md#api-error-rate-elevated"
+
+      - alert: OgnivarApiHighLatency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(ognivar_http_request_duration_seconds_bucket{route!="/metrics"}[5m]))
+          ) > 1.0
+          and sum(rate(ognivar_http_request_duration_seconds_count{route!="/metrics"}[5m])) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Sustained high HTTP p95 latency on OGNIVAR API"
+          description: "HTTP p95 request latency exceeded 1.0s for 10 minutes (excluding /metrics)."
+          runbook: "docs/operations-runbook.md#api-latency-elevated"
+
+      - alert: OgnivarApiReadinessFailing
+        expr: |
+          ognivar_database_ready == 0
+          or (
+            ognivar_database_ready_last_checked_timestamp_seconds > 0
+            and (time() - ognivar_database_ready_last_checked_timestamp_seconds) > 120
+          )
+          or (
+            up{job="ognivar-api"} == 1
+            unless on(instance) ognivar_database_ready
+          )
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "OGNIVAR API database readiness check is failing, stale, or missing"
+          description: "The /ready endpoint on {{ $labels.instance }} reported database unavailability, stopped being probed within 120s, or has not been initialized."
+          runbook: "docs/operations-runbook.md#database-or-diagnostics-failure"
+
+  - name: ognivar_worker_alerts
+    rules:
+      - alert: OgnivarWorkerTargetMissing
+        expr: up{job="ognivar-worker"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "OGNIVAR worker metrics target is unreachable"
+          description: "Prometheus cannot scrape {{ $labels.instance }} (job {{ $labels.job }}) for 2 minutes."
+          runbook: "docs/operations-runbook.md#worker-unavailable"
+
+      - alert: OgnivarWorkerHeartbeatStale
+        expr: |
+          (
+            ognivar_worker_last_success_timestamp_seconds > 0
+            and (time() - ognivar_worker_last_success_timestamp_seconds) > 120
+          )
+          or ognivar_worker_healthy == 0
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "OGNIVAR worker heartbeat is stale or unhealthy"
+          description: "Worker {{ $labels.instance }} has not completed a healthy polling cycle within 120s or is marked unhealthy."
+          runbook: "docs/operations-runbook.md#worker-unavailable"
+
+      - alert: OgnivarWorkerCycleFailures
+        expr: sum by (instance) (rate(ognivar_worker_cycles_total{outcome="error"}[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "OGNIVAR worker polling cycles are failing"
+          description: "Worker {{ $labels.instance }} recorded polling cycle errors over the last 5 minutes."
+          runbook: "docs/operations-runbook.md#worker-unavailable"
+
+      - alert: OgnivarWorkerPersistentJobFailures
+        expr: ognivar_worker_consecutive_job_failures >= 5
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "OGNIVAR worker has persistent consecutive job failures"
+          description: "Worker {{ $labels.instance }} has >= 5 consecutive job failures without a successful execution."
+          runbook: "docs/operations-runbook.md#persistent-worker-job-failures"
+
+      - alert: OgnivarWorkerCategoryJobFailures
+        expr: ognivar_worker_category_consecutive_job_failures >= 3
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "OGNIVAR worker category {{ $labels.category }} has consecutive failures"
+          description: "Worker {{ $labels.instance }} has >= 3 consecutive failures in category {{ $labels.category }}."
+          runbook: "docs/operations-runbook.md#persistent-worker-job-failures"
+
+      - alert: OgnivarWorkerPermanentJobFailures
+        expr: sum by (category) (rate(ognivar_worker_jobs_total{outcome="permanent_failure"}[10m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "OGNIVAR worker recorded permanent job failures in {{ $labels.category }}"
+          description: "Permanent failures occurred in job category {{ $labels.category }} over the last 10 minutes."
+          runbook: "docs/operations-runbook.md#persistent-worker-job-failures"
+
+  - name: ognivar_queue_and_database_alerts
+    rules:
+      - alert: OgnivarWebhookQueueBacklog
+        expr: |
+          ognivar_queue_pending_jobs{category="webhook_notification"} > 50
+          and on(instance) ognivar_queue_diagnostics_available == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Sustained webhook notification queue backlog"
+          description: "More than 50 webhook deliveries have remained queued for 10 minutes."
+          runbook: "docs/operations-runbook.md#webhook-queue-backlog"
+
+      - alert: OgnivarQueueOldestPendingAgeHigh
+        expr: |
+          ognivar_queue_oldest_pending_age_seconds > 300
+          and on(instance) ognivar_queue_diagnostics_available == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Oldest pending item age is elevated for {{ $labels.category }}"
+          description: "The oldest pending item in {{ $labels.category }} has waited longer than 300 seconds."
+          runbook: "docs/operations-runbook.md#webhook-queue-backlog"
+
+      - alert: OgnivarWebhookDeliveryFailures
+        expr: |
+          sum(
+            rate(
+              ognivar_worker_jobs_total{
+                category="webhook_notification",
+                outcome=~"retryable_failure|permanent_failure"
+              }[10m]
+            )
+          ) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Sustained webhook delivery failures"
+          description: "Webhook notification delivery failures exceeded 0.05/s over 10 minutes."
+          runbook: "docs/operations-runbook.md#webhook-delivery-failures"
+
+      - alert: OgnivarDeadNotificationDeliveriesPresent
+        expr: |
+          ognivar_notification_deliveries_dead > 0
+          and on(instance) ognivar_queue_diagnostics_available == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Dead notification deliveries present in channel {{ $labels.channel }}"
+          description: "Channel {{ $labels.channel }} currently has {{ $value }} dead notification deliveries requiring operator review."
+          runbook: "docs/operations-runbook.md#webhook-delivery-failures"
+
+      - alert: OgnivarQueueExpiredLeases
+        expr: |
+          ognivar_queue_expired_leases > 0
+          and on(instance) ognivar_queue_diagnostics_available == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Expired worker leases detected in {{ $labels.category }}"
+          description: "Claimed items in {{ $labels.category }} exceeded their lease timeout without completion."
+          runbook: "docs/operations-runbook.md#worker-unavailable"
+
+      - alert: OgnivarQueueDiagnosticsUnavailable
+        expr: ognivar_queue_diagnostics_available == 0
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Queue diagnostics collection is failing"
+          description: "Database-backed queue diagnostics on {{ $labels.instance }} have been unavailable for 3 minutes."
+          runbook: "docs/operations-runbook.md#database-or-diagnostics-failure"

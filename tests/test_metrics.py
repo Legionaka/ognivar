@@ -938,15 +938,106 @@ def test_worker_metrics_concurrent_updates_are_thread_safe():
     ]
 
 
-def test_metrics_failure_isolation_and_concurrent_scrapes(session_factory, monkeypatch):
+def test_worker_category_failures_not_masked_by_other_category_success():
+    metrics = WorkerMetrics(max_consecutive_job_failures=3)
+    metrics.record_job("webhook_notification", "retryable_failure")
+    metrics.record_job("webhook_notification", "retryable_failure")
+    metrics.record_job("webhook_notification", "permanent_failure")
+    # Unrelated check_job success resets global counter only; webhook category stays at 3.
+    metrics.record_job("check_job", "success")
+    metrics.record_cycle_success(
+        mode="continuous", duration_seconds=0.01, made_progress=True, staleness_seconds=30.0
+    )
+
+    parsed = _parse_metrics(metrics.render_prometheus(staleness_seconds=30.0))
+    assert parsed["ognivar_worker_healthy"] == [({}, 0.0)]
+    assert ({"category": "webhook_notification"}, 3.0) in parsed[
+        "ognivar_worker_category_consecutive_job_failures"
+    ]
+    assert ({"category": "check_job"}, 0.0) in parsed[
+        "ognivar_worker_category_consecutive_job_failures"
+    ]
+
+    # Recovery of webhook_notification resets its category counter and restores health.
+    metrics.record_job("webhook_notification", "success")
+    metrics.record_cycle_success(
+        mode="continuous", duration_seconds=0.01, made_progress=True, staleness_seconds=30.0
+    )
+    recovered = _parse_metrics(metrics.render_prometheus(staleness_seconds=30.0))
+    assert recovered["ognivar_worker_healthy"] == [({}, 1.0)]
+    assert ({"category": "webhook_notification"}, 0.0) in recovered[
+        "ognivar_worker_category_consecutive_job_failures"
+    ]
+
+
+def test_database_ready_gauge_reflects_readiness_endpoint(session_factory, monkeypatch):
     monkeypatch.setenv("OGNIVAR_BOOTSTRAP_KEY", "test-bootstrap-secret")
     get_settings.cache_clear()
     try:
+        with _build_client(session_factory, client_host="127.0.0.1") as client:
+            assert client.get("/ready").status_code == 200
+            parsed_ok = _parse_metrics(client.get("/metrics").text)
+            assert parsed_ok["ognivar_database_ready"] == [({}, 1.0)]
+            first_ts = parsed_ok["ognivar_database_ready_last_checked_timestamp_seconds"][0][1]
+            assert first_ts > 0.0
+
+            def broken_ready():
+                raise RuntimeError("db down")
+
+            class FailingSession:
+                def execute(self, *_a, **_kw):
+                    broken_ready()
+
+            client.app.dependency_overrides[get_session] = lambda: FailingSession()
+            assert client.get("/ready").status_code == 503
+
+        # Restore working session so /metrics can render http_metrics.database_ready = 0.0.
+        def ok_session():
+            with session_factory() as s:
+                yield s
+
+        client.app.dependency_overrides[get_session] = ok_session
+        parsed_down = _parse_metrics(client.get("/metrics").text)
+        assert parsed_down["ognivar_database_ready"] == [({}, 0.0)]
+        assert (
+            parsed_down["ognivar_database_ready_last_checked_timestamp_seconds"][0][1] >= first_ts
+        )
+    finally:
+        get_settings.cache_clear()
+
+
+def test_narrow_prometheus_ip_allowlist_rejects_neighbor_hosts(session_factory, monkeypatch):
+    monkeypatch.setenv("OGNIVAR_BOOTSTRAP_KEY", "test-bootstrap-secret")
+    monkeypatch.setenv("OGNIVAR_METRICS_ALLOWED_HOSTS", "127.0.0.1,::1,172.30.10.10")
+    get_settings.cache_clear()
+    try:
+        with _build_client(session_factory, client_host="172.30.10.10") as prom_client:
+            assert prom_client.get("/metrics").status_code == 200
+        with _build_client(session_factory, client_host="172.30.10.11") as neighbor_client:
+            assert neighbor_client.get("/metrics").status_code == 403
+    finally:
+        get_settings.cache_clear()
+
+
+def test_metrics_failure_isolation_and_concurrent_scrapes(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine
+
+    from app.database import Base
+
+    monkeypatch.setenv("OGNIVAR_BOOTSTRAP_KEY", "test-bootstrap-secret")
+    get_settings.cache_clear()
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'concurrent_metrics.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    Base.metadata.create_all(engine)
+    local_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
         application = create_app()
-        application.state.rate_limit_session_factory = session_factory
+        application.state.rate_limit_session_factory = local_factory
 
         def override_session():
-            with session_factory() as session:
+            with local_factory() as session:
                 yield session
 
         application.dependency_overrides[get_session] = override_session
@@ -976,4 +1067,6 @@ def test_metrics_failure_isolation_and_concurrent_scrapes(session_factory, monke
             assert resp.status_code == 200
             assert request_id_var.get() == "-"
     finally:
+        Base.metadata.drop_all(engine)
+        engine.dispose()
         get_settings.cache_clear()

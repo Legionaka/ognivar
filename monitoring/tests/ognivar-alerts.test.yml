@@ -1,0 +1,251 @@
+rule_files:
+  - /etc/prometheus/alerts/ognivar-alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  # 1. API High Error Rate: fires after 5m, ignores /metrics, does not fire on transient spike, recovers.
+  - interval: 1m
+    input_series:
+      - series: 'ognivar_http_requests_total{method="GET",route="/api/v1/services",status_class="2xx"}'
+        values: '0+60x15'
+      - series: 'ognivar_http_requests_total{method="GET",route="/api/v1/services",status_class="5xx"}'
+        values: '0+1x1 0+10x7 1+0x8'
+      - series: 'ognivar_http_requests_total{method="GET",route="/metrics",status_class="5xx"}'
+        values: '0+100x15'
+    alert_rule_test:
+      # At 4m (transient / before 5m `for`): must not fire.
+      - eval_time: 4m
+        alertname: OgnivarApiHighErrorRate
+        exp_alerts: []
+      # At 11m (sustained >5% 5xx over 5m): fires.
+      - eval_time: 11m
+        alertname: OgnivarApiHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "Elevated HTTP 5xx error rate on OGNIVAR API"
+              description: "HTTP 5xx error ratio exceeded 5% over 5 minutes (excluding /metrics) with active traffic."
+              runbook: "docs/operations-runbook.md#api-error-rate-elevated"
+      # At 15m (recovered): no alerts.
+      - eval_time: 15m
+        alertname: OgnivarApiHighErrorRate
+        exp_alerts: []
+
+  # 2. Missing targets and database readiness failure.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="ognivar-api",instance="api:8000"}'
+        values: '1 0 0 0 1'
+      - series: 'up{job="ognivar-worker",instance="worker:9101"}'
+        values: '1 0 0 0 1'
+      - series: 'ognivar_database_ready{instance="api:8000"}'
+        values: '1 0 0 0 1'
+      - series: 'ognivar_database_ready_last_checked_timestamp_seconds{instance="api:8000"}'
+        values: '0+60x4'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: OgnivarApiTargetMissing
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: OgnivarApiTargetMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: ognivar-api
+              instance: api:8000
+            exp_annotations:
+              summary: "OGNIVAR API metrics target is unreachable"
+              description: "Prometheus cannot scrape api:8000 (job ognivar-api) for 2 minutes."
+              runbook: "docs/operations-runbook.md#api-unavailable"
+      - eval_time: 3m
+        alertname: OgnivarWorkerTargetMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: ognivar-worker
+              instance: worker:9101
+            exp_annotations:
+              summary: "OGNIVAR worker metrics target is unreachable"
+              description: "Prometheus cannot scrape worker:9101 (job ognivar-worker) for 2 minutes."
+              runbook: "docs/operations-runbook.md#worker-unavailable"
+      - eval_time: 3m
+        alertname: OgnivarApiReadinessFailing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: api:8000
+            exp_annotations:
+              summary: "OGNIVAR API database readiness check is failing, stale, or missing"
+              description: "The /ready endpoint on api:8000 reported database unavailability, stopped being probed within 120s, or has not been initialized."
+              runbook: "docs/operations-runbook.md#database-or-diagnostics-failure"
+      - eval_time: 5m
+        alertname: OgnivarApiTargetMissing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: OgnivarApiReadinessFailing
+        exp_alerts: []
+
+  # 3. Worker idle behavior vs stale heartbeat and category-specific failures.
+  - interval: 1m
+    input_series:
+      # Idle worker: last_success advances every 1m (60s), healthy=1, last_progress=0.
+      - series: 'ognivar_worker_last_success_timestamp_seconds{instance="worker-idle:9101"}'
+        values: '0+60x10'
+      - series: 'ognivar_worker_healthy{instance="worker-idle:9101"}'
+        values: '1x10'
+      # Stale/unhealthy worker: healthy=0 for 5m.
+      - series: 'ognivar_worker_last_success_timestamp_seconds{instance="worker-stale:9101"}'
+        values: '100x10'
+      - series: 'ognivar_worker_healthy{instance="worker-stale:9101"}'
+        values: '0x10'
+      # Category-specific consecutive failures on webhook_notification even while check_job=0.
+      - series: 'ognivar_worker_category_consecutive_job_failures{instance="worker-idle:9101",category="check_job"}'
+        values: '0x10'
+      - series: 'ognivar_worker_category_consecutive_job_failures{instance="worker-idle:9101",category="webhook_notification"}'
+        values: '3x7 0x3'
+    alert_rule_test:
+      # Idle worker must NOT fire OgnivarWorkerHeartbeatStale; stale worker fires at 3m.
+      - eval_time: 5m
+        alertname: OgnivarWorkerHeartbeatStale
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: worker-stale:9101
+            exp_annotations:
+              summary: "OGNIVAR worker heartbeat is stale or unhealthy"
+              description: "Worker worker-stale:9101 has not completed a healthy polling cycle within 120s or is marked unhealthy."
+              runbook: "docs/operations-runbook.md#worker-unavailable"
+      # Category job failure fires at 5m and recovers by 8m.
+      - eval_time: 5m
+        alertname: OgnivarWorkerCategoryJobFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: worker-idle:9101
+              category: webhook_notification
+            exp_annotations:
+              summary: "OGNIVAR worker category webhook_notification has consecutive failures"
+              description: "Worker worker-idle:9101 has >= 3 consecutive failures in category webhook_notification."
+              runbook: "docs/operations-runbook.md#persistent-worker-job-failures"
+      - eval_time: 8m
+        alertname: OgnivarWorkerCategoryJobFailures
+        exp_alerts: []
+
+  # 4. Webhook queue backlog and diagnostics failure behavior.
+  - interval: 1m
+    input_series:
+      - series: 'ognivar_queue_diagnostics_available{instance="api:8000"}'
+        values: '1x15 0x5 1x5'
+      - series: 'ognivar_queue_pending_jobs{instance="api:8000",category="webhook_notification"}'
+        values: '75x15 0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: OgnivarWebhookQueueBacklog
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: OgnivarWebhookQueueBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: api:8000
+              category: webhook_notification
+            exp_annotations:
+              summary: "Sustained webhook notification queue backlog"
+              description: "More than 50 webhook deliveries have remained queued for 10 minutes."
+              runbook: "docs/operations-runbook.md#webhook-queue-backlog"
+      - eval_time: 19m
+        alertname: OgnivarQueueDiagnosticsUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: api:8000
+            exp_annotations:
+              summary: "Queue diagnostics collection is failing"
+              description: "Database-backed queue diagnostics on api:8000 have been unavailable for 3 minutes."
+              runbook: "docs/operations-runbook.md#database-or-diagnostics-failure"
+      - eval_time: 22m
+        alertname: OgnivarQueueDiagnosticsUnavailable
+        exp_alerts: []
+
+  # 5. Dead notification deliveries Gauge: increasing, persistent, and decreasing recovery.
+  - interval: 1m
+    input_series:
+      - series: 'ognivar_queue_diagnostics_available{instance="api:8000"}'
+        values: '1x30'
+      - series: 'ognivar_notification_deliveries_dead{instance="api:8000",channel="webhook"}'
+        values: '0x2 2x20 0x8'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: OgnivarDeadNotificationDeliveriesPresent
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: OgnivarDeadNotificationDeliveriesPresent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: api:8000
+              channel: webhook
+            exp_annotations:
+              summary: "Dead notification deliveries present in channel webhook"
+              description: "Channel webhook currently has 2 dead notification deliveries requiring operator review."
+              runbook: "docs/operations-runbook.md#webhook-delivery-failures"
+      - eval_time: 22m
+        alertname: OgnivarDeadNotificationDeliveriesPresent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: api:8000
+              channel: webhook
+            exp_annotations:
+              summary: "Dead notification deliveries present in channel webhook"
+              description: "Channel webhook currently has 2 dead notification deliveries requiring operator review."
+              runbook: "docs/operations-runbook.md#webhook-delivery-failures"
+      - eval_time: 25m
+        alertname: OgnivarDeadNotificationDeliveriesPresent
+        exp_alerts: []
+
+  # 6. Database readiness missing and stale behavior.
+  - interval: 1m
+    input_series:
+      # api-missing is up, but /ready was never called (no ognivar_database_ready series).
+      - series: 'up{job="ognivar-api",instance="api-missing:8000"}'
+        values: '1x10'
+      # api-stale was checked at unix=60, then stopped being probed (timestamp stays 60 while time() advances).
+      - series: 'up{job="ognivar-api",instance="api-stale:8000"}'
+        values: '1x10'
+      - series: 'ognivar_database_ready{instance="api-stale:8000"}'
+        values: '1x10'
+      - series: 'ognivar_database_ready_last_checked_timestamp_seconds{instance="api-stale:8000"}'
+        values: '60x10'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: OgnivarApiReadinessFailing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: ognivar-api
+              instance: api-missing:8000
+            exp_annotations:
+              summary: "OGNIVAR API database readiness check is failing, stale, or missing"
+              description: "The /ready endpoint on api-missing:8000 reported database unavailability, stopped being probed within 120s, or has not been initialized."
+              runbook: "docs/operations-runbook.md#database-or-diagnostics-failure"
+      - eval_time: 6m
+        alertname: OgnivarApiReadinessFailing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: ognivar-api
+              instance: api-missing:8000
+            exp_annotations:
+              summary: "OGNIVAR API database readiness check is failing, stale, or missing"
+              description: "The /ready endpoint on api-missing:8000 reported database unavailability, stopped being probed within 120s, or has not been initialized."
+              runbook: "docs/operations-runbook.md#database-or-diagnostics-failure"
+          - exp_labels:
+              severity: critical
+              instance: api-stale:8000
+            exp_annotations:
+              summary: "OGNIVAR API database readiness check is failing, stale, or missing"
+              description: "The /ready endpoint on api-stale:8000 reported database unavailability, stopped being probed within 120s, or has not been initialized."
+              runbook: "docs/operations-runbook.md#database-or-diagnostics-failure"

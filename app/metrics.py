@@ -133,6 +133,16 @@ class HttpMetrics:
             "Number of HTTP requests currently in progress in this API process.",
             registry=self.registry,
         )
+        self.database_ready = Gauge(
+            "ognivar_database_ready",
+            "Result of the latest /ready DB check in this API process (1=ready, 0=unavailable).",
+            registry=self.registry,
+        )
+        self.database_ready_last_checked_timestamp_seconds = Gauge(
+            "ognivar_database_ready_last_checked_timestamp_seconds",
+            "Unix timestamp of the latest /ready DB check in this API process.",
+            registry=self.registry,
+        )
 
     def observe_request(
         self,
@@ -169,6 +179,9 @@ class WorkerMetrics:
         self._last_success_unix: float = 0.0
         self._consecutive_failures: int = 0
         self._consecutive_job_failures: int = 0
+        self._category_consecutive_job_failures: dict[str, int] = {
+            category: 0 for category in sorted(EXECUTION_HEALTH_CATEGORIES)
+        }
         self.max_consecutive_job_failures = max_consecutive_job_failures
         self.registry = CollectorRegistry(auto_describe=True)
         self.cycles_total = Counter(
@@ -210,6 +223,14 @@ class WorkerMetrics:
             "Number of consecutive failed jobs without a successful job in this worker process.",
             registry=self.registry,
         )
+        self.category_consecutive_job_failures = Gauge(
+            "ognivar_worker_category_consecutive_job_failures",
+            "Consecutive failed jobs per execution category without a success in that category.",
+            labelnames=("category",),
+            registry=self.registry,
+        )
+        for category in sorted(EXECUTION_HEALTH_CATEGORIES):
+            self.category_consecutive_job_failures.labels(category=category).set(0)
         self.healthy = Gauge(
             "ognivar_worker_healthy",
             "Whether this worker process has recent successful cycles without persistent failures.",
@@ -225,8 +246,18 @@ class WorkerMetrics:
         with self._lock:
             if bounded_outcome == "success" and bounded_category in EXECUTION_HEALTH_CATEGORIES:
                 self._consecutive_job_failures = 0
+                self._category_consecutive_job_failures[bounded_category] = 0
+                self.category_consecutive_job_failures.labels(category=bounded_category).set(0)
             elif bounded_outcome in {"retryable_failure", "permanent_failure"}:
                 self._consecutive_job_failures += count
+                if bounded_category in EXECUTION_HEALTH_CATEGORIES:
+                    new_count = (
+                        self._category_consecutive_job_failures.get(bounded_category, 0) + count
+                    )
+                    self._category_consecutive_job_failures[bounded_category] = new_count
+                    self.category_consecutive_job_failures.labels(category=bounded_category).set(
+                        new_count
+                    )
             self.consecutive_job_failures.set(self._consecutive_job_failures)
 
     def record_cycle_success(
@@ -280,10 +311,15 @@ class WorkerMetrics:
             )
 
     def _update_health_unlocked(self, *, staleness_seconds: float, now_unix: float) -> bool:
+        persistent_category_failure = any(
+            count >= self.max_consecutive_job_failures
+            for count in self._category_consecutive_job_failures.values()
+        )
         is_healthy = (
             self._last_success_unix > 0.0
             and self._consecutive_failures == 0
             and self._consecutive_job_failures < self.max_consecutive_job_failures
+            and not persistent_category_failure
             and (now_unix - self._last_success_unix) <= staleness_seconds
         )
         self.healthy.set(1.0 if is_healthy else 0.0)

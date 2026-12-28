@@ -12,3 +12,4 @@ htmlcov/
 *.db
 .DS_Store
 *.egg-info/
+monitoring/secrets/metrics_token
