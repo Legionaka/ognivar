@@ -5,7 +5,7 @@
 
 ## Scope
 
-This document describes the current backend architecture: organisation identity and access control, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, first-party telemetry ingestion, tenant-scoped SLO configuration and management/reporting APIs, an internal probe-based SLI service, on-demand error-budget and multi-window burn-rate engines, tenant-safe SLO alert-policy configuration, scheduled alert evaluation and lifecycle history, SLO webhook delivery analytics, and the tenant-scoped reliability overview API. API-key authentication remains supported alongside organisation-scoped user sessions. The reliability overview and opt-in public status read models are implemented as JSON APIs; no first-party browser frontend is shipped. Deployment-to-incident correlation remains future work.
+This document describes the current backend architecture: organisation identity and access control, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, first-party telemetry ingestion, tenant-scoped SLO configuration and management/reporting APIs, an internal probe-based SLI service, on-demand error-budget and multi-window burn-rate engines, tenant-safe SLO alert-policy configuration, scheduled alert evaluation and lifecycle history, SLO webhook delivery analytics, and the tenant-scoped reliability overview API. API-key authentication remains supported alongside organisation-scoped user sessions. The reliability overview and opt-in public status read models are implemented as JSON APIs; no first-party browser frontend is shipped. GitHub deployment-to-incident temporal correlation is implemented.
 
 ## Runtime components
 
@@ -83,7 +83,7 @@ Monitoring results drive incident state in the same database transaction that pe
 - Flapping detection evaluates recent up/down transitions in a configurable 60–3,600-second window (default 600 seconds); four or more transitions (configurable 2–20) mark the service as flapping. State changes are audited and exposed on the service read model. Detection is diagnostic: it never suppresses a sustained outage; failure/recovery hysteresis prevents brief oscillations from repeatedly opening and resolving incidents.
 - Acknowledgement is a manual transition from open to acknowledged. It does not stop failure tracking and does not suppress automatic recovery.
 - A resolved incident cannot be acknowledged. Repeated acknowledgement requests are idempotent.
-- Each incident has a compact event timeline for opening, acknowledgement and resolution. Lifecycle transitions are also written to the organisation audit log.
+- Each incident has a compact event timeline for opening, acknowledgement, resolution and temporally correlated deployments. Lifecycle transitions are also written to the organisation audit log; deployment links are explicitly context, not confirmed causes.
 
 The database enforces one active incident per service with a partial unique index covering open and acknowledged rows. Service threshold counters and flapping state are updated transactionally while the parent service row is locked, and flapping start/stop audit events are written only on state changes. Before inspecting or mutating the active incident, the worker locks the parent service row. This serializes incident transitions from concurrent workers; the unique index is the final database-level guard. A worker also fences stale job attempts so a worker whose lease was reclaimed cannot overwrite the newer attempt's result.
 
@@ -96,10 +96,15 @@ Incident reads and acknowledgement are scoped by the authenticated organisation.
 | Method | Endpoint | Purpose |
 |---|---|---|
 | GET | `/api/v1/incidents` | List incidents, optionally filtered by `status` |
-| GET | `/api/v1/incidents/{id}` | Read incident and lifecycle events |
+| GET | `/api/v1/incidents/{id}` | Read incident, lifecycle events and correlated deployments |
 | POST | `/api/v1/incidents/{id}/acknowledge` | Acknowledge an active incident |
 
 
+### Deployment correlation
+
+When an incident opens, the service's GitHub deployment history is checked for deployment activity in the preceding 30 minutes or during the incident's active interval. A deployment webhook also checks existing incidents, so correlation is independent of which event arrives first. Deployment creation and latest status-update timestamps are considered; the latest stored deployment timestamp is used when an older webhook event arrives late.
+
+The association is limited to the same organisation and monitored service. A unique incident/deployment pair prevents duplicate links, and composite foreign keys enforce the organisation boundary in the database. Each association is recorded in the incident timeline as `deployment_correlated` and is exposed from both `GET /api/v1/incidents/{id}` and `GET /api/v1/deployments/{id}`. The association type is `preceding` or `during`. Temporal proximity is an investigation aid only; OGNIVAR does not infer or assert causation.
 
 ### Incident postmortems
 
@@ -171,6 +176,7 @@ Alembic revision `0008_incident_postmortems` follows `0007_github_deployments` a
 - `check_jobs`: durable work queue with attempts, lease and retry metadata.
 - `service_checks`: append-only results for monitoring history.
 - `incidents`: organisation-scoped service incidents, lifecycle timestamps, failure counts and recovery references.
+- `incident_deployments`: tenant-enforced, unique associations between incidents and temporally relevant GitHub deployments, with `preceding` / `during` classification and correlation timestamps.
 - `incident_events`: compact opening, acknowledgement and resolution timeline.
 - `webhook_endpoints`: organisation-owned HTTPS destinations, subscribed incident event types and enabled state.
 - `notification_deliveries`: durable outbox rows with immutable payloads, idempotency keys, leases, automatic and manual retry counts, response metadata and retry scheduling.
@@ -190,8 +196,7 @@ The latest status on `services` is a fast read projection; `service_checks` rema
 2. Enforce external network egress policy in production infrastructure; application-level DNS pinning is not a firewall.
 3. Add trusted-ingress global/per-client throttling and verify trusted proxy configuration; PostgreSQL-backed application throttling is already implemented for sensitive identity/bootstrap routes.
 4. Establish and rehearse encrypted backups, restore procedures and operational alerting in the target environment.
-5. Add configurable failure thresholds and flapping protection before incident creation.
-6. Implement deployment-to-incident correlation.
+5. Configure and rehearse the production deployment's incident escalation, notification routing and on-call response procedures.
 
 ## Application request throttling
 

@@ -1,11 +1,19 @@
 import hashlib
 import json
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
 from app.config import get_settings
 from app.github import derive_github_webhook_secret
-from app.models import AuditEvent, GitHubDeployment, GitHubDeploymentEvent, GitHubIntegration
+from app.models import (
+    AuditEvent,
+    GitHubDeployment,
+    GitHubDeploymentEvent,
+    GitHubIntegration,
+    Incident,
+    IncidentDeployment,
+)
 
 
 def _configure_github_key(monkeypatch):
@@ -250,3 +258,59 @@ def test_github_deployment_payload_validation_and_disabled_integration(client, m
         headers=_signed_headers(secret, payload, "disabled-integration", "deployment"),
     )
     assert response.status_code == 404
+
+
+def test_deployment_webhook_correlates_to_existing_incident_and_detail_apis(
+    client, session_factory, monkeypatch
+):
+    service, integration = _create_integration(client, monkeypatch)
+    now = datetime.now(UTC)
+    with session_factory() as session:
+        incident = Incident(
+            organization_id="test-default-organization",
+            service_id=service["id"],
+            status="open",
+            failure_count=2,
+            started_at=now - timedelta(minutes=5),
+            last_failure_at=now - timedelta(minutes=1),
+            created_at=now - timedelta(minutes=5),
+            updated_at=now - timedelta(minutes=1),
+        )
+        session.add(incident)
+        session.commit()
+        incident_id = incident.id
+
+    payload = _deployment_payload("failure")
+    payload["deployment"]["created_at"] = (now - timedelta(minutes=3)).isoformat()
+    payload["deployment"]["updated_at"] = (now - timedelta(minutes=1)).isoformat()
+    body = json.dumps(payload, separators=(",", ":")).encode()
+    headers = _signed_headers(
+        integration["webhook_secret"], body, "incident-correlation-delivery", "deployment_status"
+    )
+    accepted = client.post(integration["webhook_path"], content=body, headers=headers)
+    assert accepted.status_code == 202
+    assert accepted.json()["accepted"] is True
+
+    incident_detail = client.get(f"/api/v1/incidents/{incident_id}")
+    assert incident_detail.status_code == 200
+    assert len(incident_detail.json()["deployments"]) == 1
+    linked_deployment = incident_detail.json()["deployments"][0]
+    assert linked_deployment["correlation_type"] == "during"
+    assert linked_deployment["deployment"]["state"] == "failure"
+
+    deployment_id = linked_deployment["deployment"]["id"]
+    deployment_detail = client.get(f"/api/v1/deployments/{deployment_id}")
+    assert deployment_detail.status_code == 200
+    assert len(deployment_detail.json()["incidents"]) == 1
+    assert deployment_detail.json()["incidents"][0]["incident"]["id"] == incident_id
+
+    duplicate = client.post(integration["webhook_path"], content=body, headers=headers)
+    assert duplicate.status_code == 202
+    assert duplicate.json()["duplicate"] is True
+    with session_factory() as session:
+        links = list(session.scalars(select(IncidentDeployment)))
+        assert len(links) == 1
+        stored_incident = session.get(Incident, incident_id)
+        assert [event.event_type for event in stored_incident.events].count(
+            "deployment_correlated"
+        ) == 1

@@ -2,7 +2,7 @@
 
 **An OGNIVAR Systems product.** OGNIVAR Monitor is an application reliability foundation for engineering teams. It registers HTTP/HTTPS services, schedules health checks, records availability history and processes monitoring work through a durable background queue.
 
-> **The reliability overview API is implemented.** OGNIVAR Monitor includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, tenant-scoped telemetry ingestion/query APIs, probe-based SLI and error-budget calculations, multi-window burn rates, scheduled SLO alert evaluation, alert lifecycle history and SLO webhook delivery analytics. The reliability overview and opt-in public status-page read models are implemented as JSON APIs. This repository does not ship a first-party browser frontend. Deployment-to-incident correlation remains future work.
+> **The reliability overview API is implemented.** OGNIVAR Monitor includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, tenant-scoped telemetry ingestion/query APIs, probe-based SLI and error-budget calculations, multi-window burn rates, scheduled SLO alert evaluation, alert lifecycle history and SLO webhook delivery analytics. The reliability overview and opt-in public status-page read models are implemented as JSON APIs. This repository does not ship a first-party browser frontend. GitHub deployments are temporally correlated to incidents through a preceding-release window and incident-overlap detection.
 
 ## Identity
 
@@ -22,7 +22,8 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 - Open one active incident per service after its configurable consecutive-failure threshold is met (default 2, range 1–10).
 - Resolve incidents only after the configurable consecutive-recovery threshold is met (default 2, range 1–10), preventing single successful probes from clearing ongoing outages.
 - Detect service flapping from recent up/down transitions in a configurable time window, expose the state through service APIs and audit flapping start/stop transitions without suppressing sustained outages.
-- Record incident opening, acknowledgement and resolution in an incident timeline and organisation audit history.
+- Record incident opening, acknowledgement, resolution and deployment-correlation events in an incident timeline and organisation audit history.
+- Automatically associate same-service GitHub deployments from the preceding 30 minutes or overlapping the incident period; show linked incidents/deployments in both detail APIs without treating temporal proximity as proof of cause.
 - Expose tenant-scoped incident list, detail, status filtering and acknowledgement endpoints.
 - Create one postmortem per resolved incident, publish immutable narratives and track corrective actions with organisation-scoped assignees and due dates.
 - Ingest bounded batches of gauge and cumulative-counter telemetry, with tenant-scoped metric catalogs, time-range queries, idempotent samples and configurable retention.
@@ -184,7 +185,7 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 | GET | `/api/v1/services/{id}/checks` | Read check history |
 | GET | `/api/v1/jobs/{id}` | Inspect a current-organisation job |
 | GET | `/api/v1/incidents` | List current-organisation incidents, optionally filtered by status |
-| GET | `/api/v1/incidents/{id}` | Read an incident and its event timeline |
+| GET | `/api/v1/incidents/{id}` | Read an incident, event timeline and temporally correlated deployments |
 | POST | `/api/v1/incidents/{id}/acknowledge` | Acknowledge an active incident |
 | POST | `/api/v1/incidents/{id}/postmortem` | Create a draft postmortem for a resolved incident |
 | GET | `/api/v1/incidents/{id}/postmortem` | Read an incident's postmortem |
@@ -208,7 +209,7 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 | DELETE | `/api/v1/github-integrations/{id}` | Disable a GitHub integration |
 | POST | `/api/v1/github-integrations/{id}/webhook` | Receive signed GitHub deployment events |
 | GET | `/api/v1/deployments` | Read tenant-scoped deployment history |
-| GET | `/api/v1/deployments/{id}` | Read a deployment and its event timeline |
+| GET | `/api/v1/deployments/{id}` | Read a deployment timeline and its correlated incidents |
 | POST | `/api/v1/services/{id}/telemetry` | Ingest a bounded batch of gauge/counter samples (requires `telemetry:write`) |
 | GET | `/api/v1/services/{id}/telemetry/metrics` | List tenant-scoped metric definitions and sample coverage (requires `telemetry:read`) |
 | GET | `/api/v1/services/{id}/telemetry/points` | Query raw samples by metric and bounded time range (requires `telemetry:read`) |
@@ -361,6 +362,6 @@ Set `OGNIVAR_GITHUB_INTEGRATION_KEY` to a cryptographically random value of at l
 
 Create an integration with `POST /api/v1/github-integrations`, supplying a monitored `service_id` and repository in `owner/repository` form. Configure a GitHub repository webhook using the returned path appended to the public OGNIVAR API origin. Subscribe to `deployment` and `deployment_status` events and select the `application/json` content type. GitHub's `X-Hub-Signature-256` HMAC-SHA256 header is verified against the raw request body before the payload is processed. Payloads larger than 1 MiB are rejected.
 
-Deployment delivery IDs are unique per integration. Duplicate deliveries are acknowledged without applying the event twice. OGNIVAR stores a bounded deployment projection and an append-only event timeline rather than retaining the complete GitHub payload. The current deployment state and history are available through the deployment read endpoints. Integration management requires `deployments:manage`; reading integrations and deployment history requires `deployments:read`. Owner and Admin sessions receive both permissions; legacy full-access API keys are upgraded by migration `0007_github_deployments`.
+Deployment delivery IDs are unique per integration. Duplicate deliveries are acknowledged without applying the event twice. OGNIVAR stores a bounded deployment projection and an append-only event timeline rather than retaining the complete GitHub payload. The current deployment state and history are available through the deployment read endpoints. When an incident opens, deployments with activity in the preceding 30 minutes are associated with it; deployments received later are also matched against existing incidents when activity falls within that pre-incident window or overlaps the incident's active period. Correlations are tenant- and service-bound, idempotent, and visible from both incident and deployment detail APIs. The incident timeline records each link as `deployment_correlated`. This is a temporal investigation signal, not proof that a deployment caused the incident. Integration management requires `deployments:manage`; reading integrations and deployment history requires `deployments:read`. Owner and Admin sessions receive both permissions; legacy full-access API keys are upgraded by migration `0007_github_deployments`.
 
 This integration records GitHub webhook events; it does not create deployments, invoke GitHub Actions, or prove that a release is healthy. Deployment event ingestion becomes active only after a repository webhook is configured against a publicly reachable OGNIVAR API.
