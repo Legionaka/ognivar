@@ -829,7 +829,7 @@ def test_mfa_enrollment_pending_rotation_status_confirm_and_leakage(
     reauthenticated = _verify(
         client,
         mfa_login.json()["challenge_token"],
-        _code(second_secret, frozen_clock, offset_seconds=30),
+        confirmed_body["recovery_codes"][0],
     )
     assert reauthenticated.status_code == 200, reauthenticated.text
     _use_bearer(client, reauthenticated.json()["token"])
@@ -854,7 +854,9 @@ def test_mfa_enrollment_pending_rotation_status_confirm_and_leakage(
         assert {row.code_hash for row in recovery_rows} == {
             hash_recovery_code(code) for code in confirmed_body["recovery_codes"]
         }
-        assert all(row.consumed_at is None for row in recovery_rows)
+        consumed_hashes = {row.code_hash for row in recovery_rows if row.consumed_at is not None}
+        assert consumed_hashes == {hash_recovery_code(confirmed_body["recovery_codes"][0])}
+        assert sum(row.consumed_at is None for row in recovery_rows) == 9
 
     sensitive_values = [
         first_secret,
@@ -879,7 +881,7 @@ def test_mfa_enrollment_pending_rotation_status_confirm_and_leakage(
     assert enabled_payload["enabled"] is True
     assert _parse_iso(enabled_payload["enabled_at"]) == _parse_iso(confirmed_body["enabled_at"])
     assert enabled_payload["pending_enrollment"] is False
-    assert enabled_payload["recovery_codes_remaining"] == 10
+    assert enabled_payload["recovery_codes_remaining"] == 9
     assert second_secret not in enabled_status.text
     assert all(code not in enabled_status.text for code in confirmed_body["recovery_codes"])
 
