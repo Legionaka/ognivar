@@ -1,4 +1,4 @@
-# Reliability dashboard overview API
+# Reliability overview API
 
 **Status:** Implemented.
 

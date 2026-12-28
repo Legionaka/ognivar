@@ -29,7 +29,7 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 - Manage per-service SLOs through tenant-scoped create, list, retrieve, update and delete endpoints; retrieve on-demand SLI results through a read-scoped reporting endpoint.
 - Calculate remaining error budgets from rolling probe-based SLI observations using exact decimal arithmetic, preserving negative budgets when an allowance is exceeded.
 - Aggregate tenant-scoped service health, incident activity, SLO compliance and firing SLO alerts through a bounded reliability overview endpoint.
-- Publish opt-in public status pages with explicit service selection, safe incident summaries and aggregated 24-hour, 7-day or 30-day uptime.
+- Manage opt-in public status-page definitions and expose privacy-limited service health, incident summaries and aggregated uptime through an anonymous JSON API.
 - Configure organisation-scoped HTTPS webhook endpoints for incident lifecycle events.
 - Queue signed webhook deliveries transactionally through a durable outbox with leases, idempotency keys, bounded retries and delivery history.
 - Inspect delivery details and tenant-scoped queue summaries; manually retry dead deliveries with audited, bounded recovery controls.

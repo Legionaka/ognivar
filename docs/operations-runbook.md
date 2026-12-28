@@ -21,7 +21,6 @@ The repository Compose files are development and deployment building blocks, not
 - GET /ready: API readiness and a database SELECT 1. A 503 indicates the API cannot use its database.
 - Worker: confirm the container is running, has not entered a restart loop and is processing due work. A running process alone does not prove queue progress.
 - Public status read model: query `/api/v1/public/status-pages/{slug}?window=24h` for an enabled page and verify disabled pages return 404.
-- Public status pages: check a known enabled page and verify disabled pages remain unavailable.
 
 Do not expose internal exception text, connection strings, secrets or raw database diagnostics through public health endpoints.
 

@@ -222,4 +222,4 @@ The response contains:
 - Firing SLO alert counts, split by warning and critical policy severity. Disabled policies and disabled objectives are excluded from the firing summary.
 - A preview of at most the 10 most recently started active incidents, including the service name and lifecycle timestamps. Use the incident and SLO APIs for full detail and pagination.
 
-The endpoint calculates one generated-at timestamp per response. SLO calculations use up to three grouped database aggregates, one for each supported 7-, 30- and 90-day window, rather than issuing one query per objective. No dashboard-specific tables, migrations, caches or scheduled aggregates are introduced.
+The endpoint calculates one generated-at timestamp per response. SLO calculations use up to three grouped database aggregates, one for each supported 7-, 30- and 90-day window, rather than issuing one query per objective. No overview-specific tables, migrations, caches or scheduled aggregates are introduced.
