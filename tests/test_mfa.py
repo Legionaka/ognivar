@@ -802,18 +802,24 @@ def test_mfa_enrollment_pending_rotation_status_confirm_and_leakage(
     confirmed_body = confirmed.json()
 
     # MFA activation revokes every session for this global account, but no other account.
-    assert _count(
-        session_factory,
-        UserSession,
-        UserSession.user_id == user_id,
-        UserSession.revoked_at.is_(None),
-    ) == 0
-    assert _count(
-        session_factory,
-        UserSession,
-        UserSession.user_id == unrelated_user["id"],
-        UserSession.revoked_at.is_(None),
-    ) == 1
+    assert (
+        _count(
+            session_factory,
+            UserSession,
+            UserSession.user_id == user_id,
+            UserSession.revoked_at.is_(None),
+        )
+        == 0
+    )
+    assert (
+        _count(
+            session_factory,
+            UserSession,
+            UserSession.user_id == unrelated_user["id"],
+            UserSession.revoked_at.is_(None),
+        )
+        == 1
+    )
     with session_factory() as session:
         revoked_sessions = list(
             session.scalars(select(UserSession).where(UserSession.user_id == user_id))
