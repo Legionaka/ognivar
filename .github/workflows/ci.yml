@@ -99,7 +99,7 @@ jobs:
         run: |
           docker run --rm --entrypoint python ognivar-monitor:ci -c "import argon2, email_validator; from app.api import app; assert app is not None"
       - name: Commit the validated dependency lockfile
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event_name == 'push' && github.ref != 'refs/heads/main'
         run: |
           if git status --short | grep -q .; then
             git config user.name "github-actions[bot]"
@@ -107,6 +107,6 @@ jobs:
             git add -u
             git add uv.lock
             git commit -m "chore: lock dependencies and format security changes"
-            branch="${GITHUB_HEAD_REF:-${GITHUB_REF#refs/heads/}}"
+            branch="${GITHUB_REF_NAME}"
             git push origin "HEAD:${branch}"
           fi
