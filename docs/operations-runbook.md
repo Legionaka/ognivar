@@ -90,6 +90,29 @@ For provider PITR, restore to a new branch/database first. Validate it before an
 5. Check for a stuck outbound destination, network egress block or repeated webhook failure.
 6. Verify new checks and delivery attempts are progressing after recovery.
 
+### Email notifications and public incident updates
+
+1. Configure `OGNIVAR_EMAIL_API_KEY` and `OGNIVAR_EMAIL_FROM` in the deployment
+   secret manager and make them available to the API and worker. Use a verified
+   sender and keep the API key out of image layers, logs and source control.
+2. Restart API/worker after changing environment secrets. Confirm the worker is
+   running and processing the email outbox; a missing provider configuration leaves
+   queued emails unprocessed rather than discarding them.
+3. Each user must opt in from their own authenticated session using
+   `PUT /api/v1/notification-preferences/me`. Preferences are separate for incident
+   and SLO alerts and default to disabled. A pending message is cancelled after
+   opt-out is observed by the worker.
+4. Owners/admins publish an approved public update through
+   `POST /api/v1/incidents/{incident_id}/updates`. The public JSON page exposes only
+   the text that was deliberately published. Never include credentials, personal
+   data, raw probe errors, diagnostic payloads or internal-only incident analysis.
+5. Verify the enabled page's `updates` array through
+   `GET /api/v1/public/status-pages/{slug}`. Treat the API as JSON only; a hosted
+   client must escape text before rendering it.
+
+See [docs/incident-communications.md](incident-communications.md) for the data
+contract, queue semantics and environment settings.
+
 ### On-call escalation and paging
 
 1. Create an on-call schedule with active organisation members using `POST /api/v1/on-call/schedules`. Check `GET /api/v1/on-call/schedules/{id}` and confirm `current_on_call` names the expected assignee and rotation window.
@@ -134,7 +157,7 @@ Configure alerts in the hosting/observability platform for:
 - TLS certificate expiry and ingress upstream failures.
 - API/worker container restarts and crash loops.
 - Database availability, connection saturation, storage pressure and backup/PITR failures.
-- Oldest queued check and notification-delivery age, repeated dead deliveries and worker lease churn.
+- Oldest queued check, webhook and email-delivery age; repeated dead deliveries and worker lease churn.
 - Sudden changes in monitored service count, check failure rate or telemetry ingestion volume.
 - Public status API availability and unexpected changes to published service selection.
 

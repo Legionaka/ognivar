@@ -1,6 +1,7 @@
 """Opt-in notification preferences and append-only public incident updates."""
 
 from datetime import UTC, datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
@@ -33,7 +34,7 @@ class NotificationPreferenceOut(BaseModel):
 class IncidentUpdateCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    status: str = Field(pattern=r"^(investigating|identified|monitoring|resolved)$")
+    status: Literal["investigating", "identified", "monitoring", "resolved"]
     message: StrictStr = Field(min_length=1, max_length=2000)
 
     @field_validator("message")
@@ -178,6 +179,11 @@ def publish_incident_update(
     )
     if incident is None:
         raise HTTPException(status_code=404, detail="Incident not found")
+    if payload.status == "resolved" and incident.status != "resolved":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A resolved update can only be published after the incident is resolved",
+        )
 
     now = datetime.now(UTC)
     update = IncidentUpdate(

@@ -43,7 +43,18 @@ def _enqueue(
     )
     enqueued = 0
     payload = {"subject": subject[:180], "text": text_body[:8000]}
+    existing_recipients = set(
+        session.scalars(
+            select(EmailNotificationDelivery.recipient_user_id).where(
+                EmailNotificationDelivery.organization_id == organization_id,
+                EmailNotificationDelivery.idempotency_key == idempotency_key,
+            )
+        )
+    )
     for recipient_user_id in recipients:
+        if recipient_user_id in existing_recipients:
+            continue
+        existing_recipients.add(recipient_user_id)
         session.add(
             EmailNotificationDelivery(
                 organization_id=organization_id,
@@ -71,16 +82,16 @@ def enqueue_incident_email_event(
 ) -> int:
     """Queue minimal lifecycle messages for users who explicitly opted in."""
     labels = {
-        "opened": "opened",
-        "acknowledged": "acknowledged",
-        "resolved": "resolved",
-        "escalated": "escalated",
+        "incident.opened": "opened",
+        "incident.acknowledged": "acknowledged",
+        "incident.resolved": "resolved",
+        "incident.escalated": "escalated",
     }
     label = labels.get(event_type)
     if label is None:
         return 0
 
-    public_event = f"incident.{event_type}"
+    public_event = event_type
     idempotency_key = f"{incident.id}:{public_event}"
     subject = f"[OGNIVAR] {service_name}: incident {label}"
     text_body = (

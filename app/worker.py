@@ -12,8 +12,8 @@ from sqlalchemy.orm import sessionmaker
 
 from app.config import get_settings
 from app.database import SessionLocal
-from app.email_notification_worker import process_one_email_notification
 from app.deployment_correlation import correlate_recent_deployments_to_incident
+from app.email_notification_worker import process_one_email_notification
 from app.escalation import (
     cancel_incident_escalation,
     process_one_escalation,

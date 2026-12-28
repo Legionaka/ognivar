@@ -2,7 +2,7 @@
 
 **An OGNIVAR Systems product.** OGNIVAR Monitor is an application reliability foundation for engineering teams. It registers HTTP/HTTPS services, schedules health checks, records availability history and processes monitoring work through a durable background queue.
 
-> **The reliability overview API is implemented.** OGNIVAR Monitor includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, tenant-scoped telemetry ingestion/query APIs, probe-based SLI and error-budget calculations, multi-window burn rates, scheduled SLO alert evaluation, alert lifecycle history, SLO webhook delivery analytics, configurable on-call rotations and timed incident escalation. The reliability overview and opt-in public status-page read models are implemented as JSON APIs. This repository does not ship a first-party browser frontend. GitHub deployments are temporally correlated to incidents through a preceding-release window and incident-overlap detection.
+> **The reliability overview API is implemented.** OGNIVAR Monitor includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook and opt-in email notifications, owner/admin-authored public incident updates, GitHub deployment event ingestion, incident postmortems, tenant-scoped telemetry ingestion/query APIs, probe-based SLI and error-budget calculations, multi-window burn rates, scheduled SLO alert evaluation, alert lifecycle history, SLO webhook delivery analytics, configurable on-call rotations and timed incident escalation. The reliability overview and opt-in public status-page read models are implemented as JSON APIs. This repository does not ship a first-party browser frontend. GitHub deployments are temporally correlated to incidents through a preceding-release window and incident-overlap detection.
 
 ## Identity
 
@@ -34,9 +34,11 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 - Manage per-service SLOs through tenant-scoped create, list, retrieve, update and delete endpoints; retrieve on-demand SLI results through a read-scoped reporting endpoint.
 - Calculate remaining error budgets from rolling probe-based SLI observations using exact decimal arithmetic, preserving negative budgets when an allowance is exceeded.
 - Aggregate tenant-scoped service health, incident activity, SLO compliance and firing SLO alerts through a bounded reliability overview endpoint.
-- Manage opt-in public status-page definitions and expose privacy-limited service health, incident summaries and aggregated uptime through an anonymous JSON API.
+- Manage opt-in public status-page definitions and expose privacy-limited service health, incident summaries, explicitly published incident updates and aggregated uptime through an anonymous JSON API.
 - Configure organisation-scoped HTTPS webhook endpoints for incident lifecycle events, including `incident.escalated`.
-- Queue signed webhook deliveries transactionally through a durable outbox with leases, idempotency keys, bounded retries and delivery history. A separate webhook receiver/paging provider is required for email, SMS or push notifications; OGNIVAR does not send those channels natively.
+- Queue signed webhook deliveries transactionally through a durable outbox with leases, idempotency keys, bounded retries and delivery history.
+- Send opt-in plain-text incident and SLO emails through a separate Resend-backed durable outbox. Preferences default off, recipient addresses are resolved at send time and disabled recipients are cancelled before delivery.
+- Publish append-only, owner/admin-authored incident updates to selected public status pages without exposing internal check errors, telemetry or event details. SMS and push still require an external receiver/provider.
 - Inspect delivery details and tenant-scoped queue summaries; manually retry dead deliveries with audited, bounded recovery controls.
 - Provision organisations with an initial owner API key and owner account.
 - Create user accounts with Argon2id password hashes.
@@ -187,6 +189,7 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 | GET | `/api/v1/services/{id}/escalation-policy` | Read a service's escalation policy and ordered steps |
 | PATCH | `/api/v1/services/{id}/escalation-policy` | Enable, disable, rename or replace a service policy |
 | GET | `/api/v1/reliability/overview` | Read tenant-wide reliability summaries and the 10 most recent active incidents (requires `monitor:read` and `slos:read`) |
+| GET/PUT | `/api/v1/notification-preferences/me` | Read or update the signed-in user email preferences |
 | GET/POST | `/api/v1/status-pages` | List or create public pages (owner/admin session required) |
 | PATCH/DELETE | `/api/v1/status-pages/{id}` | Update or remove a public page (owner/admin session required) |
 | GET | `/api/v1/public/status-pages/{slug}` | Anonymous public status data |
@@ -198,6 +201,8 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 | GET | `/api/v1/incidents` | List current-organisation incidents, optionally filtered by status |
 | GET | `/api/v1/incidents/{id}` | Read an incident, event timeline and temporally correlated deployments |
 | POST | `/api/v1/incidents/{id}/acknowledge` | Acknowledge an active incident |
+| POST | `/api/v1/incidents/{id}/updates` | Publish an owner/admin incident update |
+| GET | `/api/v1/incidents/{id}/updates` | Read incident updates |
 | POST | `/api/v1/incidents/{id}/postmortem` | Create a draft postmortem for a resolved incident |
 | GET | `/api/v1/incidents/{id}/postmortem` | Read an incident's postmortem |
 | GET | `/api/v1/postmortems` | List organisation postmortems |
@@ -231,13 +236,13 @@ Telemetry accepts gauges and cumulative counters. A metric's type and unit canno
 
 ## One-shot worker execution
 
-The worker can run as a persistent process or as a bounded one-shot task for manual diagnostics or an external scheduler. One-shot mode schedules due health checks and processes bounded check, escalation and webhook-delivery work, then exits:
+The worker can run as a persistent process or as a bounded one-shot task for manual diagnostics or an external scheduler. One-shot mode schedules due health checks and processes bounded check, escalation, webhook-delivery and email-delivery work, then exits:
 
 ```bash
 python -m app.worker --once
 ```
 
-The defaults are up to 10 check jobs, 10 escalation steps, 10 notification deliveries and a 45-second soft runtime budget. Override these with `--max-check-jobs`, `--max-escalation-jobs`, `--max-notification-jobs` and `--max-runtime-seconds`. Job state, leases and retries remain in PostgreSQL, so work left in the durable queues can be picked up by the next invocation. The runtime budget is checked between jobs and cannot interrupt an individual in-flight HTTP check or webhook request.
+The defaults are up to 10 check jobs, 10 escalation steps, 10 notification deliveries and a 45-second soft runtime budget. Override these with `--max-check-jobs`, `--max-escalation-jobs`, `--max-notification-jobs`, `--max-email-notification-jobs` and `--max-runtime-seconds`. Job state, leases and retries remain in PostgreSQL, so work left in the durable queues can be picked up by the next invocation. The runtime budget is checked between jobs and cannot interrupt an individual in-flight HTTP check or webhook request.
 
 One-shot mode does not configure a scheduler or guarantee a particular monitoring interval; the external scheduler's cadence determines how often due services are discovered. The local `docker compose up --build` worker continues to use persistent polling for development.
 
@@ -376,3 +381,9 @@ Create an integration with `POST /api/v1/github-integrations`, supplying a monit
 Deployment delivery IDs are unique per integration. Duplicate deliveries are acknowledged without applying the event twice. OGNIVAR stores a bounded deployment projection and an append-only event timeline rather than retaining the complete GitHub payload. The current deployment state and history are available through the deployment read endpoints. When an incident opens, deployments with activity in the preceding 30 minutes are associated with it; deployments received later are also matched against existing incidents when activity falls within that pre-incident window or overlaps the incident's active period. Correlations are tenant- and service-bound, idempotent, and visible from both incident and deployment detail APIs. The incident timeline records each link as `deployment_correlated`. This is a temporal investigation signal, not proof that a deployment caused the incident. Integration management requires `deployments:manage`; reading integrations and deployment history requires `deployments:read`. Owner and Admin sessions receive both permissions; legacy full-access API keys are upgraded by migration `0007_github_deployments`.
 
 This integration records GitHub webhook events; it does not create deployments, invoke GitHub Actions, or prove that a release is healthy. Deployment event ingestion becomes active only after a repository webhook is configured against a publicly reachable OGNIVAR API.
+
+
+Email notifications and public incident updates are documented in
+[docs/incident-communications.md](docs/incident-communications.md). Email delivery
+requires the optional Resend environment settings and explicit per-user opt-in;
+preferences default off. Public status pages continue to expose only JSON.

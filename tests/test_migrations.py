@@ -324,6 +324,15 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
         assert "fk_incident_deployments_deployment_tenant" in generated_sql
         assert "deployment_correlated" in generated_sql
         assert "0017_deployment_correlation -> 0018_oncall_escalation" in generated_sql
+        assert "0018_oncall_escalation -> 0019_incident_communications" in generated_sql
+        assert "CREATE TABLE email_notification_preferences" in generated_sql
+        assert "CREATE TABLE email_notification_deliveries" in generated_sql
+        assert "CREATE TABLE incident_updates" in generated_sql
+        assert "fk_email_notification_preferences_membership_tenant" in generated_sql
+        assert "fk_email_notification_deliveries_membership_tenant" in generated_sql
+        assert "fk_incident_updates_incident_tenant" in generated_sql
+        assert "uq_email_notification_deliveries_recipient_idempotency" in generated_sql
+        assert "ck_incident_updates_status" in generated_sql
         assert "CREATE TABLE on_call_schedules" in generated_sql
         assert "CREATE TABLE on_call_schedule_members" in generated_sql
         assert "CREATE TABLE incident_escalation_policies" in generated_sql
@@ -396,6 +405,34 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
             "incident_escalations",
         }
         assert all(inspector.has_table(table_name) for table_name in on_call_tables)
+        communication_tables = {
+            "email_notification_preferences",
+            "email_notification_deliveries",
+            "incident_updates",
+        }
+        assert all(inspector.has_table(table_name) for table_name in communication_tables)
+        incident_update_foreign_keys = {
+            (
+                tuple(foreign_key["constrained_columns"]),
+                foreign_key["referred_table"],
+                tuple(foreign_key["referred_columns"]),
+                foreign_key["options"].get("ondelete"),
+            )
+            for foreign_key in inspector.get_foreign_keys("incident_updates")
+        }
+        assert incident_update_foreign_keys == {
+            (("incident_id", "organization_id"), "incidents", ("id", "organization_id"), "CASCADE"),
+            (("created_by_user_id",), "users", ("id",), "SET NULL"),
+        }
+        email_delivery_constraints = {
+            constraint["name"]
+            for constraint in inspector.get_check_constraints("email_notification_deliveries")
+        }
+        assert email_delivery_constraints == {
+            "ck_email_notification_deliveries_status",
+            "ck_email_notification_deliveries_attempt_count",
+            "ck_email_notification_deliveries_event_type",
+        }
 
         on_call_member_foreign_keys = {
             (
@@ -646,6 +683,9 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
                 "telemetry_points",
                 "service_level_objectives",
                 "slo_alert_policies",
+                "email_notification_preferences",
+                "email_notification_deliveries",
+                "incident_updates",
             ):
                 assert (
                     connection.execute(
@@ -671,6 +711,9 @@ def test_postgresql_online_postmortem_migration_upgrade_and_downgrade(monkeypatc
                 "telemetry_points",
                 "service_level_objectives",
                 "slo_alert_policies",
+                "email_notification_preferences",
+                "email_notification_deliveries",
+                "incident_updates",
             ):
                 assert (
                     connection.execute(
