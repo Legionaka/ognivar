@@ -752,6 +752,7 @@ class Incident(Base):
     deployments: Mapped[list["IncidentDeployment"]] = relationship(
         back_populates="incident",
         cascade="all, delete-orphan",
+        foreign_keys="IncidentDeployment.incident_id",
         order_by="IncidentDeployment.correlated_at",
     )
 
@@ -1079,6 +1080,7 @@ class GitHubDeployment(Base):
     incident_links: Mapped[list["IncidentDeployment"]] = relationship(
         back_populates="deployment",
         cascade="all, delete-orphan",
+        foreign_keys="IncidentDeployment.deployment_id",
         order_by="IncidentDeployment.correlated_at",
     )
 
@@ -1166,5 +1168,9 @@ class IncidentDeployment(Base):
     correlation_type: Mapped[str] = mapped_column(String(16), nullable=False)
     correlated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
-    incident: Mapped[Incident] = relationship(back_populates="deployments")
-    deployment: Mapped[GitHubDeployment] = relationship(back_populates="incident_links")
+    incident: Mapped[Incident] = relationship(
+        back_populates="deployments", foreign_keys=[incident_id]
+    )
+    deployment: Mapped[GitHubDeployment] = relationship(
+        back_populates="incident_links", foreign_keys=[deployment_id]
+    )
