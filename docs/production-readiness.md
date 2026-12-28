@@ -5,7 +5,7 @@
 
 ## Scope and current assessment
 
-Milestone 7.1 reviews the repository's current controls and records the infrastructure work required before a first public deployment. The application already provides tenant-scoped API keys and sessions, role-derived permissions, Argon2id password hashing, hashed session/invitation/API-key tokens, audit events, DNS-pinned outbound HTTP checks, signed webhook delivery, restrictive browser-page policies and PostgreSQL-backed durable queues.
+Milestone 7.1 reviews the repository's current controls and records the infrastructure work required before a first public deployment. The application already provides tenant-scoped API keys and sessions, role-derived permissions, Argon2id password hashing, hashed session/invitation/API-key tokens, audit events, DNS-pinned outbound HTTP checks, signed webhook delivery, privacy-limited public status JSON read models and PostgreSQL-backed durable queues.
 
 The following controls remain external or incomplete and must be implemented and verified in the chosen hosting environment:
 

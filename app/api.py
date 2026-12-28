@@ -108,7 +108,7 @@ MAX_MANUAL_NOTIFICATION_RETRIES = 3
 def require_reliability_read(
     principal: Principal = Depends(require_scope("monitor:read")),
 ) -> Principal:
-    """Require both service and SLO read permissions for the combined dashboard."""
+    """Require service and SLO read permissions for the combined reliability overview."""
     if "slos:read" not in principal.scopes:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

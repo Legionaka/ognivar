@@ -5,7 +5,7 @@
 
 ## Scope
 
-This document describes the current backend architecture: organisation identity and access control, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, first-party telemetry ingestion, tenant-scoped SLO configuration and management/reporting APIs, an internal probe-based SLI service, on-demand error-budget and multi-window burn-rate engines, tenant-safe SLO alert-policy configuration, scheduled alert evaluation and lifecycle history, SLO webhook delivery analytics, and the tenant-scoped reliability dashboard overview API. API-key authentication remains supported alongside organisation-scoped user sessions. The reliability overview and opt-in public status read models are implemented as JSON APIs; no first-party browser frontend is shipped. Deployment-to-incident correlation remains future work.
+This document describes the current backend architecture: organisation identity and access control, service monitoring, incident lifecycle management, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, first-party telemetry ingestion, tenant-scoped SLO configuration and management/reporting APIs, an internal probe-based SLI service, on-demand error-budget and multi-window burn-rate engines, tenant-safe SLO alert-policy configuration, scheduled alert evaluation and lifecycle history, SLO webhook delivery analytics, and the tenant-scoped reliability overview API. API-key authentication remains supported alongside organisation-scoped user sessions. The reliability overview and opt-in public status read models are implemented as JSON APIs; no first-party browser frontend is shipped. Deployment-to-incident correlation remains future work.
 
 ## Runtime components
 
@@ -210,7 +210,7 @@ Webhook delivery reuses the public-target validation boundary: each attempt reso
 The deployment signing key is not included in database backups. Store it in the deployment secret manager and back it up independently. A missing or weak key prevents webhook endpoint creation and delivery signing but does not affect monitor checks or API readiness.
 
 
-## Reliability dashboard overview API
+## Reliability overview API
 
 `GET /api/v1/reliability/overview` returns a read-only tenant snapshot. It requires both `monitor:read` and `slos:read`; the combined permission prevents a service-only API key from reading SLO information. Every aggregate and preview query is constrained to the authenticated organisation.
 

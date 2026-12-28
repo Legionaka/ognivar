@@ -2,7 +2,7 @@
 
 **An OGNIVAR Systems product.** OGNIVAR Monitor is an application reliability foundation for engineering teams. It registers HTTP/HTTPS services, schedules health checks, records availability history and processes monitoring work through a durable background queue.
 
-> **The reliability dashboard overview API is implemented.** OGNIVAR Monitor includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, tenant-scoped telemetry ingestion/query APIs, probe-based SLI and error-budget calculations, multi-window burn rates, scheduled SLO alert evaluation, alert lifecycle history and SLO webhook delivery analytics. The reliability overview and opt-in public status-page read models are implemented as JSON APIs. This repository does not ship a first-party browser frontend. Deployment-to-incident correlation remains future work.
+> **The reliability overview API is implemented.** OGNIVAR Monitor includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, tenant-scoped telemetry ingestion/query APIs, probe-based SLI and error-budget calculations, multi-window burn rates, scheduled SLO alert evaluation, alert lifecycle history and SLO webhook delivery analytics. The reliability overview and opt-in public status-page read models are implemented as JSON APIs. This repository does not ship a first-party browser frontend. Deployment-to-incident correlation remains future work.
 
 ## Identity
 
@@ -340,7 +340,7 @@ The API does not yet provide email delivery, email verification, password reset 
 3. User accounts, invitations, member roles and audit events
 4. Incident detection, deduplication, state transitions and history
 5. Signed webhook notifications, GitHub deployment ingestion and incident postmortems
-6. Telemetry ingestion, SLO analytics and reliability dashboard overview API (complete)
+6. Telemetry ingestion, SLO analytics and reliability overview API (complete)
 7. Reliability overview and public status-page JSON APIs (implemented; no first-party frontend). Production readiness and deployment controls are tracked in [docs/production-readiness.md](docs/production-readiness.md) and [docs/operations-runbook.md](docs/operations-runbook.md).
 
 

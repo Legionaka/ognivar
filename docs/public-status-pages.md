@@ -21,9 +21,9 @@ Service selection is opt-in and validated against the current organisation on ev
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/v1/public/status-pages/{slug}?window=24h|7d|30d` | Read published status data without authentication |
+| GET | `/api/v1/public/status-pages/{slug}` | Read published status data without authentication |
 
-The anonymous response contains only page branding, selected service names, coarse current status, last-check timestamps, aggregated uptime and lifecycle status/timestamps for incidents on selected services. Uptime uses recorded check counts over 24 hours, 7 days or 30 days; no observations produce a null percentage. At most 50 incidents are returned, including resolved incidents from the previous 30 days.
+The endpoint accepts an optional `window` query parameter: `24h` (default), `7d` or `30d`. The anonymous response contains only page branding, selected service names, coarse current status, last-check timestamps, aggregated uptime and lifecycle status/timestamps for incidents on selected services. Uptime uses recorded check counts over the requested window; no observations produce a null percentage. At most 50 incidents are returned, including resolved incidents from the previous 30 days.
 
 It excludes service URLs/descriptions, check error messages and raw records, latency samples, telemetry, incident event messages/details, postmortems, SLO targets, organisation identifiers, credentials, webhook endpoints and delivery records. Paused monitoring appears as unknown. Disabled pages return 404 from the JSON read endpoint.
 
