@@ -222,6 +222,8 @@ def test_organization_creation_returns_one_time_owner_key(client, session_factor
         "telemetry:write",
         "slos:read",
         "slos:write",
+        "oncall:read",
+        "oncall:manage",
     }
     with session_factory() as session:
         events = list(

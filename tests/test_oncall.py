@@ -11,6 +11,7 @@ from app.models import (
     NotificationDelivery,
     OrganizationMembership,
     User,
+    WebhookEndpoint,
 )
 from app.monitor import CheckResult
 from app.worker import process_one_job
@@ -59,13 +60,13 @@ def _create_schedule(client, user_id, name):
     return response.json()
 
 
-def _create_service(client, *, failure_threshold=1):
+def _create_service(client):
     response = client.post(
         "/api/v1/services",
         json={
             "name": "Escalation test service",
             "url": "https://example.com/health",
-            "failure_threshold": failure_threshold,
+            "failure_threshold": 1,
             "recovery_threshold": 1,
         },
     )
@@ -89,9 +90,7 @@ def _open_incident(session_factory, service_id):
         checker=lambda _url, _timeout: CheckResult("down", 503, 5.0, "HTTP 503"),
     )
     with session_factory() as session:
-        incident = session.scalar(
-            select(Incident).where(Incident.service_id == service_id)
-        )
+        incident = session.scalar(select(Incident).where(Incident.service_id == service_id))
         assert incident is not None
         return incident.id
 
@@ -108,7 +107,7 @@ def _create_policy(client, service_id, primary_schedule_id, secondary_schedule_i
     return response.json()
 
 
-def test_on_call_schedule_resolves_rotation_member_and_updates_membership_order(
+def test_on_call_schedule_resolves_rotation_member_and_updates_member_order(
     client, session_factory
 ):
     first_user, second_user = _create_users(session_factory)
@@ -144,7 +143,23 @@ def test_on_call_schedule_resolves_rotation_member_and_updates_membership_order(
 
 
 def test_on_call_schedule_rejects_non_member_and_is_tenant_scoped(client, session_factory):
-    user_ids = _create_users(session_factory, count=1)
+    user_id = _create_users(session_factory, count=1)[0]
+    limited_key = client.post(
+        "/api/v1/api-keys",
+        json={"name": "On-call read only", "scopes": ["oncall:read"]},
+    )
+    assert limited_key.status_code == 201, limited_key.text
+    forbidden = client.post(
+        "/api/v1/on-call/schedules",
+        headers={"X-API-Key": limited_key.json()["key"]},
+        json={
+            "name": "Read-only cannot manage",
+            "rotation_interval_seconds": 604800,
+            "member_user_ids": [user_id],
+        },
+    )
+    assert forbidden.status_code == 403
+
     invalid = client.post(
         "/api/v1/on-call/schedules",
         json={
@@ -155,7 +170,7 @@ def test_on_call_schedule_rejects_non_member_and_is_tenant_scoped(client, sessio
     )
     assert invalid.status_code == 422
 
-    created = _create_schedule(client, user_ids[0], "Tenant rota")
+    created = _create_schedule(client, user_id, "Tenant rota")
     tenant = client.post(
         "/api/v1/organizations",
         headers={"X-OGNIVAR-Bootstrap-Key": "test-bootstrap-secret"},
@@ -166,9 +181,7 @@ def test_on_call_schedule_rejects_non_member_and_is_tenant_scoped(client, sessio
     assert client.get(f"/api/v1/on-call/schedules/{created['id']}").status_code == 404
 
 
-def test_escalation_policy_runs_timed_steps_and_enqueues_webhooks(
-    client, session_factory
-):
+def test_escalation_policy_runs_timed_steps_and_enqueues_webhooks(client, session_factory):
     first_user, second_user = _create_users(session_factory)
     primary = _create_schedule(client, first_user, "Primary responders")
     secondary = _create_schedule(client, second_user, "Secondary responders")
@@ -179,7 +192,7 @@ def test_escalation_policy_runs_timed_steps_and_enqueues_webhooks(
 
     with session_factory() as session:
         session.add(
-            __import__("app.models", fromlist=["WebhookEndpoint"]).WebhookEndpoint(
+            WebhookEndpoint(
                 organization_id=ORG_ID,
                 name="Escalation webhook",
                 url="https://hooks.example.test/ognivar",
@@ -221,9 +234,7 @@ def test_escalation_policy_runs_timed_steps_and_enqueues_webhooks(
         assert events[0].details["on_call"]["user_id"] == first_user
         assert events[0].details["step_number"] == 1
         delivery = session.scalar(
-            select(NotificationDelivery).where(
-                NotificationDelivery.incident_id == incident_id
-            )
+            select(NotificationDelivery).where(NotificationDelivery.incident_id == incident_id)
         )
         assert delivery is not None
         assert delivery.event_type == "incident.escalated"
@@ -275,8 +286,8 @@ def test_escalation_policy_runs_timed_steps_and_enqueues_webhooks(
 
 
 def test_acknowledgement_cancels_pending_escalation(client, session_factory):
-    first_user = _create_users(session_factory, count=1)[0]
-    primary = _create_schedule(client, first_user, "Acknowledgement responders")
+    user_id = _create_users(session_factory, count=1)[0]
+    primary = _create_schedule(client, user_id, "Acknowledgement responders")
     service = _create_service(client)
     _create_policy(client, service["id"], primary["id"])
     incident_id = _open_incident(session_factory, service["id"])
@@ -310,11 +321,9 @@ def test_acknowledgement_cancels_pending_escalation(client, session_factory):
         )
 
 
-def test_disabling_escalation_policy_cancels_current_incident_schedule(
-    client, session_factory
-):
-    first_user = _create_users(session_factory, count=1)[0]
-    primary = _create_schedule(client, first_user, "Policy responders")
+def test_disabling_escalation_policy_cancels_current_incident_schedule(client, session_factory):
+    user_id = _create_users(session_factory, count=1)[0]
+    primary = _create_schedule(client, user_id, "Policy responders")
     service = _create_service(client)
     _create_policy(client, service["id"], primary["id"])
     incident_id = _open_incident(session_factory, service["id"])
@@ -331,3 +340,91 @@ def test_disabling_escalation_policy_cancels_current_incident_schedule(
         )
         assert escalation.status == "cancelled"
         assert escalation.cancellation_reason == "policy_disabled"
+
+
+def test_future_on_call_rotation_has_no_current_assignee(client, session_factory):
+    user_id = _create_users(session_factory, count=1)[0]
+    starts_at = datetime.now(UTC) + timedelta(hours=2)
+    response = client.post(
+        "/api/v1/on-call/schedules",
+        json={
+            "name": "Future on-call",
+            "rotation_interval_seconds": 3600,
+            "rotation_starts_at": starts_at.isoformat(),
+            "member_user_ids": [user_id],
+        },
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["current_on_call"] is None
+
+
+def test_escalation_steps_can_only_change_after_policy_is_disabled(client, session_factory):
+    first_user, second_user = _create_users(session_factory)
+    primary = _create_schedule(client, first_user, "Current escalation rota")
+    replacement = _create_schedule(client, second_user, "Replacement escalation rota")
+    service = _create_service(client)
+    _create_policy(client, service["id"], primary["id"])
+    incident_id = _open_incident(session_factory, service["id"])
+
+    conflict = client.patch(
+        f"/api/v1/services/{service['id']}/escalation-policy",
+        json={"steps": [{"schedule_id": replacement["id"], "delay_seconds": 60}]},
+    )
+    assert conflict.status_code == 409
+
+    updated = client.patch(
+        f"/api/v1/services/{service['id']}/escalation-policy",
+        json={
+            "enabled": False,
+            "steps": [{"schedule_id": replacement["id"], "delay_seconds": 60}],
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["enabled"] is False
+    assert updated.json()["steps"][0]["schedule_id"] == replacement["id"]
+
+    with session_factory() as session:
+        escalation = session.scalar(
+            select(IncidentEscalation).where(IncidentEscalation.incident_id == incident_id)
+        )
+        assert escalation.status == "cancelled"
+
+    reenabled = client.patch(
+        f"/api/v1/services/{service['id']}/escalation-policy",
+        json={"enabled": True},
+    )
+    assert reenabled.status_code == 200, reenabled.text
+    assert reenabled.json()["enabled"] is True
+
+
+def test_successful_recovery_cancels_pending_escalation(client, session_factory):
+    user_id = _create_users(session_factory, count=1)[0]
+    primary = _create_schedule(client, user_id, "Recovery responders")
+    service = _create_service(client)
+    _create_policy(client, service["id"], primary["id"])
+    incident_id = _open_incident(session_factory, service["id"])
+
+    with session_factory() as session:
+        session.add(
+            CheckJob(
+                service_id=service["id"],
+                status="queued",
+                run_after=datetime.now(UTC) - timedelta(seconds=1),
+            )
+        )
+        session.commit()
+
+    assert process_one_job(
+        session_factory,
+        checker=lambda _url, _timeout: CheckResult("up", 200, 5.0, None),
+    )
+    with session_factory() as session:
+        incident = session.get(Incident, incident_id)
+        escalation = session.scalar(
+            select(IncidentEscalation).where(IncidentEscalation.incident_id == incident_id)
+        )
+        assert incident.status == "resolved"
+        assert escalation.status == "cancelled"
+        assert escalation.cancellation_reason == "incident_resolved"
+        assert escalation.next_escalation_at is None
+    assert process_one_escalation(session_factory) is False

@@ -755,13 +755,19 @@ class Incident(Base):
         foreign_keys="IncidentDeployment.incident_id",
         order_by="IncidentDeployment.correlated_at",
     )
+    escalation: Mapped["IncidentEscalation | None"] = relationship(
+        back_populates="incident",
+        cascade="all, delete-orphan",
+        uselist=False,
+    )
 
 
 class IncidentEvent(Base):
     __tablename__ = "incident_events"
     __table_args__ = (
         CheckConstraint(
-            "event_type IN ('opened', 'acknowledged', 'resolved', 'deployment_correlated')",
+            "event_type IN ('opened', 'acknowledged', 'resolved', 'deployment_correlated', "
+            "'escalation_started', 'escalated', 'escalation_cancelled', 'escalation_completed')",
             name="ck_incident_events_type",
         ),
         Index("ix_incident_events_incident_created", "incident_id", "created_at"),
@@ -1174,3 +1180,240 @@ class IncidentDeployment(Base):
     deployment: Mapped[GitHubDeployment] = relationship(
         back_populates="incident_links", foreign_keys=[deployment_id]
     )
+
+
+class OnCallSchedule(Base):
+    __tablename__ = "on_call_schedules"
+    __table_args__ = (
+        UniqueConstraint(
+            "organization_id",
+            "name",
+            name="uq_on_call_schedules_organization_name",
+        ),
+        Index("uq_on_call_schedules_organization_id", "organization_id", "id", unique=True),
+        Index("ix_on_call_schedules_organization_enabled", "organization_id", "enabled"),
+        CheckConstraint(
+            "rotation_interval_seconds BETWEEN 3600 AND 2678400",
+            name="ck_on_call_schedules_rotation_interval",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    rotation_interval_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=604800)
+    rotation_starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    members: Mapped[list["OnCallScheduleMember"]] = relationship(
+        back_populates="schedule",
+        cascade="all, delete-orphan",
+        order_by="OnCallScheduleMember.position",
+    )
+
+
+class OnCallScheduleMember(Base):
+    __tablename__ = "on_call_schedule_members"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "schedule_id"],
+            ["on_call_schedules.organization_id", "on_call_schedules.id"],
+            name="fk_on_call_schedule_members_schedule_tenant",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "user_id"],
+            ["organization_memberships.organization_id", "organization_memberships.user_id"],
+            name="fk_on_call_schedule_members_membership_tenant",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint(
+            "schedule_id", "user_id", name="uq_on_call_schedule_members_schedule_user"
+        ),
+        UniqueConstraint(
+            "schedule_id", "position", name="uq_on_call_schedule_members_schedule_position"
+        ),
+        CheckConstraint("position >= 0", name="ck_on_call_schedule_members_position"),
+        Index(
+            "ix_on_call_schedule_members_organization_schedule",
+            "organization_id",
+            "schedule_id",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    schedule_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    user_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+    schedule: Mapped[OnCallSchedule] = relationship(
+        back_populates="members", foreign_keys=[organization_id, schedule_id]
+    )
+
+
+class IncidentEscalationPolicy(Base):
+    __tablename__ = "incident_escalation_policies"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "service_id"],
+            ["services.organization_id", "services.id"],
+            name="fk_incident_escalation_policies_service_tenant",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint(
+            "organization_id", "service_id", name="uq_incident_escalation_policies_service"
+        ),
+        Index(
+            "uq_incident_escalation_policies_organization_id",
+            "organization_id",
+            "id",
+            unique=True,
+        ),
+        Index(
+            "ix_incident_escalation_policies_organization_enabled",
+            "organization_id",
+            "enabled",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    service_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    steps: Mapped[list["IncidentEscalationStep"]] = relationship(
+        back_populates="policy",
+        cascade="all, delete-orphan",
+        order_by="IncidentEscalationStep.step_number",
+    )
+
+
+class IncidentEscalationStep(Base):
+    __tablename__ = "incident_escalation_steps"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "policy_id"],
+            [
+                "incident_escalation_policies.organization_id",
+                "incident_escalation_policies.id",
+            ],
+            name="fk_incident_escalation_steps_policy_tenant",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "schedule_id"],
+            ["on_call_schedules.organization_id", "on_call_schedules.id"],
+            name="fk_incident_escalation_steps_schedule_tenant",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint(
+            "policy_id", "step_number", name="uq_incident_escalation_steps_policy_number"
+        ),
+        CheckConstraint("step_number BETWEEN 1 AND 10", name="ck_incident_escalation_steps_number"),
+        CheckConstraint(
+            "delay_seconds BETWEEN 0 AND 604800",
+            name="ck_incident_escalation_steps_delay",
+        ),
+        Index(
+            "ix_incident_escalation_steps_organization_policy",
+            "organization_id",
+            "policy_id",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    policy_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    schedule_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    step_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    delay_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    policy: Mapped[IncidentEscalationPolicy] = relationship(back_populates="steps")
+
+
+class IncidentEscalation(Base):
+    __tablename__ = "incident_escalations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["incident_id", "organization_id"],
+            ["incidents.id", "incidents.organization_id"],
+            name="fk_incident_escalations_incident_tenant",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "policy_id"],
+            [
+                "incident_escalation_policies.organization_id",
+                "incident_escalation_policies.id",
+            ],
+            name="fk_incident_escalations_policy_tenant",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint("incident_id", name="uq_incident_escalations_incident"),
+        CheckConstraint(
+            "status IN ('active', 'completed', 'cancelled')",
+            name="ck_incident_escalations_status",
+        ),
+        CheckConstraint(
+            "current_step_number BETWEEN 1 AND 10",
+            name="ck_incident_escalations_current_step",
+        ),
+        CheckConstraint(
+            "(status = 'active' AND next_escalation_at IS NOT NULL "
+            "AND completed_at IS NULL AND cancelled_at IS NULL) OR "
+            "(status = 'completed' AND next_escalation_at IS NULL "
+            "AND completed_at IS NOT NULL AND cancelled_at IS NULL) OR "
+            "(status = 'cancelled' AND next_escalation_at IS NULL "
+            "AND cancelled_at IS NOT NULL AND completed_at IS NULL)",
+            name="ck_incident_escalations_state_timestamps",
+        ),
+        Index("ix_incident_escalations_due", "status", "next_escalation_at"),
+        Index(
+            "ix_incident_escalations_organization_status",
+            "organization_id",
+            "status",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    incident_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    policy_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    current_step_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    next_escalation_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_escalated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancellation_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    incident: Mapped[Incident] = relationship(back_populates="escalation")

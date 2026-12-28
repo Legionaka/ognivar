@@ -26,6 +26,8 @@ API_KEY_SCOPES = frozenset(
         "telemetry:write",
         "slos:read",
         "slos:write",
+        "oncall:read",
+        "oncall:manage",
     }
 )
 ROLE_SCOPES = {
@@ -39,9 +41,10 @@ ROLE_SCOPES = {
             "telemetry:write",
             "slos:read",
             "slos:write",
+            "oncall:read",
         }
     ),
-    "viewer": frozenset({"monitor:read", "telemetry:read", "slos:read"}),
+    "viewer": frozenset({"monitor:read", "telemetry:read", "slos:read", "oncall:read"}),
 }
 
 

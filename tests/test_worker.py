@@ -117,7 +117,7 @@ def test_continuous_worker_repeats_scheduling_and_processes_both_queues(
     session_factory, monkeypatch
 ):
     stop_event = Event()
-    calls = {"schedule": 0, "check": 0, "notification": 0}
+    calls = {"schedule": 0, "check": 0, "notification": 0, "escalation": 0}
 
     def schedule(_session_factory, _batch_size):
         calls["schedule"] += 1
@@ -133,6 +133,10 @@ def test_continuous_worker_repeats_scheduling_and_processes_both_queues(
             stop_event.set()
         return True
 
+    def process_escalation(_session_factory):
+        calls["escalation"] += 1
+        return True
+
     monkeypatch.setattr(
         "app.worker.get_settings",
         lambda: SimpleNamespace(
@@ -145,10 +149,11 @@ def test_continuous_worker_repeats_scheduling_and_processes_both_queues(
     monkeypatch.setattr("app.worker.schedule_due_checks", schedule)
     monkeypatch.setattr("app.worker.process_one_job", process_check)
     monkeypatch.setattr("app.worker.process_one_notification", process_notification)
+    monkeypatch.setattr("app.worker.process_one_escalation", process_escalation)
 
     run_forever(stop_event, session_factory)
 
-    assert calls == {"schedule": 2, "check": 2, "notification": 2}
+    assert calls == {"schedule": 2, "check": 2, "notification": 2, "escalation": 2}
 
 
 def test_continuous_worker_waits_when_idle_and_retries_cycle_errors(session_factory, monkeypatch):
@@ -185,6 +190,7 @@ def test_continuous_worker_waits_when_idle_and_retries_cycle_errors(session_fact
     monkeypatch.setattr("app.worker.schedule_due_checks", schedule)
     monkeypatch.setattr("app.worker.process_one_job", lambda *_args, **_kwargs: False)
     monkeypatch.setattr("app.worker.process_one_notification", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr("app.worker.process_one_escalation", lambda *_args, **_kwargs: False)
 
     run_forever(stop_event, session_factory)
 
@@ -214,14 +220,17 @@ def test_one_shot_worker_runs_one_bounded_telemetry_cleanup_batch(session_factor
         "app.worker.process_one_notification",
         lambda *_args, **_kwargs: False,
     )
+    monkeypatch.setattr("app.worker.process_one_escalation", lambda *_args, **_kwargs: False)
 
     summary = run_once(
         session_factory,
         max_check_jobs=0,
         max_notification_jobs=0,
+        max_escalation_jobs=0,
     )
 
     assert cleanup_calls == [(45, 1000)]
     assert summary.scheduled_checks == 0
     assert summary.processed_check_jobs == 0
     assert summary.processed_notifications == 0
+    assert summary.processed_escalations == 0
