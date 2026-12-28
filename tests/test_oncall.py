@@ -234,9 +234,7 @@ def test_escalation_policy_runs_timed_steps_and_enqueues_webhooks(client, sessio
         assert events[0].details["on_call"]["user_id"] == first_user
         assert events[0].details["step_number"] == 1
         delivery = session.scalar(
-            select(NotificationDelivery).where(
-                NotificationDelivery.incident_id == incident_id
-            )
+            select(NotificationDelivery).where(NotificationDelivery.incident_id == incident_id)
         )
         assert delivery is not None
         assert delivery.event_type == "incident.escalated"
@@ -323,9 +321,7 @@ def test_acknowledgement_cancels_pending_escalation(client, session_factory):
         )
 
 
-def test_disabling_escalation_policy_cancels_current_incident_schedule(
-    client, session_factory
-):
+def test_disabling_escalation_policy_cancels_current_incident_schedule(client, session_factory):
     user_id = _create_users(session_factory, count=1)[0]
     primary = _create_schedule(client, user_id, "Policy responders")
     service = _create_service(client)
