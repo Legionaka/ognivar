@@ -4,12 +4,13 @@ from datetime import UTC, datetime, timedelta
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from argon2.low_level import Type
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth import Principal, hash_token, require_bootstrap_key, require_principal
+from app.config import get_settings
 from app.database import get_session
 from app.models import (
     AuditEvent,
@@ -19,6 +20,7 @@ from app.models import (
     User,
     UserSession,
 )
+from app.rate_limiting import consume_rate_limit
 from app.schemas import (
     AuditEventOut,
     AuthSessionOut,
@@ -266,7 +268,29 @@ def bootstrap_owner(
     response_model=AuthSessionOut,
     tags=["authentication"],
 )
-def login(payload: LoginRequest, db: Session = Depends(get_session)) -> AuthSessionOut:
+def login(
+    payload: LoginRequest,
+    request: Request,
+    db: Session = Depends(get_session),
+) -> AuthSessionOut:
+    # A separate HMAC-pseudonymised bucket prevents attackers rotating source
+    # addresses to make unlimited guesses against one account identifier.
+    try:
+        consume_rate_limit(
+            request.app.state.rate_limit_session_factory,
+            bucket_name="auth-login-account",
+            client_address=str(payload.email).strip().lower(),
+            limit=8,
+            window_seconds=15 * 60,
+            hash_key=get_settings().ognivar_rate_limit_hash_key,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Request protection is temporarily unavailable",
+            headers={"Retry-After": "5", "Cache-Control": "no-store"},
+        ) from exc
+
     organization = db.scalar(
         select(Organization).where(Organization.slug == payload.organization_slug)
     )
