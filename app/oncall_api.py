@@ -102,7 +102,6 @@ def _schedule_response(
         OnCallScheduleMemberOut(
             user_id=user.id,
             display_name=user.display_name,
-            email=user.email,
             position=member.position,
         )
         for member, user in rows
