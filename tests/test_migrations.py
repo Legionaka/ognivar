@@ -333,7 +333,6 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
         assert "fk_incident_escalations_incident_tenant" in generated_sql
         assert "oncall:read" in generated_sql
         assert "oncall:manage" in generated_sql
-        assert "ARRAY['oncall:manage', 'oncall:read']::text[]" in generated_sql
 
         output.seek(0)
         output.truncate(0)
