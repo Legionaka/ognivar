@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 def target(value: str) -> tuple[str, int | None, str]:
     parsed = urlsplit(value)
     return (
-        re.sub(r"-pooler(?=\\.)", "", (parsed.hostname or "").lower()),
+        re.sub(r"-pooler(?=\.)", "", (parsed.hostname or "").lower()),
         parsed.port,
         parsed.path.lstrip("/"),
     )
