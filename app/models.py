@@ -271,6 +271,82 @@ class IdentityEmailDelivery(Base):
     )
 
 
+class MFACredential(Base):
+    __tablename__ = "mfa_credentials"
+    __table_args__ = (
+        Index("ux_mfa_credentials_user", "user_id", unique=True),
+        CheckConstraint(
+            "last_used_totp_counter IS NULL OR last_used_totp_counter >= 0",
+            name="ck_mfa_credentials_totp_counter_nonnegative",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    secret_ciphertext: Mapped[str] = mapped_column(String(1024), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_used_totp_counter: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    recovery_codes: Mapped[list["MFARecoveryCode"]] = relationship(
+        back_populates="credential", cascade="all, delete-orphan"
+    )
+
+
+class MFARecoveryCode(Base):
+    __tablename__ = "mfa_recovery_codes"
+    __table_args__ = (
+        Index("ux_mfa_recovery_codes_code_hash", "code_hash", unique=True),
+        Index("ix_mfa_recovery_codes_credential_consumed", "credential_id", "consumed_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    credential_id: Mapped[str] = mapped_column(
+        ForeignKey("mfa_credentials.id", ondelete="CASCADE"), nullable=False
+    )
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    credential: Mapped[MFACredential] = relationship(back_populates="recovery_codes")
+
+
+class MFALoginChallenge(Base):
+    __tablename__ = "mfa_login_challenges"
+    __table_args__ = (
+        Index("ux_mfa_login_challenges_token_hash", "token_hash", unique=True),
+        Index("ix_mfa_login_challenges_user_expires", "user_id", "expires_at"),
+        Index("ix_mfa_login_challenges_expires", "expires_at"),
+        CheckConstraint(
+            "attempt_count >= 0", name="ck_mfa_login_challenges_attempt_count_nonnegative"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    attempt_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+
+
 class AuditEvent(Base):
     __tablename__ = "audit_events"
     __table_args__ = (

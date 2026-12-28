@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from argon2.low_level import Type
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -14,6 +14,23 @@ from app.config import get_settings
 from app.database import get_session
 from app.email_notifications import enqueue_identity_email
 from app.identity_tokens import generate_identity_token
+from app.mfa import (
+    MFAChallengeInvalidError,
+    MFAEnrollmentRequiredError,
+    MFAInvalidCodeError,
+    active_credential,
+    consume_login_challenge,
+    create_login_challenge,
+    find_valid_login_challenge,
+    record_login_challenge_failure,
+    revoke_user_challenges,
+    verify_second_factor,
+)
+from app.mfa_crypto import (
+    MFAConfigurationError,
+    MFAInvalidCiphertextError,
+    require_mfa_encryption_configured,
+)
 from app.models import (
     AuditEvent,
     EmailVerificationToken,
@@ -41,6 +58,8 @@ from app.schemas import (
     LoginRequest,
     MembershipOut,
     MembershipRoleUpdate,
+    MFAChallengeOut,
+    MFAVerifyRequest,
     OrganizationOut,
     PasswordResetConfirm,
     PasswordResetRequest,
@@ -68,10 +87,48 @@ PASSWORD_RESET_REQUEST_DETAIL = (
 PASSWORD_RESET_CONFIRM_DETAIL = "Password reset completed. Sign in with your new password."
 PASSWORD_RESET_INVALID_DETAIL = "Password reset token is invalid, expired or already used"
 IDENTITY_ACTION_UNAVAILABLE_DETAIL = "Identity actions are temporarily unavailable"
+MFA_CHALLENGE_INVALID_DETAIL = "Invalid or expired multi-factor authentication challenge"
+MFA_UNAVAILABLE_DETAIL = "Multi-factor authentication is temporarily unavailable"
 
 
 def _invalid_identity_token(detail: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
+
+
+def _mfa_unavailable() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail=MFA_UNAVAILABLE_DETAIL,
+        headers={"Retry-After": "5", "Cache-Control": "no-store"},
+    )
+
+
+def _verify_existing_user_mfa(db: Session, user: User, mfa_code: str | None) -> str | None:
+    """Enforce the second factor for existing MFA-enabled users on session issuance."""
+    if active_credential(db, user.id) is None:
+        return None
+    if mfa_code is None or not mfa_code.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="MFA code is required",
+        )
+    try:
+        _credential, method = verify_second_factor(
+            db,
+            user_id=user.id,
+            code=mfa_code,
+            allow_recovery=True,
+        )
+    except (MFAInvalidCodeError, MFAEnrollmentRequiredError) as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authentication code",
+        ) from exc
+    except (MFAConfigurationError, MFAInvalidCiphertextError) as exc:
+        db.rollback()
+        raise _mfa_unavailable() from exc
+    return method
 
 
 def _enforce_account_rate_limit(
@@ -349,6 +406,7 @@ def redeem_password_reset_token(
         )
         .execution_options(synchronize_session=False)
     )
+    mfa_challenges_revoked = revoke_user_challenges(db, user_id=user.id, now=current)
     sessions_revoked = revoked_sessions.rowcount or 0
     other_tokens_revoked = revoked_other_tokens.rowcount or 0
     _record_account_audit(
@@ -359,6 +417,7 @@ def redeem_password_reset_token(
         details={
             "sessions_revoked": sessions_revoked,
             "other_reset_tokens_revoked": other_tokens_revoked,
+            "mfa_challenges_revoked": mfa_challenges_revoked,
         },
     )
     if other_tokens_revoked:
@@ -550,6 +609,7 @@ def bootstrap_owner(
         )
 
     user = db.scalar(select(User).where(User.email == str(payload.email).lower()))
+    mfa_method: str | None = None
     if user is None:
         user = User(
             email=str(payload.email).lower(),
@@ -561,6 +621,8 @@ def bootstrap_owner(
         db.flush()
     elif user.disabled_at is not None or not _verify_password(user.password_hash, payload.password):
         raise _invalid_credentials()
+    else:
+        mfa_method = _verify_existing_user_mfa(db, user, payload.mfa_code)
 
     membership = OrganizationMembership(
         organization_id=organization.id,
@@ -572,6 +634,9 @@ def bootstrap_owner(
     )
     db.add(membership)
     token, expires_at = _issue_session(db, user, organization.id)
+    bootstrap_details = {"role": "owner"}
+    if mfa_method is not None:
+        bootstrap_details["mfa_method"] = mfa_method
     record_audit_event(
         db,
         organization.id,
@@ -579,7 +644,7 @@ def bootstrap_owner(
         "user",
         user.id,
         actor_user_id=user.id,
-        details={"role": "owner"},
+        details=bootstrap_details,
     )
     try:
         db.commit()
@@ -595,14 +660,14 @@ def bootstrap_owner(
 
 @router.post(
     "/auth/login",
-    response_model=AuthSessionOut,
+    response_model=AuthSessionOut | MFAChallengeOut,
     tags=["authentication"],
 )
 def login(
     payload: LoginRequest,
     request: Request,
     db: Session = Depends(get_session),
-) -> AuthSessionOut:
+) -> AuthSessionOut | MFAChallengeOut:
     # A separate HMAC-pseudonymised bucket prevents attackers rotating source
     # addresses to make unlimited guesses against one account identifier.
     try:
@@ -654,17 +719,165 @@ def login(
     if membership is None:
         raise _invalid_credentials()
 
-    token, expires_at = _issue_session(db, user, organization.id)
+    if active_credential(db, user.id) is None:
+        token, expires_at = _issue_session(db, user, organization.id)
+        record_audit_event(
+            db,
+            organization.id,
+            "identity.session_created",
+            "user_session",
+            None,
+            actor_user_id=user.id,
+            details={"role": membership.role},
+        )
+        db.commit()
+        return _auth_response(token, expires_at, user, organization, membership.role)
+
+    try:
+        require_mfa_encryption_configured()
+        challenge, raw_token = create_login_challenge(
+            db,
+            user_id=user.id,
+            organization_id=organization.id,
+        )
+    except MFAConfigurationError as exc:
+        db.rollback()
+        raise _mfa_unavailable() from exc
     record_audit_event(
         db,
         organization.id,
+        "mfa.login_challenge_issued",
+        "user",
+        user.id,
+        actor_user_id=user.id,
+        details={
+            "expires_at": challenge.expires_at.isoformat(),
+            "methods": ["totp", "recovery_code"],
+        },
+    )
+    db.commit()
+    return MFAChallengeOut(
+        challenge_token=raw_token,
+        expires_at=challenge.expires_at,
+    )
+
+
+@router.post(
+    "/auth/mfa/verify",
+    response_model=AuthSessionOut,
+    status_code=status.HTTP_200_OK,
+    tags=["authentication"],
+)
+def verify_mfa_login(
+    payload: MFAVerifyRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_session),
+) -> AuthSessionOut:
+    now = datetime.now(UTC)
+    try:
+        require_mfa_encryption_configured()
+    except MFAConfigurationError as exc:
+        db.rollback()
+        raise _mfa_unavailable() from exc
+    try:
+        challenge = find_valid_login_challenge(
+            db,
+            raw_token=payload.challenge_token,
+            now=now,
+        )
+    except MFAChallengeInvalidError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=MFA_CHALLENGE_INVALID_DETAIL,
+        ) from exc
+
+    _enforce_account_rate_limit(
+        request,
+        bucket_name="auth-mfa-verify-account",
+        client_address=challenge.user_id,
+        limit=10,
+        window_seconds=900,
+    )
+
+    user = db.get(User, challenge.user_id)
+    membership = db.scalar(
+        select(OrganizationMembership).where(
+            OrganizationMembership.organization_id == challenge.organization_id,
+            OrganizationMembership.user_id == challenge.user_id,
+        )
+    )
+    if user is None or user.disabled_at is not None or membership is None:
+        challenge.revoked_at = now
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=MFA_CHALLENGE_INVALID_DETAIL,
+        )
+
+    try:
+        _credential, method = verify_second_factor(
+            db,
+            user_id=user.id,
+            code=payload.code,
+            now=now,
+        )
+    except MFAInvalidCodeError as exc:
+        record_login_challenge_failure(db, challenge=challenge, now=now)
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=MFA_CHALLENGE_INVALID_DETAIL,
+        ) from exc
+    except MFAEnrollmentRequiredError as exc:
+        challenge.revoked_at = now
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=MFA_CHALLENGE_INVALID_DETAIL,
+        ) from exc
+    except (MFAConfigurationError, MFAInvalidCiphertextError) as exc:
+        db.rollback()
+        raise _mfa_unavailable() from exc
+
+    try:
+        consume_login_challenge(db, challenge=challenge, now=now)
+    except MFAChallengeInvalidError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=MFA_CHALLENGE_INVALID_DETAIL,
+        ) from exc
+
+    organization = db.get(Organization, challenge.organization_id)
+    if organization is None:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=MFA_CHALLENGE_INVALID_DETAIL,
+        )
+
+    token, expires_at = _issue_session(db, user, challenge.organization_id)
+    record_audit_event(
+        db,
+        challenge.organization_id,
+        "mfa.login_verified",
+        "user",
+        user.id,
+        actor_user_id=user.id,
+        details={"method": method},
+    )
+    record_audit_event(
+        db,
+        challenge.organization_id,
         "identity.session_created",
         "user_session",
         None,
         actor_user_id=user.id,
-        details={"role": membership.role},
+        details={"role": membership.role, "mfa": True, "mfa_method": method},
     )
     db.commit()
+    response.headers["Cache-Control"] = "no-store"
     return _auth_response(token, expires_at, user, organization, membership.role)
 
 
@@ -1057,6 +1270,7 @@ def accept_invitation(
         )
 
     user = db.scalar(select(User).where(User.email == invitation.email))
+    existing_user = user is not None
     if user is None:
         if payload.display_name is None:
             raise HTTPException(
@@ -1083,6 +1297,8 @@ def accept_invitation(
     if existing_membership is not None:
         raise HTTPException(status_code=409, detail="This user is already an organisation member")
 
+    mfa_method = _verify_existing_user_mfa(db, user, payload.mfa_code) if existing_user else None
+
     membership = OrganizationMembership(
         organization_id=invitation.organization_id,
         user_id=user.id,
@@ -1094,6 +1310,9 @@ def accept_invitation(
     db.add(membership)
     invitation.accepted_at = now
     token, expires_at = _issue_session(db, user, invitation.organization_id)
+    invitation_details = {"role": invitation.role, "invitation_id": invitation.id}
+    if mfa_method is not None:
+        invitation_details["mfa_method"] = mfa_method
     record_audit_event(
         db,
         invitation.organization_id,
@@ -1101,7 +1320,7 @@ def accept_invitation(
         "user",
         user.id,
         actor_user_id=user.id,
-        details={"role": invitation.role, "invitation_id": invitation.id},
+        details=invitation_details,
     )
     db.commit()
     organization = db.get(Organization, invitation.organization_id)

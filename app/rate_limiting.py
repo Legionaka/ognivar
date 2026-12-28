@@ -50,6 +50,16 @@ POLICIES = {
     ("POST", "/api/v1/auth/password-reset/confirm"): RateLimitPolicy(
         "identity-password-reset-confirm", 10, 900
     ),
+    ("POST", "/api/v1/auth/mfa/verify"): RateLimitPolicy("auth-mfa-verify", 10, 300),
+    ("POST", "/api/v1/auth/mfa/enrollment"): RateLimitPolicy("auth-mfa-enrollment", 10, 300),
+    ("POST", "/api/v1/auth/mfa/enrollment/confirm"): RateLimitPolicy(
+        "auth-mfa-enrollment-confirm", 10, 300
+    ),
+    ("GET", "/api/v1/auth/mfa/status"): RateLimitPolicy("auth-mfa-status", 60, 60),
+    ("POST", "/api/v1/auth/mfa/recovery-codes/regenerate"): RateLimitPolicy(
+        "auth-mfa-recovery-regenerate", 5, 900
+    ),
+    ("POST", "/api/v1/auth/mfa/disable"): RateLimitPolicy("auth-mfa-disable", 5, 900),
 }
 
 
