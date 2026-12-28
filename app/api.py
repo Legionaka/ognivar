@@ -1,4 +1,6 @@
 import json
+import logging
+import time
 import uuid
 from datetime import UTC, datetime
 
@@ -51,6 +53,7 @@ from app.models import (
     WebhookEndpoint,
 )
 from app.notifications import derive_signing_secret, enqueue_incident_event
+from app.observability import configure_logging, normalize_request_id, request_id_var
 from app.oncall_api import router as oncall_router
 from app.rate_limiting import consume_rate_limit, get_rate_limit_policy
 from app.reliability import build_reliability_overview
@@ -276,6 +279,8 @@ def create_app() -> FastAPI:
         description="Multi-tenant application health monitoring and reliability API.",
     )
     application.state.rate_limit_session_factory = SessionLocal
+    configure_logging("api")
+    logger = logging.getLogger("ognivar.api")
 
     @application.middleware("http")
     async def sensitive_route_rate_limit(request: Request, call_next):
@@ -321,6 +326,42 @@ def create_app() -> FastAPI:
         response = await call_next(request)
         response.headers.update(headers)
         return response
+
+    @application.middleware("http")
+    async def request_correlation_and_access_log(request: Request, call_next):
+        request_id = normalize_request_id(request.headers.get("X-Request-ID"))
+        token = request_id_var.set(request_id)
+        started = time.perf_counter()
+        status_code = 500
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+            response.headers["X-Request-ID"] = request_id
+            return response
+        except Exception:
+            logger.exception(
+                "request_failed",
+                extra={
+                    "event": "http.request.failed",
+                    "method": request.method,
+                    "path": request.url.path,
+                    "status_code": status_code,
+                },
+            )
+            raise
+        finally:
+            duration_ms = round((time.perf_counter() - started) * 1000, 2)
+            logger.info(
+                "request_completed",
+                extra={
+                    "event": "http.request.completed",
+                    "method": request.method,
+                    "path": request.url.path,
+                    "status_code": status_code,
+                    "duration_ms": duration_ms,
+                },
+            )
+            request_id_var.reset(token)
 
     trusted_proxy_hosts = [
         host.strip() for host in get_settings().trusted_proxy_hosts.split(",") if host.strip()
