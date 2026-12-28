@@ -2,7 +2,7 @@
 
 **An OGNIVAR Systems product.** OGNIVAR Monitor is an application reliability foundation for engineering teams. It registers HTTP/HTTPS services, schedules health checks, records availability history and processes monitoring work through a durable background queue.
 
-> **The reliability overview API is implemented.** OGNIVAR Monitor includes organisation identity and access management, email verification, enumeration-safe password recovery, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook and opt-in email notifications, owner/admin-authored public incident updates, GitHub deployment event ingestion, incident postmortems, tenant-scoped telemetry ingestion/query APIs, probe-based SLI and error-budget calculations, multi-window burn rates, scheduled SLO alert evaluation, alert lifecycle history, SLO webhook delivery analytics, configurable on-call rotations and timed incident escalation. The reliability overview and opt-in public status-page read models are implemented as JSON APIs. This repository does not ship a first-party browser frontend. GitHub deployments are temporally correlated to incidents through a preceding-release window and incident-overlap detection.
+> **The reliability overview API is implemented.** OGNIVAR Monitor includes organisation identity and access management, email verification, enumeration-safe password recovery, password-first multi-factor authentication (TOTP and single-use recovery codes), tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook and opt-in email notifications, owner/admin-authored public incident updates, GitHub deployment event ingestion, incident postmortems, tenant-scoped telemetry ingestion/query APIs, probe-based SLI and error-budget calculations, multi-window burn rates, scheduled SLO alert evaluation, alert lifecycle history, SLO webhook delivery analytics, configurable on-call rotations and timed incident escalation. The reliability overview and opt-in public status-page read models are implemented as JSON APIs. This repository does not ship a first-party browser frontend. GitHub deployments are temporally correlated to incidents through a preceding-release window and incident-overlap detection.
 
 ## Identity
 
@@ -46,9 +46,11 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 - Verify user email addresses with random, hashed, expiring, single-use tokens and extend `GET /api/v1/auth/me` with `email_verified` and `email_verified_at`.
 - Provide enumeration-safe password recovery with the existing password policy and Argon2id hashing; a completed reset revokes every session for that user across all organisations and does not sign the user in.
 - Queue identity verification and recovery emails through the existing durable Resend-backed outbox and worker, independent of tenant incident/SLO notification preferences, with a validated operator-configured public action base URL.
+- Enroll RFC 6238 TOTP authenticators with encrypted secrets, generate ten single-use recovery codes stored only as hashes, and require a password-first login challenge completed through `POST /api/v1/auth/mfa/verify` before issuing a session for MFA-enabled users.
+- Require an optional `mfa_code` from existing MFA-enabled users on owner bootstrap and invitation acceptance, revoke outstanding MFA login challenges on password reset while keeping MFA enabled, and expose signed-in management endpoints for enrollment, status, recovery-code regeneration and disable.
 - Invite users, assign Owner/Admin/Member/Viewer roles, and revoke memberships.
 - Resolve permissions from live membership records on every authenticated request.
-- Apply shared PostgreSQL-backed fixed-window throttles to login, bootstrap, invitation acceptance, email verification and password recovery routes, returning HTTP 429 with retry guidance and failing closed with 503 when the limiter is unavailable.
+- Apply shared PostgreSQL-backed fixed-window throttles to login, bootstrap, invitation acceptance, email verification, password recovery and MFA routes (including account-scoped MFA buckets), returning HTTP 429 with retry guidance, failing closed with 503 when the limiter is unavailable, and failing closed for key-dependent MFA operations when MFA encryption configuration is unavailable.
 - Issue organisation-scoped API keys with `monitor:read`, `monitor:write` and `keys:manage` scopes.
 - Store only API-key hashes and prefixes; return plaintext tokens only once at issuance.
 - Record identity, membership, invitation and API-key security events in organisation-scoped audit history.
@@ -79,7 +81,7 @@ Prerequisites: Docker Desktop with Compose, or Python 3.12 and PostgreSQL.
 cp .env.example .env
 ```
 
-Set `OGNIVAR_BOOTSTRAP_KEY` in `.env` to a long random provisioning secret. Change `POSTGRES_PASSWORD` as well when using the Compose database, keeping `DATABASE_URL` in sync for running the app outside Compose. The default Compose database credentials are for local development only.
+Set `OGNIVAR_BOOTSTRAP_KEY` in `.env` to a long random provisioning secret. Change `POSTGRES_PASSWORD` as well when using the Compose database, keeping `DATABASE_URL` in sync for running the app outside Compose. The default Compose database credentials are for local development only. To exercise the MFA API locally, also set `OGNIVAR_MFA_ENCRYPTION_KEY` to a random value of at least 32 characters containing no whitespace; MFA cryptographic routes return HTTP 503 until a current key is configured, while non-MFA authentication remains available. Keep real keys out of version control and back them up separately from database backups.
 
 Then run:
 
@@ -132,7 +134,19 @@ curl http://localhost:8000/api/v1/auth/me \
 
 Sessions expire after 12 hours. Log out with `POST /api/v1/auth/logout`. A user who belongs to multiple organisations signs in separately for each organisation context.
 
-Signed-in users can request email verification with `POST /api/v1/auth/email-verification/request` and confirm with `POST /api/v1/auth/email-verification/confirm`. Password recovery is available through `POST /api/v1/auth/password-reset/request` and `POST /api/v1/auth/password-reset/confirm`. Identity tokens are random, stored only as hashes, bound to the user's current email address, strictly expiring and single-use; requesting a replacement invalidates earlier tokens. Password reset is enumeration-safe, sends no message to unverified or disabled accounts, revokes all sessions for the user across organisations and requires a new sign-in. Verification and recovery messages are queued through the existing durable email outbox and worker; live delivery requires configured Resend credentials, a validated `OGNIVAR_PUBLIC_ACTION_BASE_URL` and a stable dedicated `OGNIVAR_IDENTITY_TOKEN_KEY`. Local development remains usable without live email credentials; queued identity messages are not processed until delivery is configured. See [docs/identity-lifecycle-security.md](docs/identity-lifecycle-security.md). MFA is not implemented.
+Signed-in users can request email verification with `POST /api/v1/auth/email-verification/request` and confirm with `POST /api/v1/auth/email-verification/confirm`. Password recovery is available through `POST /api/v1/auth/password-reset/request` and `POST /api/v1/auth/password-reset/confirm`. Identity tokens are random, stored only as hashes, bound to the user's current email address, strictly expiring and single-use; requesting a replacement invalidates earlier tokens. Password reset is enumeration-safe, sends no message to unverified or disabled accounts, revokes all sessions for the user across organisations and requires a new sign-in. Verification and recovery messages are queued through the existing durable email outbox and worker; live delivery requires configured Resend credentials, a validated `OGNIVAR_PUBLIC_ACTION_BASE_URL` and a stable dedicated `OGNIVAR_IDENTITY_TOKEN_KEY`. Local development remains usable without live email credentials; queued identity messages are not processed until delivery is configured. Password reset also revokes outstanding MFA login challenges while keeping MFA enabled. See [docs/identity-lifecycle-security.md](docs/identity-lifecycle-security.md) for identity lifecycle details and known limitations.
+
+### Multi-factor authentication
+
+MFA is password-first. Users without a confirmed MFA credential, including users with only a pending enrollment, continue to receive the existing `AuthSessionOut` session from `POST /api/v1/auth/login`. When a confirmed credential exists, login returns HTTP 200 with `mfa_required: true`, a single-use `ogmc_` challenge token, an expiry and `methods: ["totp", "recovery_code"]`, and issues no session. Complete the challenge through `POST /api/v1/auth/mfa/verify`:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/auth/mfa/verify \
+  -H "Content-Type: application/json" \
+  -d '{"challenge_token":"ogmc_challenge-token-from-login","code":"123456"}'
+```
+
+A successful verify returns the normal bearer session. Signed-in users manage MFA through `POST /api/v1/auth/mfa/enrollment` (returns the TOTP secret and `otpauth_uri` once), `POST /api/v1/auth/mfa/enrollment/confirm` (returns ten recovery codes once), `GET /api/v1/auth/mfa/status`, `POST /api/v1/auth/mfa/recovery-codes/regenerate` and `POST /api/v1/auth/mfa/disable`. TOTP secrets are AES-256-GCM encrypted; recovery-code and challenge tokens are stored only as SHA-256 hashes. Existing MFA-enabled users must supply the optional `mfa_code` on owner bootstrap and invitation acceptance. MFA login for MFA-enabled users and cryptographic MFA operations require a current `OGNIVAR_MFA_ENCRYPTION_KEY` on the API and fail closed with HTTP 503 when MFA key configuration or rate limiting is unavailable; status remains a read-only state lookup. There is no browser MFA UI, no passkey/SMS/OAuth login and no administrative MFA reset; see [docs/multi-factor-authentication.md](docs/multi-factor-authentication.md) for contracts, key rotation, backup and limitations.
 
 ## Application request throttling
 
@@ -147,8 +161,14 @@ The API applies shared PostgreSQL-backed fixed-window limits before sensitive ha
 | Email verification confirm | 10 requests per transport-peer address per 5 minutes |
 | Password reset request | 10 requests per transport-peer address per 15 minutes, plus 5 per normalised email HMAC per 15 minutes |
 | Password reset confirm | 10 requests per transport-peer address per 15 minutes |
+| MFA login verify | 10 requests per transport-peer address per 5 minutes, plus 10 per challenge user ID per 15 minutes after valid challenge lookup |
+| MFA enrollment | 10 requests per transport-peer address per 5 minutes, plus 5 per user ID per 5 minutes |
+| MFA enrollment confirm | 10 requests per transport-peer address per 5 minutes, plus 5 per user ID per 5 minutes |
+| MFA status | 60 requests per transport-peer address per 60 seconds |
+| MFA recovery-code regeneration | 5 requests per transport-peer address per 15 minutes, plus 5 per user ID per 15 minutes |
+| MFA disable | 5 requests per transport-peer address per 15 minutes, plus 5 per user ID per 15 minutes |
 
-A rejected request returns HTTP 429 with `Retry-After` and rate-limit headers. If the rate-limit database operation fails, protected routes fail closed with HTTP 503. Bucket identifiers are HMAC-SHA256 digests; raw client addresses are not stored. The worker removes expired buckets in bounded batches.
+A rejected request returns HTTP 429 with `Retry-After` and rate-limit headers. If the rate-limit database operation fails, protected routes fail closed with HTTP 503 with retry guidance. MFA cryptographic configuration errors also fail closed with HTTP 503. Bucket identifiers are HMAC-SHA256 digests; raw client addresses are not stored. The worker removes expired buckets in bounded batches.
 
 The limiter uses the direct transport peer and deliberately ignores `X-Forwarded-For`. When all requests arrive through one reverse proxy, they share that peer identity; keep per-client throttling at the trusted ingress as well. The database-backed limiter coordinates API replicas but does not replace global ingress limits, account-level abuse controls or network protection. Set a dedicated stable `OGNIVAR_RATE_LIMIT_HASH_KEY`; if it is blank, the configured bootstrap key is used.
 
@@ -156,7 +176,7 @@ The limiter uses the direct transport peer and deliberately ignores `X-Forwarded
 
 Owners and admins can list members and pending invitations. Invitations are created through `POST /api/v1/invitations` with an email and role. The response includes a one-time invitation token; deliver that token to the invitee through a trusted channel. Tokens expire after 72 hours and are stored only as hashes.
 
-The invitee accepts through `POST /api/v1/invitations/accept` with the token and a password. A new user must also provide `display_name`. An existing user must verify their existing password. Acceptance creates the organisation membership and a new organisation-scoped session.
+The invitee accepts through `POST /api/v1/invitations/accept` with the token and a password. A new user must also provide `display_name`. An existing user must verify their existing password; if that user already has confirmed MFA, they must also supply `mfa_code` (a TOTP or recovery code). Acceptance creates the organisation membership and a new organisation-scoped session.
 
 | Role | Permissions |
 |---|---|
@@ -172,8 +192,14 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 | Method | Endpoint | Purpose |
 |---|---|---|
 | POST | `/api/v1/bootstrap/default-key` | Issue the initial default-organisation key |
-| POST | `/api/v1/auth/bootstrap-owner` | Create the first owner account for an organisation |
-| POST | `/api/v1/auth/login` | Create an organisation-scoped user session |
+| POST | `/api/v1/auth/bootstrap-owner` | Create the first owner account for an organisation (existing MFA users supply `mfa_code`) |
+| POST | `/api/v1/auth/login` | Create an organisation-scoped user session, or return an MFA login challenge when MFA is enabled |
+| POST | `/api/v1/auth/mfa/verify` | Complete an MFA login challenge and create a session |
+| POST | `/api/v1/auth/mfa/enrollment` | Start or replace a pending TOTP enrollment (user session required) |
+| POST | `/api/v1/auth/mfa/enrollment/confirm` | Confirm TOTP enrollment and return one-time recovery codes |
+| GET | `/api/v1/auth/mfa/status` | Read MFA enabled/pending state and remaining recovery-code count |
+| POST | `/api/v1/auth/mfa/recovery-codes/regenerate` | Replace recovery codes after password and TOTP verification |
+| POST | `/api/v1/auth/mfa/disable` | Disable MFA after password and TOTP/recovery-code verification |
 | GET | `/api/v1/auth/me` | Read the current user (including `email_verified`) and organisation role |
 | POST | `/api/v1/auth/logout` | Revoke the current session |
 | POST | `/api/v1/auth/email-verification/request` | Queue a verification message for the signed-in user's email |
@@ -181,7 +207,7 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 | POST | `/api/v1/auth/password-reset/request` | Queue a reset message if an eligible account exists |
 | POST | `/api/v1/auth/password-reset/confirm` | Reset password, revoke all sessions and require sign-in |
 | POST | `/api/v1/invitations` | Invite a user |
-| POST | `/api/v1/invitations/accept` | Accept an invitation |
+| POST | `/api/v1/invitations/accept` | Accept an invitation (existing MFA users supply `mfa_code`) |
 | GET | `/api/v1/invitations` | List pending invitations |
 | DELETE | `/api/v1/invitations/{id}` | Revoke a pending invitation |
 | GET | `/api/v1/members` | List organisation members |
@@ -243,7 +269,7 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 | GET | `/api/v1/services/{id}/telemetry/metrics` | List tenant-scoped metric definitions and sample coverage (requires `telemetry:read`) |
 | GET | `/api/v1/services/{id}/telemetry/points` | Query raw samples by metric and bounded time range (requires `telemetry:read`) |
 
-The normal monitoring API accepts either `X-API-Key` or `Authorization: Bearer`. API keys retain their scope restrictions; user sessions receive permissions from their current organisation role. Telemetry uses dedicated `telemetry:read` and `telemetry:write` scopes: Owner/Admin/Member roles receive both and Viewer receives read-only access. On-call reads use `oncall:read`; Owner/Admin can manage schedules and policies through `oncall:manage`, while Member/Viewer sessions remain read-only. Existing full-access API keys receive the new on-call scopes through migration `0018_oncall_escalation`; deliberately narrower keys are unchanged. Supply only one credential type per request.
+The normal monitoring API accepts either `X-API-Key` or `Authorization: Bearer`. API keys retain their scope restrictions; user sessions receive permissions from their current organisation role. MFA management endpoints require an organisation user session and reject organisation API keys with HTTP 403. Telemetry uses dedicated `telemetry:read` and `telemetry:write` scopes: Owner/Admin/Member roles receive both and Viewer receives read-only access. On-call reads use `oncall:read`; Owner/Admin can manage schedules and policies through `oncall:manage`, while Member/Viewer sessions remain read-only. Existing full-access API keys receive the new on-call scopes through migration `0018_oncall_escalation`; deliberately narrower keys are unchanged. Supply only one credential type per request.
 
 Telemetry accepts gauges and cumulative counters. A metric's type and unit cannot change after registration. Samples are grouped into attribute series and are unique by series and observation timestamp; identical retries are idempotent and conflicting values return 409. Each service may register up to 100 metrics, each metric up to 100 series, and each batch up to 500 points. Query ranges are limited to 31 days and use keyset pagination. The worker removes expired samples in bounded batches using the configured `TELEMETRY_RETENTION_DAYS` value (default 90 days, allowed range 7–365). Telemetry ingestion is JSON API only in this release; OTLP/Prometheus remote-write and histograms remain future work. The internal SLI engine calculates probe-based availability and latency against persisted SLO objectives. SLO management/reporting, error-budget and multi-window burn-rate calculations, alert-policy management, scheduled evaluation, alert-state history, SLO webhook delivery and delivery analytics are implemented. The reliability overview API aggregates tenant-scoped service health, incidents, SLO compliance and currently firing alerts; opt-in public status pages are exposed as an anonymous JSON API for separately hosted clients.
 
@@ -344,7 +370,7 @@ uv run ruff format --check app tests alembic
 uv run pytest --cov=app --cov-report=term-missing
 ```
 
-Most API tests use isolated SQLite databases. Migration coverage also generates PostgreSQL offline SQL and runs the full online upgrade/downgrade cycle in an isolated schema on PostgreSQL 17 CI. Production and Compose use PostgreSQL.
+Most API tests use isolated SQLite databases. Migration coverage also generates PostgreSQL offline SQL and runs the full online upgrade/downgrade cycle in an isolated schema on PostgreSQL 17 CI. Production and Compose use PostgreSQL. MFA PostgreSQL-only concurrency and migration tests in `tests/test_mfa_postgres.py` are gated on `OGNIVAR_TEST_POSTGRES_URL`, require a localhost test database whose name ends in `_test`, and skip when that variable is unset; the SQLite MFA migration tests run without PostgreSQL.
 
 ## Repository layout
 
@@ -362,7 +388,7 @@ docker-compose.yml
 
 Passwords use Argon2id. Session and invitation credentials are random bearer tokens whose hashes are stored in the database. The API enforces organisation membership and role permissions for user sessions, while integration API keys remain independently scoped. Security-sensitive identity, membership, invitation and API-key actions are written to the organisation audit log.
 
-The API ships no first-party browser UI and does not issue cookie-based browser sessions; externally hosted clients must implement their own session, CSRF, content-security and output-escaping controls. Email verification and password recovery use random, hashed, expiring, single-use tokens stored only as hashes; raw tokens are never persisted, logged or exposed in delivery payloads or metrics. Password reset is enumeration-safe and revokes all sessions for the account across organisations. PostgreSQL-backed fixed-window throttling protects login, bootstrap, invitation acceptance, email verification and password recovery, but production ingress must still enforce global and per-client limits. Email delivery requires explicit Resend configuration and a validated public action base URL; without them, identity messages remain queued and unrelated monitoring continues to operate. MFA, passkeys, SMS and OAuth/social login are not implemented. Protect bootstrap endpoints with network access controls. Do not expose development bootstrap credentials publicly. Production deployment also requires a network egress firewall that independently denies private, loopback, link-local, metadata and other non-public destinations. See [docs/identity-lifecycle-security.md](docs/identity-lifecycle-security.md) for identity lifecycle details and known limitations.
+The API ships no first-party browser UI and does not issue cookie-based browser sessions; externally hosted clients must implement their own session, CSRF, content-security and output-escaping controls. Email verification and password recovery use random, hashed, expiring, single-use tokens stored only as hashes; raw tokens are never persisted, logged or exposed in delivery payloads or metrics. Password reset is enumeration-safe, revokes all sessions for the account across organisations and revokes outstanding MFA login challenges while keeping MFA enabled. Password-first MFA supports RFC 6238 TOTP and ten single-use recovery codes: TOTP secrets are AES-256-GCM encrypted with a user-bound environment-managed key, recovery-code and `ogmc_` challenge tokens are stored only as SHA-256 hashes, challenges expire and are single-use with a five-failure cap, and MFA cryptographic routes fail closed with HTTP 503 when key configuration or rate limiting is unavailable. PostgreSQL-backed fixed-window throttling protects login, bootstrap, invitation acceptance, email verification, password recovery and MFA routes (including account-scoped MFA buckets), but production ingress must still enforce global and per-client limits. Email delivery requires explicit Resend configuration and a validated public action base URL; without them, identity messages remain queued and unrelated monitoring continues to operate. Passkeys, SMS, OAuth/social login and external identity-provider migration are not implemented. Protect bootstrap endpoints with network access controls. Do not expose development bootstrap credentials publicly. Production deployment also requires a network egress firewall that independently denies private, loopback, link-local, metadata and other non-public destinations. See [docs/identity-lifecycle-security.md](docs/identity-lifecycle-security.md) and [docs/multi-factor-authentication.md](docs/multi-factor-authentication.md) for identity and MFA details and known limitations.
 
 ## Roadmap
 
@@ -374,7 +400,8 @@ The API ships no first-party browser UI and does not issue cookie-based browser 
 6. Telemetry ingestion, SLO analytics and reliability overview API (complete)
 7. Reliability overview and public status-page JSON APIs (implemented; no first-party frontend).
 8. Configurable incident failure/recovery thresholds and flapping detection (implemented in Milestone 8.1).
-9. Milestone 7.4 identity lifecycle security: email verification and password recovery (implemented; MFA not implemented). Production readiness and deployment controls are tracked in [docs/production-readiness.md](docs/production-readiness.md) and [docs/operations-runbook.md](docs/operations-runbook.md).
+9. Milestone 7.4 identity lifecycle security: email verification and password recovery (implemented). Production readiness and deployment controls are tracked in [docs/production-readiness.md](docs/production-readiness.md) and [docs/operations-runbook.md](docs/operations-runbook.md).
+10. Milestone 7.5 multi-factor authentication: password-first TOTP enrollment, login challenges, single-use recovery codes and MFA management (backend implemented in revision `0021_multi_factor_authentication`; no browser frontend). See [docs/multi-factor-authentication.md](docs/multi-factor-authentication.md) for contracts, key management and known limitations.
 
 
 ### Webhook notifications

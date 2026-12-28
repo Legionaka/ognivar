@@ -2,9 +2,12 @@
 
 **Status:** Backend implementation for Milestone 7.4, Alembic revision
 `0020_identity_lifecycle_security`. Email verification and password recovery are
-implemented as API endpoints backed by durable identity email delivery. MFA,
-passkeys, SMS, OAuth/social login and IdP migration are not part of this
-milestone. No browser frontend is shipped.
+implemented as API endpoints backed by durable identity email delivery.
+Multi-factor authentication (TOTP and single-use recovery codes) is implemented
+separately in Milestone 7.5, Alembic revision `0021_multi_factor_authentication`;
+see [multi-factor-authentication.md](multi-factor-authentication.md). Passkeys,
+SMS, OAuth/social login and IdP migration are not part of this milestone. No
+browser frontend is shipped.
 
 ## Overview
 
@@ -20,7 +23,10 @@ eligible for a reset message. Only active, email-verified accounts receive a
 reset token, a queued message and identity audit events. A completed password
 reset revokes every active session for that user across all organisations,
 revokes other outstanding reset tokens for that user and does not sign the user
-in. The user must authenticate again with the new password.
+in. The user must authenticate again with the new password. It also revokes any
+outstanding MFA login challenges while leaving the user's confirmed MFA
+credential and recovery codes enabled; see
+[multi-factor-authentication.md](multi-factor-authentication.md).
 
 ## API endpoints
 
@@ -29,7 +35,7 @@ in. The user must authenticate again with the new password.
 | POST | `/api/v1/auth/email-verification/request` | Bearer user session | 202 generic detail | Queue a verification message for the signed-in user's current email address |
 | POST | `/api/v1/auth/email-verification/confirm` | None (token in body) | 200 generic detail | Consume a verification token and mark the bound email verified |
 | POST | `/api/v1/auth/password-reset/request` | None | 202 generic detail | Queue a reset message if the email belongs to an active, verified account |
-| POST | `/api/v1/auth/password-reset/confirm` | None (token and new password in body) | 200 generic detail | Consume a reset token, replace the password and revoke all sessions |
+| POST | `/api/v1/auth/password-reset/confirm` | None (token and new password in body) | 200 generic detail | Consume a reset token, replace the password and revoke all sessions and outstanding MFA login challenges |
 
 `GET /api/v1/auth/me` remains the single current-identity endpoint and now
 includes `email_verified` and `email_verified_at` in its `user` object.
@@ -188,6 +194,11 @@ let outstanding links expire) before rotating the key.
 - All active `UserSession` rows for the resetting user are revoked in the same
   transaction, across every organisation. Sessions belonging to other users are
   untouched. Existing API keys are not revoked by a password reset.
+- Outstanding MFA login challenges for the resetting user are revoked in the same
+  transaction, and `identity.password_reset_completed` details include
+  `mfa_challenges_revoked`. The MFA credential and recovery codes remain enabled,
+  so password reset does not bypass MFA on the next login; see
+  [multi-factor-authentication.md](multi-factor-authentication.md).
 - Password reset does not return a session token and does not sign the user in.
 - Outstanding reset tokens other than the redeemed one are revoked, and queued
   password-reset identity emails are cancelled.
@@ -222,8 +233,9 @@ ingress limits remain required as described in
 
 Identity audit events use the existing `audit_events` schema and are written in
 the same transaction as the state change. Details include token expiry,
-superseded-token counts and reset revocation counts; they never include token
-values, password values, password hashes or email payload bodies.
+superseded-token counts and reset revocation counts, including
+`mfa_challenges_revoked`; they never include token values, password values,
+password hashes or email payload bodies.
 
 - `identity.email_verification_requested`
 - `identity.email_verification_tokens_superseded`
@@ -302,8 +314,10 @@ memberships.
 
 ## Known limitations and out of scope
 
-- MFA/TOTP, passkeys, SMS, OAuth/social login and IdP migration are not
-  implemented or claimed.
+- Passkeys, SMS, OAuth/social login and IdP migration are not implemented or
+  claimed. MFA/TOTP with single-use recovery codes is implemented separately in
+  Milestone 7.5; see
+  [multi-factor-authentication.md](multi-factor-authentication.md).
 - Identity action links are delivered through the backend outbox; this
   repository does not ship frontend pages to consume them.
 - Global account audit events require at least one existing organisation

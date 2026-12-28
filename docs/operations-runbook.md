@@ -21,7 +21,7 @@ The repository Compose files are development and deployment building blocks, not
 - Use `request_id` to correlate an API response (`X-Request-ID`) with its `http.request.completed` log event. A caller-provided request ID is accepted only when it is a UUID; otherwise the API generates one.
 - Filter API request events by `event=http.request.completed`, then inspect `method`, `path`, `status_code` and `duration_ms` for latency and error trends.
 - Worker records use the same JSON envelope. Review worker-cycle failures, job completion events and exception classes; exception text is intentionally omitted to reduce the chance of leaking credentials or remote target details.
-- Restrict log access and retention. Do not add secrets, authorization values, request bodies, query strings or monitored target URLs to log fields.
+- Restrict log access and retention. Do not add secrets, authorization values, request bodies, query strings or monitored target URLs to log fields. MFA TOTP secrets, TOTP codes, recovery codes and `ogmc_` challenge tokens must never be logged or audited.
 
 ## Routine health checks
 
@@ -35,16 +35,17 @@ Do not expose internal exception text, connection strings, secrets or raw databa
 ## Deploy a release
 
 1. Review the pull request, migration and release notes. Confirm CI is green on the exact merge commit.
-2. Review configuration and secret changes. Confirm the target environment uses secret-manager values rather than example placeholders.
+2. Review configuration and secret changes. Confirm the target environment uses secret-manager values rather than example placeholders, and that API processes serving MFA routes have the current `OGNIVAR_MFA_ENCRYPTION_KEY` (with `OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS` only during a planned rotation) backed up separately from database backups.
 3. Take a provider snapshot/backup and verify completion before a schema change.
 4. Confirm the migration job has the direct database URL and API/worker have only the pooled runtime URL.
 5. Deploy the image by immutable commit/tag digest. Do not rely on a mutable latest tag for rollback.
-6. Run Alembic migrations once as a controlled release step; inspect the resulting revision.
+6. Run Alembic migrations once as a controlled release step; inspect the resulting revision, including `0021_multi_factor_authentication` when rolling out Milestone 7.5.
 7. Start or roll out API and worker instances. Confirm /health, /ready, logs and worker progress.
 8. Run a small synthetic service check against an approved public test endpoint and verify the expected result and incident lifecycle.
 9. Verify webhook delivery with a controlled receiver and validate signature and idempotency behaviour.
 10. Verify the public status JSON endpoint exposes only the intended service summaries.
-11. Record release SHA, migration revision, backup reference, operator and verification results.
+11. When enabling MFA, verify the migration revision, API key configuration, separate key backup and controlled enrollment/login/recovery-code/disable checks in an approved environment before user rollout.
+12. Record release SHA, migration revision, backup reference, operator and verification results.
 
 Do not use this runbook to deploy now; the production launch gate in production-readiness.md must be satisfied first.
 
@@ -60,6 +61,8 @@ Example logical backup using the direct connection string supplied through the p
 
 Protect the output with encryption at rest and in transit, verify the dump exit code, record its size and checksum, and upload it to an access-controlled backup location. Do not print the connection string or put it in shell history.
 
+MFA data changes backup handling. Database backups contain encrypted TOTP secrets (`mfa_credentials`), SHA-256 recovery-code hashes (`mfa_recovery_codes`) and SHA-256 login-challenge hashes (`mfa_login_challenges`); protect backups accordingly. Back up `OGNIVAR_MFA_ENCRYPTION_KEY` and any active `OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS` separately in the secret manager, never in the same backup bundle or repository. Restoring a database requires matching key material for the stored envelope key IDs; without it, key-dependent MFA operations fail closed with HTTP 503, and lost key material cannot decrypt existing TOTP secrets. Include an MFA-enabled account's enrollment and login verification (or a documented equivalent check) when rehearsing restores with MFA data.
+
 Restore drills must use a new isolated database, never the live production database:
 
     createdb ognivar_restore_drill
@@ -67,7 +70,7 @@ Restore drills must use a new isolated database, never the live production datab
       --dbname="$RESTORE_DATABASE_URL" \
       ognivar-backup.dump
 
-After restore, verify the Alembic revision, key table counts, tenant ownership relationships, recent service checks, incidents, SLOs, telemetry retention and webhook delivery history. Run read-only API smoke tests against the restored environment. Record backup timestamp, restore duration, observed data-loss window, errors and operator. Drop the isolated drill database only after evidence is retained.
+After restore, verify the Alembic revision, key table counts, tenant ownership relationships, recent service checks, incidents, SLOs, telemetry retention, webhook delivery history and MFA credential/recovery-code/challenge counts. Confirm the restored API uses matching MFA encryption key material and verify MFA login in the isolated environment when MFA is active. Run read-only API smoke tests against the restored environment. Record backup timestamp, restore duration, observed data-loss window, errors and operator. Drop the isolated drill database only after evidence is retained.
 
 For provider PITR, restore to a new branch/database first. Validate it before any controlled cutover. Never test restore procedures by overwriting production.
 
@@ -162,6 +165,20 @@ contract, queue semantics and environment settings.
    recovery, but no tenant audit stream stores those global events. See
    [docs/identity-lifecycle-security.md](identity-lifecycle-security.md).
 
+### Multi-factor authentication
+
+1. MFA is implemented in Alembic revision `0021_multi_factor_authentication`, which follows `0020_identity_lifecycle_security`. Confirm the migration has run and API processes are running the Milestone 7.5 code before enabling MFA for users. Upgrade creates only the three MFA tables and preserves existing identity data; downgrade drops only those tables. Back up before migrating. Rolling API code back to a pre-7.5 release while MFA-enabled users exist would bypass MFA enforcement because older code ignores MFA tables and issues password-only sessions; treat that rollback as a security-impacting change and do not use downgrade as an automatic rollback (see Rollback).
+2. Provision `OGNIVAR_MFA_ENCRYPTION_KEY` as a random value of at least 32 characters containing no whitespace (for example `openssl rand -hex 32`) on every API process serving `/api/v1/auth/mfa` routes, injected from the secret manager and never committed or logged. The background worker does not perform MFA encryption/decryption and does not require the key, although Compose `env_file` may still pass it. `OGNIVAR_MFA_CHALLENGE_MINUTES` defaults to 5 and accepts 1–30. With no current key configured, non-MFA password login remains available, but MFA login for enabled users, login verification for either factor, and enrollment/confirmation/regeneration/disable operations fail closed with HTTP 503; status remains a read-only state lookup.
+3. Back up the current MFA encryption key and any active previous key separately from database backups. Never store key material in the repository or in the same backup bundle as the database. A lost or mismatched key means stored TOTP secrets cannot be decrypted; MFA cryptographic operations fail closed with HTTP 503 and the failure does not fall back to password-only login for MFA-enabled users. Restore the matching key material, or follow the lost-key/user-recovery procedure.
+4. Rotate keys by setting the new key as `OGNIVAR_MFA_ENCRYPTION_KEY` and the old key as `OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS`, then restarting the API processes. Only one previous key is supported and a previous key alone cannot satisfy the current-key requirement. Existing ciphertexts are not automatically re-encrypted on use and there is no re-encryption command in this milestone. Keep the previous key until affected users have disabled and re-enrolled, and remove it only after confirming no stored envelope still references it. A further rotation without user re-enrollment makes older envelopes undecryptable; plan user communication and re-enrollment before retiring keys.
+5. Missing, malformed or mismatched key configuration: inspect the API secret mount and `OGNIVAR_MFA_ENCRYPTION_KEY` / `OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS` values, restore the matching key material and restart the API. Confirm key-dependent MFA routes no longer return 503 before retrying. Do not delete MFA credentials or tables as a workaround; that destroys MFA protection and recovery data. There is no administrative MFA reset workflow.
+6. Suspected MFA key exposure: restrict secret access, rotate the key using the current/previous procedure as appropriate, treat existing TOTP secrets under the exposed key as compromised and coordinate user re-enrollment; because existing ciphertexts are not automatically re-encrypted, old key material remains relevant until users re-enroll. Review audit/logs without copying key values into the incident record. Note that disabling or re-enrolling MFA does not revoke existing bearer sessions; revoke or expire sessions separately according to incident policy.
+7. Lost authenticator or recovery-code exhaustion: inspect `GET /api/v1/auth/mfa/status` for enabled state and remaining recovery codes. Regeneration requires the current password plus an unused TOTP code only; a recovery code cannot regenerate recovery codes, and a new set replaces all old codes and is shown once. If the authenticator is lost and no recovery codes remain, this milestone has no administrative recovery or reset workflow, and password reset keeps MFA enabled; follow the organisation's pre-agreed user-support/identity-verification policy.
+8. Disable and re-enroll: a signed-in user disables MFA with `POST /api/v1/auth/mfa/disable` using the current password and a TOTP or recovery code. Disable deletes the credential and recovery codes and revokes outstanding MFA login challenges, but existing bearer sessions remain active; revoke sessions separately for compromise response. Enrollment requires a signed-in user session; starting enrollment again replaces a pending secret, confirmation requires an unused TOTP code, and the ten recovery codes are returned only once. Pending enrollment does not enforce MFA until confirmed.
+9. Rate-limit and error handling: MFA routes use transport-peer middleware limits plus account-scoped buckets. HTTP 429 includes `Retry-After` and `Cache-Control: no-store`; unavailable rate-limit storage or MFA key/cipher configuration failures return HTTP 503 with `Retry-After: 5`. A wrong TOTP/recovery code, expired/consumed/revoked/unknown challenge returns the generic HTTP 401 challenge detail, and five failed attempts revoke the challenge. Challenge expiry defaults to 5 minutes (`OGNIVAR_MFA_CHALLENGE_MINUTES`). Confirm PostgreSQL/rate-limit health and API key configuration before retrying; do not bypass the limiter. There is no dedicated pruning job for expired/consumed MFA challenge rows in this milestone.
+10. Verification checklist in an approved environment: confirm enrollment returns `secret`/`otpauth_uri` once and status reports pending; confirm with a real authenticator client; confirm ten recovery codes are returned once; verify TOTP login challenge/verify creates a session only after the second factor; verify recovery-code login is single-use; verify regeneration requires password+TOTP; verify disable requires password+second factor; verify existing MFA users must supply `mfa_code` on bootstrap-owner/invitation acceptance; verify password reset revokes outstanding MFA challenges while keeping MFA enabled. Check that logs and audit events contain no TOTP secrets, TOTP codes, recovery codes or raw challenge tokens.
+11. Test and evidence boundaries: `tests/test_mfa.py` and `tests/test_mfa_migrations.py` cover SQLite behaviour and migration upgrade/downgrade. `tests/test_mfa_postgres.py` is skipped unless `OGNIVAR_TEST_POSTGRES_URL` points to a localhost disposable database whose name ends in `_test` and the server is PostgreSQL 17; the repository CI workflow configures PostgreSQL 17 and that variable. No live PostgreSQL 17, Docker, authenticator-app or Resend validation is claimed here. See [docs/multi-factor-authentication.md](multi-factor-authentication.md).
+
 ### On-call escalation and paging
 
 1. Create an on-call schedule with active organisation members using `POST /api/v1/on-call/schedules`. Check `GET /api/v1/on-call/schedules/{id}` and confirm `current_on_call` names the expected assignee and rotation window.
@@ -178,7 +195,7 @@ Escalation steps are logical events, not delivery guarantees. The webhook outbox
 1. Restrict access to the affected ingress/secret immediately.
 2. Rotate the exposed secret in the secret manager and deploy the replacement.
 3. Revoke affected API keys/sessions where applicable; rotate database credentials if exposed.
-4. For webhook/GitHub signing keys, coordinate receiver secret replacement and test signature verification. For `OGNIVAR_IDENTITY_TOKEN_KEY`, rotate after draining or expiring queued identity emails, update API and worker together, and verify new verification/reset messages; existing token hashes remain redeemable until expiry.
+4. For webhook/GitHub signing keys, coordinate receiver secret replacement and test signature verification. For `OGNIVAR_IDENTITY_TOKEN_KEY`, rotate after draining or expiring queued identity emails, update API and worker together, and verify new verification/reset messages; existing token hashes remain redeemable until expiry. For `OGNIVAR_MFA_ENCRYPTION_KEY` or `OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS`, rotate, treat TOTP secrets encrypted under the exposed key as exposed and coordinate user re-enrollment; there is no automatic re-encryption or administrative MFA reset.
 5. Review audit events and centralised logs without copying secret values into the incident record.
 6. Record exposure window, affected tenants/resources and corrective action.
 
@@ -195,7 +212,8 @@ Escalation steps are logical events, not delivery guarantees. The webhook outbox
 - Prefer rolling back the application image to the previous immutable digest when the database schema remains backward-compatible.
 - Check migration compatibility before rolling back application code.
 - Do not run alembic downgrade as an automatic rollback. A migration may have removed or transformed data.
-- If the schema change is not backward-compatible, use the migration-specific recovery plan and a verified backup/PITR restore to a new database.
+- For Milestone 7.5 specifically, downgrading revision `0021_multi_factor_authentication` drops only the MFA tables, but rolling API code back to a pre-7.5 release while MFA-enabled users exist removes MFA enforcement because the older code ignores MFA tables and issues password-only sessions. Treat such a rollback as a security-impacting change with explicit review; do not use it as an MFA bypass.
+- If the schema change is not backward-compatible, use the migration-specific recovery plan and a verified backup/PITR restore to a new database. When restoring a database containing MFA data, restore matching MFA encryption key material separately from its secret-manager backup; otherwise key-dependent MFA operations fail closed with HTTP 503.
 - Record old/new image digests, schema revisions, restore point and operator.
 
 ## Monitoring and alert ownership
@@ -367,4 +385,5 @@ For each release or restore drill, record:
 - Backup/PITR reference and restore verification.
 - Ingress/rate-limit/egress verification results.
 - Health/readiness and synthetic-check results.
+- MFA migration, key/backup separation and verification results when MFA is enabled or rotated.
 - Incidents, follow-up actions and approval to proceed.
