@@ -234,15 +234,20 @@ generic MFA 503 described above.
 
 | Endpoint | Request | Result and notable statuses |
 | --- | --- | --- |
-| `POST /api/v1/auth/mfa/enrollment` | none | Starts or replaces a pending TOTP enrollment. Returns `secret`, `otpauth_uri`, `algorithm: "SHA1"`, `digits: 6`, `period_seconds: 30`. Existing confirmed MFA returns 409 `Multi-factor authentication is already enabled`. Starting again while pending replaces the pending secret and invalidates the old pending secret. Audits `mfa.enrollment_started`. |
-| `POST /api/v1/auth/mfa/enrollment/confirm` | `{"code": "..."}` | Requires a pending enrollment and an unused TOTP code. Confirms MFA and returns `mfa_enabled: true`, `enabled_at`, the ten plaintext `recovery_codes` once, and `remaining_recovery_codes`. No pending enrollment returns 409 `MFA enrollment has not been started`; already enabled returns 409; invalid/reused code returns 400 `Invalid authentication code`. Audits `mfa.enabled`. |
+| `POST /api/v1/auth/mfa/enrollment` | `{"password": "..."}` | Requires fresh password verification (401 `Invalid credentials` otherwise) before creating or replacing a pending TOTP enrollment. Returns `secret`, `otpauth_uri`, `algorithm: "SHA1"`, `digits: 6`, `period_seconds: 30`. Existing confirmed MFA returns 409 `Multi-factor authentication is already enabled`. Starting again while pending replaces the pending secret and invalidates the old pending secret. Audits `mfa.enrollment_started`. |
+| `POST /api/v1/auth/mfa/enrollment/confirm` | `{"password": "...", "code": "..."}` | Requires fresh password verification and a pending enrollment with an unused TOTP code. Confirms MFA, creates recovery codes, and revokes every existing session belonging to the user in the same transaction. The current session is revoked too; the user must sign in again using MFA. Returns `mfa_enabled: true`, `enabled_at`, the ten plaintext `recovery_codes` once, and `remaining_recovery_codes`. No pending enrollment returns 409; already enabled returns 409; invalid/reused code returns 400. Audits `mfa.enabled` with the number of revoked sessions. |
 | `GET /api/v1/auth/mfa/status` | none | Returns `enabled`, `enabled_at`, `pending_enrollment` and `recovery_codes_remaining`. Never returns secrets or recovery codes. |
 | `POST /api/v1/auth/mfa/recovery-codes/regenerate` | `{"password": "...", "code": "..."}` | Verifies the current password (401 `Invalid credentials` otherwise) and a current, unused TOTP code only. Replaces all recovery codes and returns the new ten codes once with the original `enabled_at`. Not enabled returns 409 `Multi-factor authentication is not enabled`; invalid code returns 400. Audits `mfa.recovery_codes_regenerated`. |
-| `POST /api/v1/auth/mfa/disable` | `{"password": "...", "code": "..."}` | Verifies the current password (401 `Invalid credentials` otherwise) and either TOTP or a recovery code. Deletes the confirmed credential and recovery codes, revokes outstanding MFA login challenges, and returns `IdentityActionOut` with a generic detail. Not enabled returns 409; invalid code returns 400. Audits `mfa.disabled` with the method and revoked challenge count. Existing bearer sessions are **not** revoked by enable, confirm, regeneration or disable. |
+| `POST /api/v1/auth/mfa/disable` | `{"password": "...", "code": "..."}` | Verifies the current password (401 `Invalid credentials` otherwise) and either TOTP or a recovery code. Deletes the confirmed credential and recovery codes, revokes outstanding MFA login challenges, and returns `IdentityActionOut` with a generic detail. Not enabled returns 409; invalid code returns 400. Audits `mfa.disabled` with the method and revoked challenge count. |
 
-Pending enrollment does not enable MFA and does not change password-only login
-until confirmation. There is no endpoint to cancel a pending enrollment; starting
-enrollment again replaces its pending secret.
+Both enrollment-start and enrollment-confirm operations require fresh password
+verification in addition to the authenticated user session. This prevents a
+stolen session alone from registering an attacker-controlled authenticator.
+Successful confirmation revokes all existing sessions for that global user
+account atomically with MFA activation and recovery-code creation. Other users\x27
+sessions are unaffected. Pending enrollment does not enable MFA and does not
+change password-only login until confirmation. There is no endpoint to cancel a
+pending enrollment; starting enrollment again replaces its pending secret.
 
 ## Rate limiting
 
@@ -280,7 +285,7 @@ TOTP codes or recovery codes.
 | Event | Target | Details |
 | --- | --- | --- |
 | `mfa.enrollment_started` | user | `{"method": "totp"}` |
-| `mfa.enabled` | user | `{"method": "totp", "recovery_code_count": 10}` |
+| `mfa.enabled` | user | `{"method": "totp", "recovery_code_count": 10, "sessions_revoked": <count>}` |
 | `mfa.login_challenge_issued` | user | Expiry timestamp and `["totp", "recovery_code"]` methods |
 | `mfa.login_verified` | user | `{"method": "totp"}` or `{"method": "recovery_code"}` |
 | `identity.session_created` | user session | After MFA verify: role, `"mfa": true` and `mfa_method` |
