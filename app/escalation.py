@@ -74,7 +74,6 @@ def current_on_call_member(
     return {
         "user_id": user.id,
         "display_name": user.display_name,
-        "email": user.email,
         "position": member.position,
         "rotation_started_at": rotation_started_at,
         "rotation_ends_at": rotation_ends_at,
