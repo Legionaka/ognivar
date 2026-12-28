@@ -38,6 +38,9 @@ from app.schemas import (
 router = APIRouter(prefix="/api/v1", tags=["identity"])
 password_hasher = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=2, type=Type.ID)
 SESSION_LIFETIME = timedelta(hours=12)
+
+# Fixed-cost Argon2id verification for nonexistent or disabled accounts.
+DUMMY_PASSWORD_HASH = "$argon2id$v=19$m=65536,t=3,p=2$mYmNDq0Qssi9iMhgFFjNuw$JHXOyK5kW0Tv6rFavEyDpyWMC9gsyX0iH7L4u78DvXU"
 INVITATION_LIFETIME = timedelta(hours=72)
 
 
@@ -268,9 +271,13 @@ def login(payload: LoginRequest, db: Session = Depends(get_session)) -> AuthSess
         select(Organization).where(Organization.slug == payload.organization_slug)
     )
     user = db.scalar(select(User).where(User.email == str(payload.email).lower()))
-    if organization is None or user is None or user.disabled_at is not None:
-        raise _invalid_credentials()
-    if not _verify_password(user.password_hash, payload.password):
+
+    # Always perform one Argon2id verification, even when the account or tenant
+    # does not exist. This keeps the expensive password-check path comparable.
+    usable_user = user is not None and user.disabled_at is None
+    password_hash = user.password_hash if usable_user else DUMMY_PASSWORD_HASH
+    password_valid = _verify_password(password_hash, payload.password)
+    if organization is None or not usable_user or not password_valid:
         raise _invalid_credentials()
 
     membership = db.scalar(
