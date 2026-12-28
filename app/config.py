@@ -122,11 +122,13 @@ def _trusted_proxy_hosts() -> str:
         raise ValueError("OGNIVAR_TRUSTED_PROXY_HOSTS must not contain '*'")
     for host in hosts:
         try:
-            ipaddress.ip_network(host, strict=False)
+            network = ipaddress.ip_network(host, strict=False)
         except ValueError as exc:
             raise ValueError(
                 "OGNIVAR_TRUSTED_PROXY_HOSTS entries must be valid IP addresses or CIDRs"
             ) from exc
+        if network.prefixlen == 0:
+            raise ValueError("OGNIVAR_TRUSTED_PROXY_HOSTS must not trust an entire address family")
     return ",".join(dict.fromkeys(hosts))
 
 
