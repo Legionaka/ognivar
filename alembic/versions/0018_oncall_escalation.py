@@ -205,10 +205,10 @@ def upgrade() -> None:
             ondelete="CASCADE",
         ),
         sa.ForeignKeyConstraint(
-            ["policy_id", "organization_id"],
+            ["organization_id", "policy_id"],
             [
-                "incident_escalation_policies.id",
                 "incident_escalation_policies.organization_id",
+                "incident_escalation_policies.id",
             ],
             name="fk_incident_escalations_policy_tenant",
             ondelete="RESTRICT",
