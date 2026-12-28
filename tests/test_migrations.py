@@ -135,6 +135,19 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
                     "WHERE type = 'table' AND name = 'slo_alert_policies'"
                 )
             ).scalar_one()
+            on_call_tables = {
+                table_name: connection.execute(
+                    text("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = :name"),
+                    {"name": table_name},
+                ).scalar_one()
+                for table_name in (
+                    "on_call_schedules",
+                    "on_call_schedule_members",
+                    "incident_escalation_policies",
+                    "incident_escalation_steps",
+                    "incident_escalations",
+                )
+            }
             notification_delivery_columns = {
                 row[1]
                 for row in connection.execute(text("PRAGMA table_info(notification_deliveries)"))
@@ -195,6 +208,8 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
             "telemetry:write",
             "slos:read",
             "slos:write",
+            "oncall:read",
+            "oncall:manage",
         }
         assert users_exists == 1
         assert membership_exists == 1
@@ -203,6 +218,7 @@ def test_tenant_migration_preserves_existing_services(tmp_path, monkeypatch):
         assert webhook_endpoints_exists == 1
         assert notification_deliveries_exists == 1
         assert slo_alert_policies_exists == 1
+        assert set(on_call_tables.values()) == {1}
         assert "manual_retry_count" in notification_delivery_columns
         assert github_integrations_exists == 1
         assert github_deployments_exists == 1
@@ -285,6 +301,16 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
         assert "fk_incident_deployments_incident_tenant" in generated_sql
         assert "fk_incident_deployments_deployment_tenant" in generated_sql
         assert "deployment_correlated" in generated_sql
+        assert "0017_deployment_correlation -> 0018_oncall_escalation" in generated_sql
+        assert "CREATE TABLE on_call_schedules" in generated_sql
+        assert "CREATE TABLE on_call_schedule_members" in generated_sql
+        assert "CREATE TABLE incident_escalation_policies" in generated_sql
+        assert "CREATE TABLE incident_escalation_steps" in generated_sql
+        assert "CREATE TABLE incident_escalations" in generated_sql
+        assert "fk_on_call_schedule_members_membership_tenant" in generated_sql
+        assert "fk_incident_escalations_incident_tenant" in generated_sql
+        assert "oncall:read" in generated_sql
+        assert "oncall:manage" in generated_sql
 
         output.seek(0)
         output.truncate(0)
@@ -294,6 +320,7 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
         assert "'\"deployments:manage\"'::jsonb" in generated_sql
         assert "'\"telemetry:write\"'::jsonb" in generated_sql
         assert "'\"slos:write\"'::jsonb" in generated_sql
+        assert "'\"oncall:manage\"'::jsonb" in generated_sql
     finally:
         get_settings.cache_clear()
 
