@@ -44,7 +44,7 @@ jobs:
         run: |
           printf '%s' 'ci-promtool-check-token' > /tmp/ci_metrics_token
           chmod 644 /tmp/ci_metrics_token
-          docker run --rm --entrypoint promtool -v "${{ github.workspace }}/monitoring:/etc/prometheus:ro" -v "/tmp/ci_metrics_token:/etc/prometheus/secrets/metrics_token:ro" prom/prometheus:v3.2.1 check config /etc/prometheus/prometheus.yml
+          docker run --rm --entrypoint promtool -v "${{ github.workspace }}/monitoring:/etc/prometheus:ro" -v "/tmp/ci_metrics_token:/run/secrets/ognivar_metrics_token:ro" prom/prometheus:v3.2.1 check config /etc/prometheus/prometheus.yml
           docker run --rm --entrypoint promtool -v "${{ github.workspace }}/monitoring:/etc/prometheus:ro" prom/prometheus:v3.2.1 check rules /etc/prometheus/alerts/ognivar-alerts.yml
           docker run --rm --entrypoint promtool -v "${{ github.workspace }}/monitoring:/etc/prometheus:ro" prom/prometheus:v3.2.1 test rules /etc/prometheus/tests/ognivar-alerts.test.yml
           rm -f /tmp/ci_metrics_token

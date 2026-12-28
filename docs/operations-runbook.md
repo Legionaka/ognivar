@@ -271,12 +271,12 @@ export OGNIVAR_WORKER_METRICS_PORT='9101'
 docker compose --profile monitoring up -d
 ```
 
-`docker-compose.yml` mounts `monitoring/secrets/metrics_token` read-only to `/etc/prometheus/secrets/metrics_token`, configures `api` and `worker` with `OGNIVAR_METRICS_ALLOWED_HOSTS=127.0.0.1,::1,172.30.10.10`, and publishes no host ports on `worker`. Do not broaden `OGNIVAR_METRICS_ALLOWED_HOSTS` to `172.16.0.0/12` or commit `monitoring/secrets/metrics_token`.
+`docker-compose.yml` mounts `monitoring/secrets/metrics_token` read-only to `/run/secrets/ognivar_metrics_token`, configures `api` and `worker` with `OGNIVAR_METRICS_ALLOWED_HOSTS=127.0.0.1,::1,172.30.10.10`, and publishes no host ports on `worker`. Do not broaden `OGNIVAR_METRICS_ALLOWED_HOSTS` to `172.16.0.0/12` or commit `monitoring/secrets/metrics_token`.
 
 Validate configuration and synthetic alert rule tests locally (mounting a temporary token file for `promtool check config`):
 
 ```bash
-docker run --rm --entrypoint promtool -v "$PWD/monitoring:/etc/prometheus:ro" -v "$PWD/monitoring/secrets/metrics_token:/etc/prometheus/secrets/metrics_token:ro" prom/prometheus:v3.2.1 check config /etc/prometheus/prometheus.yml
+docker run --rm --entrypoint promtool -v "$PWD/monitoring:/etc/prometheus:ro" -v "$PWD/monitoring/secrets/metrics_token:/run/secrets/ognivar_metrics_token:ro" prom/prometheus:v3.2.1 check config /etc/prometheus/prometheus.yml
 docker run --rm --entrypoint promtool -v "$PWD/monitoring:/etc/prometheus:ro" prom/prometheus:v3.2.1 check rules /etc/prometheus/alerts/ognivar-alerts.yml
 docker run --rm --entrypoint promtool -v "$PWD/monitoring:/etc/prometheus:ro" prom/prometheus:v3.2.1 test rules /etc/prometheus/tests/ognivar-alerts.test.yml
 ```

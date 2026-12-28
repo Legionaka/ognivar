@@ -1,7 +1,7 @@
 # Minimal Prometheus configuration for OGNIVAR Monitor.
 # Compatible with Docker Compose `--profile monitoring` and controlled private-network deployments.
 # Do NOT commit production credentials. Provide the bearer token via a read-only mounted secret
-# file at /etc/prometheus/secrets/metrics_token (see docs/operations-runbook.md).
+# file at /run/secrets/ognivar_metrics_token (see docs/operations-runbook.md).
 
 global:
   scrape_interval: 15s
@@ -18,7 +18,7 @@ scrape_configs:
     scrape_timeout: 10s
     authorization:
       type: Bearer
-      credentials_file: /etc/prometheus/secrets/metrics_token
+      credentials_file: /run/secrets/ognivar_metrics_token
     static_configs:
       - targets: ["api:8000"]
 
@@ -28,6 +28,6 @@ scrape_configs:
     scrape_timeout: 10s
     authorization:
       type: Bearer
-      credentials_file: /etc/prometheus/secrets/metrics_token
+      credentials_file: /run/secrets/ognivar_metrics_token
     static_configs:
       - targets: ["worker:9101"]

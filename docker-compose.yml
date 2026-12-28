@@ -87,7 +87,7 @@ services:
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./monitoring/alerts:/etc/prometheus/alerts:ro
-      - ${OGNIVAR_PROMETHEUS_TOKEN_FILE:-./monitoring/secrets/metrics_token}:/etc/prometheus/secrets/metrics_token:ro
+      - ${OGNIVAR_PROMETHEUS_TOKEN_FILE:-./monitoring/secrets/metrics_token}:/run/secrets/ognivar_metrics_token:ro
       - ognivar_prometheus_data:/prometheus
     ports:
       - "127.0.0.1:9090:9090"
