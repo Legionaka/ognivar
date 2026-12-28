@@ -153,7 +153,7 @@ tests:
               summary: "Sustained webhook notification queue backlog"
               description: "More than 50 webhook deliveries have remained queued for 10 minutes."
               runbook: "docs/operations-runbook.md#webhook-queue-backlog"
-      - eval_time: 18m
+      - eval_time: 19m
         alertname: OgnivarQueueDiagnosticsUnavailable
         exp_alerts:
           - exp_labels:

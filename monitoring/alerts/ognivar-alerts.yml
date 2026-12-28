@@ -127,7 +127,7 @@ groups:
       - alert: OgnivarWebhookQueueBacklog
         expr: |
           ognivar_queue_diagnostics_available == 1
-          and ognivar_queue_pending_jobs{category="webhook_notification"} > 50
+          and on(instance) ognivar_queue_pending_jobs{category="webhook_notification"} > 50
         for: 10m
         labels:
           severity: warning
@@ -139,7 +139,7 @@ groups:
       - alert: OgnivarQueueOldestPendingAgeHigh
         expr: |
           ognivar_queue_diagnostics_available == 1
-          and ognivar_queue_oldest_pending_age_seconds > 300
+          and on(instance) ognivar_queue_oldest_pending_age_seconds > 300
         for: 5m
         labels:
           severity: warning
@@ -169,7 +169,7 @@ groups:
       - alert: OgnivarDeadNotificationDeliveriesPresent
         expr: |
           ognivar_queue_diagnostics_available == 1
-          and increase(ognivar_notification_deliveries_dead[15m]) > 0
+          and on(instance) increase(ognivar_notification_deliveries_dead[15m]) > 0
         for: 5m
         labels:
           severity: warning
@@ -181,7 +181,7 @@ groups:
       - alert: OgnivarQueueExpiredLeases
         expr: |
           ognivar_queue_diagnostics_available == 1
-          and ognivar_queue_expired_leases > 0
+          and on(instance) ognivar_queue_expired_leases > 0
         for: 5m
         labels:
           severity: warning
