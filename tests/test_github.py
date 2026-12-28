@@ -260,7 +260,6 @@ def test_github_deployment_payload_validation_and_disabled_integration(client, m
     assert response.status_code == 404
 
 
-
 def test_deployment_webhook_correlates_to_existing_incident_and_detail_apis(
     client, session_factory, monkeypatch
 ):
