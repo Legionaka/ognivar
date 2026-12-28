@@ -1,6 +1,6 @@
 # Incident detection thresholds and flapping protection
 
-**Status:** Implemented in Alembic revision `0016_incident_detection_thresholds`.
+**Status:** Implemented in Alembic revision `0016_incident_detection`.
 
 ## Per-service settings
 

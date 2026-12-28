@@ -4,7 +4,7 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "0016_incident_detection_thresholds"
+revision = "0016_incident_detection"
 down_revision = "0015_application_rate_limits"
 branch_labels = None
 depends_on = None

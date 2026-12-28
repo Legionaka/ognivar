@@ -275,7 +275,7 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
         assert "slos:read" in generated_sql
         assert "slos:write" in generated_sql
         assert "ck_service_level_objectives_latency_threshold" in generated_sql
-        assert "0015_application_rate_limits -> 0016_incident_detection_thresholds" in generated_sql
+        assert "0015_application_rate_limits -> 0016_incident_detection" in generated_sql
         assert "ck_services_failure_threshold_range" in generated_sql
         assert "ck_services_recovery_threshold_range" in generated_sql
         assert "ck_services_flapping_state_consistent" in generated_sql
