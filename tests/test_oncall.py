@@ -145,6 +145,22 @@ def test_on_call_schedule_resolves_rotation_member_and_updates_member_order(
 
 def test_on_call_schedule_rejects_non_member_and_is_tenant_scoped(client, session_factory):
     user_id = _create_users(session_factory, count=1)[0]
+    limited_key = client.post(
+        "/api/v1/api-keys",
+        json={"name": "On-call read only", "scopes": ["oncall:read"]},
+    )
+    assert limited_key.status_code == 201, limited_key.text
+    forbidden = client.post(
+        "/api/v1/on-call/schedules",
+        headers={"X-API-Key": limited_key.json()["key"]},
+        json={
+            "name": "Read-only cannot manage",
+            "rotation_interval_seconds": 604800,
+            "member_user_ids": [user_id],
+        },
+    )
+    assert forbidden.status_code == 403
+
     invalid = client.post(
         "/api/v1/on-call/schedules",
         json={
