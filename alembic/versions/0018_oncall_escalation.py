@@ -12,10 +12,59 @@ branch_labels = None
 depends_on = None
 
 def _update_legacy_oncall_scopes(add: bool) -> None:
+    context = op.get_context()
+    if context.as_sql:
+        if context.dialect.name != "postgresql":
+            raise RuntimeError("Offline on-call scope migration requires the PostgreSQL dialect.")
+        if add:
+            op.execute(
+                sa.text(
+                    """
+                    UPDATE api_keys
+                    SET scopes = (
+                        api_keys.scopes::jsonb || COALESCE(
+                            (
+                                SELECT jsonb_agg(to_jsonb(missing.scope) ORDER BY missing.ordinal)
+                                FROM unnest(ARRAY['oncall:manage', 'oncall:read']::text[])
+                                    WITH ORDINALITY AS missing(scope, ordinal)
+                                WHERE NOT (
+                                    api_keys.scopes::jsonb
+                                    @> jsonb_build_array(missing.scope)
+                                )
+                            ),
+                            '[]'::jsonb
+                        )
+                    )::json
+                    WHERE api_keys.scopes::jsonb @>
+                        '["monitor:read", "monitor:write", "keys:manage"]'::jsonb
+                    """
+                )
+            )
+        else:
+            op.execute(
+                sa.text(
+                    """
+                    UPDATE api_keys
+                    SET scopes = (
+                        SELECT COALESCE(
+                            jsonb_agg(existing.scope ORDER BY existing.ordinal), '[]'::jsonb
+                        )
+                        FROM jsonb_array_elements(api_keys.scopes::jsonb)
+                            WITH ORDINALITY AS existing(scope, ordinal)
+                        WHERE existing.scope NOT IN (
+                            '"oncall:read"'::jsonb,
+                            '"oncall:manage"'::jsonb
+                        )
+                    )::json
+                    """
+                )
+            )
+        return
+
     connection = op.get_bind()
     api_keys = sa.table(
         "api_keys",
-        sa.column("id", sa.String()),
+        sa.column("id", sa.String(36)),
         sa.column("scopes", sa.JSON()),
     )
     broad_scopes = {"monitor:read", "monitor:write", "keys:manage"}
