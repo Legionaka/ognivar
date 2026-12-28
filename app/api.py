@@ -48,6 +48,7 @@ from app.models import (
     WebhookEndpoint,
 )
 from app.notifications import derive_signing_secret, enqueue_incident_event
+from app.oncall_api import router as oncall_router
 from app.rate_limiting import consume_rate_limit, get_rate_limit_policy
 from app.reliability import build_reliability_overview
 from app.schemas import (
@@ -104,7 +105,6 @@ from app.schemas import (
 from app.sli import calculate_sli
 from app.status_pages import router as status_pages_router
 from app.telemetry import router as telemetry_router
-from app.oncall_api import router as oncall_router
 
 FULL_SCOPES = sorted(API_KEY_SCOPES)
 MAX_MANUAL_NOTIFICATION_RETRIES = 3
