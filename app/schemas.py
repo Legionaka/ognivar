@@ -720,10 +720,34 @@ class IncidentEventOut(BaseModel):
     id: str
     service_check_id: str | None
     actor_user_id: str | None
-    event_type: Literal["opened", "acknowledged", "resolved"]
+    event_type: Literal["opened", "acknowledged", "resolved", "deployment_correlated"]
     message: str
     details: dict
     created_at: datetime
+
+
+class CorrelatedDeploymentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    github_deployment_id: str
+    repository: str
+    sha: str | None
+    ref: str | None
+    environment: str | None
+    state: Literal["queued", "pending", "in_progress", "success", "failure", "error", "inactive"]
+    target_url: str | None
+    environment_url: str | None
+    github_created_at: datetime | None
+    github_updated_at: datetime | None
+
+
+class IncidentDeploymentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    correlation_type: Literal["preceding", "during"]
+    correlated_at: datetime
+    deployment: CorrelatedDeploymentOut
 
 
 class IncidentOut(BaseModel):
@@ -744,8 +768,17 @@ class IncidentOut(BaseModel):
     updated_at: datetime
 
 
+class DeploymentIncidentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    correlation_type: Literal["preceding", "during"]
+    correlated_at: datetime
+    incident: IncidentOut
+
+
 class IncidentDetailOut(IncidentOut):
     events: list[IncidentEventOut]
+    deployments: list[IncidentDeploymentOut]
 
 
 PostmortemStatus = Literal["draft", "published"]
@@ -1119,6 +1152,7 @@ class GitHubDeploymentOut(BaseModel):
 
 class GitHubDeploymentDetailOut(GitHubDeploymentOut):
     events: list[GitHubDeploymentEventOut]
+    incidents: list[DeploymentIncidentOut]
 
 
 class GitHubWebhookAcceptedOut(BaseModel):
