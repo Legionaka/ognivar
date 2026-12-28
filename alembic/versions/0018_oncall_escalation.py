@@ -1,5 +1,7 @@
 """Add on-call rotations and timed incident escalation."""
 
+import json
+
 import sqlalchemy as sa
 
 from alembic import op
@@ -8,6 +10,32 @@ revision = "0018_oncall_escalation"
 down_revision = "0017_deployment_correlation"
 branch_labels = None
 depends_on = None
+
+def _update_legacy_oncall_scopes(add: bool) -> None:
+    connection = op.get_bind()
+    api_keys = sa.table(
+        "api_keys",
+        sa.column("id", sa.String()),
+        sa.column("scopes", sa.JSON()),
+    )
+    broad_scopes = {"monitor:read", "monitor:write", "keys:manage"}
+    oncall_scopes = {"oncall:read", "oncall:manage"}
+    for row in connection.execute(sa.select(api_keys.c.id, api_keys.c.scopes)):
+        scopes = row.scopes
+        if isinstance(scopes, str):
+            scopes = json.loads(scopes)
+        current = list(scopes or [])
+        current_set = set(current)
+        if add and broad_scopes.issubset(current_set):
+            current.extend(scope for scope in sorted(oncall_scopes) if scope not in current_set)
+        elif not add and broad_scopes.issubset(current_set):
+            current = [scope for scope in current if scope not in oncall_scopes]
+        else:
+            continue
+        connection.execute(
+            sa.update(api_keys).where(api_keys.c.id == row.id).values(scopes=current)
+        )
+
 
 
 def upgrade() -> None:
@@ -235,6 +263,8 @@ def upgrade() -> None:
             "'escalation_started', 'escalated', 'escalation_cancelled', 'escalation_completed')",
         )
 
+    _update_legacy_oncall_scopes(add=True)
+
 
 def downgrade() -> None:
     op.execute(
@@ -277,3 +307,5 @@ def downgrade() -> None:
     op.drop_index("ix_on_call_schedules_organization_enabled", table_name="on_call_schedules")
     op.drop_index("uq_on_call_schedules_organization_id", table_name="on_call_schedules")
     op.drop_table("on_call_schedules")
+
+    _update_legacy_oncall_scopes(add=False)
