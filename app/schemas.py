@@ -28,6 +28,8 @@ APIKeyScope = Literal[
     "telemetry:write",
     "slos:read",
     "slos:write",
+    "oncall:read",
+    "oncall:manage",
 ]
 OrganizationRole = Literal["owner", "admin", "member", "viewer"]
 SLOIndicatorType = Literal["availability", "latency"]
@@ -720,7 +722,16 @@ class IncidentEventOut(BaseModel):
     id: str
     service_check_id: str | None
     actor_user_id: str | None
-    event_type: Literal["opened", "acknowledged", "resolved", "deployment_correlated"]
+    event_type: Literal[
+        "opened",
+        "acknowledged",
+        "resolved",
+        "deployment_correlated",
+        "escalation_started",
+        "escalated",
+        "escalation_cancelled",
+        "escalation_completed",
+    ]
     message: str
     details: dict
     created_at: datetime
@@ -776,9 +787,26 @@ class DeploymentIncidentOut(BaseModel):
     incident: IncidentOut
 
 
+class IncidentEscalationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    policy_id: str | None
+    status: Literal["active", "completed", "cancelled"]
+    current_step_number: int
+    next_escalation_at: datetime | None
+    last_escalated_at: datetime | None
+    completed_at: datetime | None
+    cancelled_at: datetime | None
+    cancellation_reason: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
 class IncidentDetailOut(IncidentOut):
     events: list[IncidentEventOut]
     deployments: list[IncidentDeploymentOut]
+    escalation: IncidentEscalationOut | None = None
 
 
 PostmortemStatus = Literal["draft", "published"]
@@ -944,6 +972,7 @@ WebhookEventType = Literal[
     "incident.opened",
     "incident.acknowledged",
     "incident.resolved",
+    "incident.escalated",
     "slo.alert.firing",
     "slo.alert.resolved",
 ]
@@ -1079,6 +1108,166 @@ class SLODeliveryAnalyticsOut(BaseModel):
     retried_deliveries: int
     extra_attempts: int
     manual_retries: int
+
+
+
+
+class OnCallScheduleCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: StrictStr = Field(min_length=2, max_length=120)
+    rotation_interval_seconds: int = Field(default=604800, ge=3600, le=2678400, strict=True)
+    rotation_starts_at: datetime | None = None
+    member_user_ids: list[StrictStr] = Field(min_length=1, max_length=25)
+
+    @field_validator("name")
+    @classmethod
+    def clean_on_call_schedule_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("On-call schedule name cannot be blank")
+        return cleaned
+
+    @field_validator("member_user_ids")
+    @classmethod
+    def unique_on_call_members(cls, value: list[str]) -> list[str]:
+        if len(value) != len(set(value)):
+            raise ValueError("On-call schedule members must be unique")
+        return value
+
+
+class OnCallScheduleUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: StrictStr | None = Field(default=None, min_length=2, max_length=120)
+    rotation_interval_seconds: int | None = Field(
+        default=None, ge=3600, le=2678400, strict=True
+    )
+    rotation_starts_at: datetime | None = None
+    enabled: bool | None = None
+    member_user_ids: list[StrictStr] | None = Field(default=None, min_length=1, max_length=25)
+
+    @field_validator("name")
+    @classmethod
+    def clean_on_call_schedule_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("On-call schedule name cannot be blank")
+        return cleaned
+
+    @field_validator("member_user_ids")
+    @classmethod
+    def unique_on_call_members(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None and len(value) != len(set(value)):
+            raise ValueError("On-call schedule members must be unique")
+        return value
+
+    @model_validator(mode="after")
+    def validate_update(self):
+        if not self.model_fields_set:
+            raise ValueError("An on-call schedule update must include at least one field")
+        if any(getattr(self, field) is None for field in self.model_fields_set):
+            raise ValueError("On-call schedule fields cannot be cleared")
+        return self
+
+
+class OnCallScheduleMemberOut(BaseModel):
+    user_id: str
+    display_name: str
+    email: str
+    position: int
+
+
+class OnCallCurrentUserOut(BaseModel):
+    user_id: str
+    display_name: str
+    email: str
+    position: int
+    rotation_started_at: datetime
+    rotation_ends_at: datetime
+
+
+class OnCallScheduleOut(BaseModel):
+    id: str
+    name: str
+    rotation_interval_seconds: int
+    rotation_starts_at: datetime
+    enabled: bool
+    members: list[OnCallScheduleMemberOut]
+    current_on_call: OnCallCurrentUserOut | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class IncidentEscalationStepCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    schedule_id: StrictStr = Field(min_length=1, max_length=36)
+    delay_seconds: int = Field(default=0, ge=0, le=604800, strict=True)
+
+
+class IncidentEscalationStepOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    schedule_id: str
+    step_number: int
+    delay_seconds: int
+
+
+class IncidentEscalationPolicyCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: StrictStr = Field(min_length=2, max_length=120)
+    enabled: bool = True
+    steps: list[IncidentEscalationStepCreate] = Field(min_length=1, max_length=10)
+
+    @field_validator("name")
+    @classmethod
+    def clean_escalation_policy_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Escalation policy name cannot be blank")
+        return cleaned
+
+
+class IncidentEscalationPolicyUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: StrictStr | None = Field(default=None, min_length=2, max_length=120)
+    enabled: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def clean_escalation_policy_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Escalation policy name cannot be blank")
+        return cleaned
+
+    @model_validator(mode="after")
+    def validate_update(self):
+        if not self.model_fields_set:
+            raise ValueError("An escalation policy update must include at least one field")
+        if any(getattr(self, field) is None for field in self.model_fields_set):
+            raise ValueError("Escalation policy fields cannot be cleared")
+        return self
+
+
+class IncidentEscalationPolicyOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    service_id: str
+    name: str
+    enabled: bool
+    steps: list[IncidentEscalationStepOut]
+    created_at: datetime
+    updated_at: datetime
 
 
 class GitHubIntegrationCreate(BaseModel):
