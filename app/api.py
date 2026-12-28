@@ -276,6 +276,7 @@ def create_app() -> FastAPI:
         description="Multi-tenant application health monitoring and reliability API.",
     )
     application.state.rate_limit_session_factory = SessionLocal
+
     @application.middleware("http")
     async def sensitive_route_rate_limit(request: Request, call_next):
         policy = get_rate_limit_policy(request.method, request.url.path)
