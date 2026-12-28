@@ -60,6 +60,16 @@ def configure_logging(service: str) -> None:
     for handler in root.handlers:
         handler.setFormatter(JsonLogFormatter())
     root.setLevel(logging.INFO)
+    # Explicitly enable the application logger namespace. A host or test runner may
+    # have configured these loggers with a restrictive level or disabled flag; the
+    # root logger level alone does not override either setting on child loggers.
+    application_logger = logging.getLogger("ognivar")
+    application_logger.setLevel(logging.INFO)
+    application_logger.disabled = False
+    api_logger = logging.getLogger("ognivar.api")
+    api_logger.setLevel(logging.INFO)
+    api_logger.disabled = False
+    api_logger.propagate = True
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
     logging.getLogger("ognivar").info(
         "logging_configured", extra={"event": "logging.configured", "service": service}
