@@ -13,6 +13,7 @@ from sqlalchemy.orm import sessionmaker
 from app.config import get_settings
 from app.database import SessionLocal
 from app.deployment_correlation import correlate_recent_deployments_to_incident
+from app.escalation import cancel_incident_escalation, process_one_escalation, start_incident_escalation
 from app.models import AuditEvent, CheckJob, Incident, IncidentEvent, Service, ServiceCheck
 from app.monitor import CheckResult, check_url
 from app.notification_worker import process_one_notification
@@ -30,6 +31,7 @@ class WorkerRunSummary:
     scheduled_checks: int
     processed_check_jobs: int
     processed_notifications: int
+    processed_escalations: int
     evaluated_slo_alert_policies: int
     elapsed_seconds: float
     time_budget_exhausted: bool
@@ -238,6 +240,7 @@ def process_one_job(
                                 active_incident,
                                 finished_at,
                             )
+                            start_incident_escalation(session, active_incident, finished_at)
                             session.add(
                                 AuditEvent(
                                     organization_id=service.organization_id,
@@ -267,6 +270,12 @@ def process_one_job(
                     active_incident.resolved_at = finished_at
                     active_incident.resolution_check_id = check.id
                     active_incident.updated_at = finished_at
+                    cancel_incident_escalation(
+                        session,
+                        active_incident,
+                        finished_at,
+                        "incident_resolved",
+                    )
                     enqueue_incident_event(
                         session,
                         active_incident,
@@ -339,12 +348,18 @@ def run_once(
     *,
     max_check_jobs: int = 10,
     max_notification_jobs: int = 10,
+    max_escalation_jobs: int = 10,
     max_slo_alert_policies: int = 10,
     max_runtime_seconds: float = 45.0,
     checker: Callable[[str, float], CheckResult] = check_url,
 ) -> WorkerRunSummary:
     """Schedule due checks and process bounded batches without entering a polling loop."""
-    if max_check_jobs < 0 or max_notification_jobs < 0 or max_slo_alert_policies < 0:
+    if (
+        max_check_jobs < 0
+        or max_notification_jobs < 0
+        or max_escalation_jobs < 0
+        or max_slo_alert_policies < 0
+    ):
         raise ValueError("Worker job limits must be zero or greater")
     if max_runtime_seconds <= 0:
         raise ValueError("Worker runtime budget must be greater than zero")
@@ -369,6 +384,7 @@ def run_once(
     scheduled_checks = schedule_due_checks(session_factory, settings.max_check_batch)
     processed_check_jobs = 0
     processed_notifications = 0
+    processed_escalations = 0
 
     while time.monotonic() < deadline:
         made_progress = False
@@ -381,6 +397,15 @@ def run_once(
             )
             if processed:
                 processed_check_jobs += 1
+                made_progress = True
+
+        if time.monotonic() >= deadline:
+            break
+
+        if processed_escalations < max_escalation_jobs:
+            processed = process_one_escalation(session_factory)
+            if processed:
+                processed_escalations += 1
                 made_progress = True
 
         if time.monotonic() >= deadline:
@@ -403,6 +428,7 @@ def run_once(
         scheduled_checks=scheduled_checks,
         processed_check_jobs=processed_check_jobs,
         processed_notifications=processed_notifications,
+        processed_escalations=processed_escalations,
         evaluated_slo_alert_policies=evaluated_slo_alert_policies,
         elapsed_seconds=elapsed_seconds,
         time_budget_exhausted=elapsed_seconds >= max_runtime_seconds,
@@ -448,6 +474,9 @@ def run_forever(
             )
             if stop_event.is_set():
                 break
+            escalation_processed = process_one_escalation(session_factory)
+            if stop_event.is_set():
+                break
             notification_processed = process_one_notification(
                 session_factory, lease_seconds=settings.worker_lease_seconds
             )
@@ -461,7 +490,13 @@ def run_forever(
             stop_event.wait(settings.worker_poll_seconds)
             continue
 
-        if not scheduled and not evaluated and not processed and not notification_processed:
+        if (
+            not scheduled
+            and not evaluated
+            and not processed
+            and not notification_processed
+            and not escalation_processed
+        ):
             stop_event.wait(settings.worker_poll_seconds)
 
     logger.info("OGNIVAR Monitor worker stopped")
@@ -476,6 +511,7 @@ def main() -> None:
     )
     parser.add_argument("--max-check-jobs", type=int, default=10)
     parser.add_argument("--max-notification-jobs", type=int, default=10)
+    parser.add_argument("--max-escalation-jobs", type=int, default=10)
     parser.add_argument("--max-slo-alert-policies", type=int, default=10)
     parser.add_argument("--max-runtime-seconds", type=float, default=45.0)
     args = parser.parse_args()
@@ -499,16 +535,18 @@ def main() -> None:
     summary = run_once(
         max_check_jobs=args.max_check_jobs,
         max_notification_jobs=args.max_notification_jobs,
+        max_escalation_jobs=args.max_escalation_jobs,
         max_slo_alert_policies=args.max_slo_alert_policies,
         max_runtime_seconds=args.max_runtime_seconds,
     )
     logger.info(
         "One-shot worker finished: scheduled_checks=%s check_jobs=%s notifications=%s "
-        "slo_alert_policies=%s "
+        "escalations=%s slo_alert_policies=%s "
         "elapsed=%.2fs time_budget_exhausted=%s",
         summary.scheduled_checks,
         summary.processed_check_jobs,
         summary.processed_notifications,
+        summary.processed_escalations,
         summary.evaluated_slo_alert_policies,
         summary.elapsed_seconds,
         summary.time_budget_exhausted,
