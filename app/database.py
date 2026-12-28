@@ -13,20 +13,34 @@ class Base(DeclarativeBase):
 
 
 def build_engine(database_url: str | None = None):
-    url = normalize_database_url(database_url or get_settings().database_url)
+    settings = get_settings()
+    url = normalize_database_url(database_url or settings.database_url)
     parsed_url = make_url(url)
-    connect_args = {"check_same_thread": False} if parsed_url.get_backend_name() == "sqlite" else {}
+    backend = parsed_url.get_backend_name()
+    connect_args = {"check_same_thread": False} if backend == "sqlite" else {}
     engine_options = {"pool_pre_ping": True, "connect_args": connect_args}
 
-    if parsed_url.get_backend_name() == "postgresql":
-        if is_neon_pooled_url(url):
+    if backend == "postgresql":
+        # Bound connection establishment even when a database endpoint is degraded.
+        url = parsed_url.set(
+            query={
+                **parsed_url.query,
+                "connect_timeout": str(settings.database_connect_timeout_seconds),
+            }
+        )
+        if is_neon_pooled_url(url.render_as_string(hide_password=False)):
             # Neon already pools server connections through PgBouncer. Avoid
             # adding a second client-side pool in front of its transaction pooler.
             engine_options["poolclass"] = NullPool
         else:
-            # Keep direct/local PostgreSQL connections bounded and validate
-            # returned connections before reuse.
-            engine_options.update(pool_size=5, max_overflow=0)
+            # Keep direct/local PostgreSQL connections bounded and recycle
+            # long-lived connections before infrastructure idle timeouts.
+            engine_options.update(
+                pool_size=settings.database_pool_size,
+                max_overflow=settings.database_max_overflow,
+                pool_timeout=settings.database_pool_timeout_seconds,
+                pool_recycle=settings.database_pool_recycle_seconds,
+            )
 
     return create_engine(url, **engine_options)
 

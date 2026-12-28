@@ -13,12 +13,12 @@ Expected production topology:
 4. PostgreSQL/Neon database, reachable only from API, worker and the controlled migration job.
 5. Secret manager, centralised logs and backup/PITR service.
 
-The repository Compose files are development and deployment building blocks, not a complete production network perimeter. The Neon Compose API port is published on the host; firewall it to the ingress or change the bind for the selected topology before exposure.
+The repository Compose files are development and deployment building blocks, not a complete production network perimeter. The Neon Compose API port binds to host loopback by default. A same-host reverse proxy can connect to it; a containerised or remote ingress requires a private network path and explicit firewall rules. See [runtime hardening](runtime-hardening.md).
 
 ## Routine health checks
 
 - GET /health: process liveness only. A 200 response does not prove database connectivity or worker progress.
-- GET /ready: API readiness and a database SELECT 1. A 503 indicates the API cannot use its database.
+- GET /ready: API readiness and a database SELECT 1. A 503 indicates the API cannot use its database. The Neon Compose API health check uses this endpoint.
 - Worker: confirm the container is running, has not entered a restart loop and is processing due work. A running process alone does not prove queue progress.
 - Public status read model: query `/api/v1/public/status-pages/{slug}?window=24h` for an enabled page and verify disabled pages return 404.
 
@@ -63,7 +63,7 @@ After restore, verify the Alembic revision, key table counts, tenant ownership r
 
 For provider PITR, restore to a new branch/database first. Validate it before any controlled cutover. Never test restore procedures by overwriting production.
 
-See [security and operations hardening](security-operations-hardening.md) for login timing protection, account throttling, trusted-proxy configuration and executable logical backup/restore-drill scripts.
+See [security and operations hardening](security-operations-hardening.md) for login timing protection, account throttling, trusted-proxy configuration and executable logical backup/restore-drill scripts. See [runtime hardening](runtime-hardening.md) for startup validation, database pool settings, health checks and graceful shutdown.
 
 ## Incident response
 
