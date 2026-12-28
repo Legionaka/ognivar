@@ -337,14 +337,20 @@ def test_postgresql_offline_upgrade_generates_complete_chain(monkeypatch):
 
         output.seek(0)
         output.truncate(0)
+        command.downgrade(config, "head:0017_deployment_correlation", sql=True)
+        generated_sql = output.getvalue()
+        assert "jsonb_array_elements" in generated_sql
+        assert "'\"oncall:manage\"'::jsonb" in generated_sql
+        assert "'\"oncall:read\"'::jsonb" in generated_sql
+
+        output.seek(0)
+        output.truncate(0)
         command.downgrade(config, "0011_slo_alert_policies:0004_incidents", sql=True)
         generated_sql = output.getvalue()
         assert "jsonb_array_elements" in generated_sql
         assert "'\"deployments:manage\"'::jsonb" in generated_sql
         assert "'\"telemetry:write\"'::jsonb" in generated_sql
         assert "'\"slos:write\"'::jsonb" in generated_sql
-        assert "'\"oncall:manage\"'::jsonb" in generated_sql
-        assert "'\"oncall:read\"'::jsonb" in generated_sql
     finally:
         get_settings.cache_clear()
 
