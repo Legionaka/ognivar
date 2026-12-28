@@ -416,4 +416,3 @@ def get_public_status_page(
         services=public_services,
         incidents=incidents,
     )
-
