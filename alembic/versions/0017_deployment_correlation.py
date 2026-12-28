@@ -11,17 +11,18 @@ depends_on = None
 
 
 def upgrade() -> None:
-    with op.batch_alter_table("incidents") as batch_op:
-        batch_op.create_unique_constraint(
-            "uq_incidents_id_organization",
-            ["id", "organization_id"],
-        )
-
-    with op.batch_alter_table("github_deployments") as batch_op:
-        batch_op.create_unique_constraint(
-            "uq_github_deployments_id_organization",
-            ["id", "organization_id"],
-        )
+    op.create_index(
+        "uq_incidents_id_organization",
+        "incidents",
+        ["id", "organization_id"],
+        unique=True,
+    )
+    op.create_index(
+        "uq_github_deployments_id_organization",
+        "github_deployments",
+        ["id", "organization_id"],
+        unique=True,
+    )
 
     op.create_table(
         "incident_deployments",
@@ -91,8 +92,5 @@ def downgrade() -> None:
     )
     op.drop_table("incident_deployments")
 
-    with op.batch_alter_table("github_deployments") as batch_op:
-        batch_op.drop_constraint("uq_github_deployments_id_organization", type_="unique")
-
-    with op.batch_alter_table("incidents") as batch_op:
-        batch_op.drop_constraint("uq_incidents_id_organization", type_="unique")
+    op.drop_index("uq_github_deployments_id_organization", table_name="github_deployments")
+    op.drop_index("uq_incidents_id_organization", table_name="incidents")
