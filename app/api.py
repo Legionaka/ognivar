@@ -10,8 +10,8 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.auth import API_KEY_SCOPES, Principal, issue_api_key, require_bootstrap_key, require_scope
 from app.burn_rate import calculate_burn_rate
-from app.config import get_settings
 from app.communications import router as communications_router
+from app.config import get_settings
 from app.database import SessionLocal, get_session
 from app.deployment_correlation import correlate_deployment_to_recent_incidents
 from app.error_budget import calculate_error_budget

@@ -47,6 +47,8 @@ class IncidentUpdateCreate(BaseModel):
 
 
 class IncidentUpdateOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: str
     incident_id: str
     status: str
