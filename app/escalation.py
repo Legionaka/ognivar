@@ -11,7 +11,6 @@ from app.models import (
     Incident,
     IncidentEscalation,
     IncidentEscalationPolicy,
-    IncidentEscalationStep,
     IncidentEvent,
     OnCallSchedule,
     OnCallScheduleMember,
@@ -63,6 +62,8 @@ def current_on_call_member(
 
     anchor = _utc(schedule.rotation_starts_at)
     observed_at = _utc(observed_at)
+    if observed_at < anchor:
+        return None
     interval = schedule.rotation_interval_seconds
     elapsed = (observed_at - anchor).total_seconds()
     rotation_number = max(0, math.floor(elapsed / interval))
