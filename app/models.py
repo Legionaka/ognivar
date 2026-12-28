@@ -1217,11 +1217,6 @@ class OnCallSchedule(Base):
         cascade="all, delete-orphan",
         order_by="OnCallScheduleMember.position",
     )
-    escalation_steps: Mapped[list["IncidentEscalationStep"]] = relationship(
-        back_populates="schedule",
-        foreign_keys="IncidentEscalationStep.schedule_id",
-    )
-
 
 class OnCallScheduleMember(Base):
     __tablename__ = "on_call_schedule_members"
@@ -1308,8 +1303,6 @@ class IncidentEscalationPolicy(Base):
         cascade="all, delete-orphan",
         order_by="IncidentEscalationStep.step_number",
     )
-    executions: Mapped[list["IncidentEscalation"]] = relationship(back_populates="policy")
-
 
 class IncidentEscalationStep(Base):
     __tablename__ = "incident_escalation_steps"
@@ -1352,12 +1345,6 @@ class IncidentEscalationStep(Base):
     delay_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     policy: Mapped[IncidentEscalationPolicy] = relationship(back_populates="steps")
-    schedule: Mapped[OnCallSchedule] = relationship(
-        back_populates="escalation_steps",
-        foreign_keys=[organization_id, schedule_id],
-    )
-
-
 class IncidentEscalation(Base):
     __tablename__ = "incident_escalations"
     __table_args__ = (
@@ -1421,4 +1408,3 @@ class IncidentEscalation(Base):
     )
 
     incident: Mapped[Incident] = relationship(back_populates="escalation")
-    policy: Mapped[IncidentEscalationPolicy | None] = relationship(back_populates="executions")
