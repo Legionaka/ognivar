@@ -699,7 +699,7 @@ class Incident(Base):
             name="ck_incidents_status",
         ),
         CheckConstraint("failure_count >= 1", name="ck_incidents_failure_count"),
-        UniqueConstraint("id", "organization_id", name="uq_incidents_id_organization"),
+        Index("uq_incidents_id_organization", "id", "organization_id", unique=True),
         Index(
             "ix_incidents_organization_status_started",
             "organization_id",
@@ -1025,8 +1025,11 @@ class GitHubDeployment(Base):
             "github_deployment_id",
             name="uq_github_deployments_integration_deployment",
         ),
-        UniqueConstraint(
-            "id", "organization_id", name="uq_github_deployments_id_organization"
+        Index(
+            "uq_github_deployments_id_organization",
+            "id",
+            "organization_id",
+            unique=True,
         ),
         Index("ix_github_deployments_organization_created", "organization_id", "created_at"),
         Index("ix_github_deployments_service_created", "service_id", "created_at"),
