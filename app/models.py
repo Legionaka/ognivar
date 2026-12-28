@@ -699,6 +699,7 @@ class Incident(Base):
             name="ck_incidents_status",
         ),
         CheckConstraint("failure_count >= 1", name="ck_incidents_failure_count"),
+        UniqueConstraint("id", "organization_id", name="uq_incidents_id_organization"),
         Index(
             "ix_incidents_organization_status_started",
             "organization_id",
@@ -748,13 +749,18 @@ class Incident(Base):
         cascade="all, delete-orphan",
         order_by="IncidentEvent.created_at",
     )
+    deployments: Mapped[list["IncidentDeployment"]] = relationship(
+        back_populates="incident",
+        cascade="all, delete-orphan",
+        order_by="IncidentDeployment.correlated_at",
+    )
 
 
 class IncidentEvent(Base):
     __tablename__ = "incident_events"
     __table_args__ = (
         CheckConstraint(
-            "event_type IN ('opened', 'acknowledged', 'resolved')",
+            "event_type IN ('opened', 'acknowledged', 'resolved', 'deployment_correlated')",
             name="ck_incident_events_type",
         ),
         Index("ix_incident_events_incident_created", "incident_id", "created_at"),
@@ -1019,6 +1025,9 @@ class GitHubDeployment(Base):
             "github_deployment_id",
             name="uq_github_deployments_integration_deployment",
         ),
+        UniqueConstraint(
+            "id", "organization_id", name="uq_github_deployments_id_organization"
+        ),
         Index("ix_github_deployments_organization_created", "organization_id", "created_at"),
         Index("ix_github_deployments_service_created", "service_id", "created_at"),
     )
@@ -1064,6 +1073,11 @@ class GitHubDeployment(Base):
         cascade="all, delete-orphan",
         order_by="GitHubDeploymentEvent.received_at",
     )
+    incident_links: Mapped[list["IncidentDeployment"]] = relationship(
+        back_populates="deployment",
+        cascade="all, delete-orphan",
+        order_by="IncidentDeployment.correlated_at",
+    )
 
 
 class GitHubDeploymentEvent(Base):
@@ -1106,3 +1120,46 @@ class GitHubDeploymentEvent(Base):
     )
 
     deployment: Mapped[GitHubDeployment] = relationship(back_populates="events")
+class IncidentDeployment(Base):
+    """Tenant-safe association between an incident and a temporally related deployment."""
+
+    __tablename__ = "incident_deployments"
+    __table_args__ = (
+        CheckConstraint(
+            "correlation_type IN ('preceding', 'during')",
+            name="ck_incident_deployments_correlation_type",
+        ),
+        ForeignKeyConstraint(
+            ["incident_id", "organization_id"],
+            ["incidents.id", "incidents.organization_id"],
+            name="fk_incident_deployments_incident_tenant",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["deployment_id", "organization_id"],
+            ["github_deployments.id", "github_deployments.organization_id"],
+            name="fk_incident_deployments_deployment_tenant",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint(
+            "incident_id",
+            "deployment_id",
+            name="uq_incident_deployments_incident_deployment",
+        ),
+        Index("ix_incident_deployments_organization_incident", "organization_id", "incident_id"),
+        Index(
+            "ix_incident_deployments_organization_deployment",
+            "organization_id",
+            "deployment_id",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    incident_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    deployment_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    correlation_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    correlated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    incident: Mapped[Incident] = relationship(back_populates="deployments")
+    deployment: Mapped[GitHubDeployment] = relationship(back_populates="incident_links")
