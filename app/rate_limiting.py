@@ -38,6 +38,18 @@ POLICIES = {
     ("POST", "/api/v1/bootstrap/default-key"): RateLimitPolicy("bootstrap", 3, 300),
     ("POST", "/api/v1/organizations"): RateLimitPolicy("bootstrap", 3, 300),
     ("POST", "/api/v1/invitations/accept"): RateLimitPolicy("invitation-accept", 5, 300),
+    ("POST", "/api/v1/auth/email-verification/request"): RateLimitPolicy(
+        "identity-email-verification-request", 5, 300
+    ),
+    ("POST", "/api/v1/auth/email-verification/confirm"): RateLimitPolicy(
+        "identity-email-verification-confirm", 10, 300
+    ),
+    ("POST", "/api/v1/auth/password-reset/request"): RateLimitPolicy(
+        "identity-password-reset-request", 10, 900
+    ),
+    ("POST", "/api/v1/auth/password-reset/confirm"): RateLimitPolicy(
+        "identity-password-reset-confirm", 10, 900
+    ),
 }
 
 

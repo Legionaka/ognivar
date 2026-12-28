@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from app.models import (
     CheckJob,
     EmailNotificationDelivery,
+    IdentityEmailDelivery,
     IncidentEscalation,
     NotificationDelivery,
 )
@@ -436,6 +437,40 @@ def collect_queue_diagnostics(
         )
         or 0
     )
+    identity_email_pending_row = db.execute(
+        select(
+            func.count(IdentityEmailDelivery.id),
+            func.min(IdentityEmailDelivery.available_at),
+        ).where(IdentityEmailDelivery.status == "queued")
+    ).one()
+    identity_email_expired = (
+        db.scalar(
+            select(func.count(IdentityEmailDelivery.id)).where(
+                and_(
+                    IdentityEmailDelivery.status == "delivering",
+                    IdentityEmailDelivery.locked_at.is_not(None),
+                    IdentityEmailDelivery.locked_at < lease_cutoff,
+                )
+            )
+        )
+        or 0
+    )
+    identity_email_dead = (
+        db.scalar(
+            select(func.count(IdentityEmailDelivery.id)).where(
+                IdentityEmailDelivery.status == "dead"
+            )
+        )
+        or 0
+    )
+    email_pending_candidates = [
+        value
+        for value in (email_pending_row[1], identity_email_pending_row[1])
+        if value is not None
+    ]
+    combined_email_pending_oldest = (
+        min(email_pending_candidates) if email_pending_candidates else None
+    )
 
     escalation_pending_row = db.execute(
         select(
@@ -454,23 +489,24 @@ def collect_queue_diagnostics(
         pending_counts={
             "check_job": int(check_pending_row[0] or 0),
             "webhook_notification": int(webhook_pending_row[0] or 0),
-            "email_notification": int(email_pending_row[0] or 0),
+            "email_notification": int(email_pending_row[0] or 0)
+            + int(identity_email_pending_row[0] or 0),
             "escalation": int(escalation_pending_row[0] or 0),
         },
         oldest_pending_age_seconds={
             "check_job": _age_seconds(check_pending_row[1], current_time),
             "webhook_notification": _age_seconds(webhook_pending_row[1], current_time),
-            "email_notification": _age_seconds(email_pending_row[1], current_time),
+            "email_notification": _age_seconds(combined_email_pending_oldest, current_time),
             "escalation": _age_seconds(escalation_pending_row[1], current_time),
         },
         expired_leases={
             "check_job": int(check_expired),
             "webhook_notification": int(webhook_expired),
-            "email_notification": int(email_expired),
+            "email_notification": int(email_expired) + int(identity_email_expired),
         },
         dead_notifications={
             "webhook": int(webhook_dead),
-            "email": int(email_dead),
+            "email": int(email_dead) + int(identity_email_dead),
         },
     )
 

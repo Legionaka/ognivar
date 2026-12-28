@@ -12,11 +12,16 @@ from sqlalchemy.orm import Session
 from app.auth import Principal, hash_token, require_bootstrap_key, require_principal
 from app.config import get_settings
 from app.database import get_session
+from app.email_notifications import enqueue_identity_email
+from app.identity_tokens import generate_identity_token
 from app.models import (
     AuditEvent,
+    EmailVerificationToken,
+    IdentityEmailDelivery,
     Organization,
     OrganizationInvitation,
     OrganizationMembership,
+    PasswordResetToken,
     User,
     UserSession,
 )
@@ -26,6 +31,9 @@ from app.schemas import (
     AuthSessionOut,
     BootstrapOwnerCreate,
     CurrentIdentityOut,
+    EmailVerificationConfirm,
+    EmailVerificationRequest,
+    IdentityActionOut,
     InvitationAccept,
     InvitationCreate,
     InvitationIssuedOut,
@@ -34,6 +42,8 @@ from app.schemas import (
     MembershipOut,
     MembershipRoleUpdate,
     OrganizationOut,
+    PasswordResetConfirm,
+    PasswordResetRequest,
     UserOut,
 )
 
@@ -47,6 +57,323 @@ DUMMY_PASSWORD_HASH = (
     "JHXOyK5kW0Tv6rFavEyDpyWMC9gsyX0iH7L4u78DvXU"
 )
 INVITATION_LIFETIME = timedelta(hours=72)
+EMAIL_VERIFICATION_REQUEST_DETAIL = (
+    "If your email address requires verification, a verification message has been queued."
+)
+EMAIL_VERIFICATION_CONFIRM_DETAIL = "Email address verified."
+EMAIL_VERIFICATION_INVALID_DETAIL = "Verification token is invalid, expired or already used"
+PASSWORD_RESET_REQUEST_DETAIL = (
+    "If an eligible account exists for that email, a password reset message has been queued."
+)
+PASSWORD_RESET_CONFIRM_DETAIL = "Password reset completed. Sign in with your new password."
+PASSWORD_RESET_INVALID_DETAIL = "Password reset token is invalid, expired or already used"
+IDENTITY_ACTION_UNAVAILABLE_DETAIL = "Identity actions are temporarily unavailable"
+
+
+def _invalid_identity_token(detail: str) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
+
+
+def _enforce_account_rate_limit(
+    request: Request,
+    *,
+    bucket_name: str,
+    client_address: str,
+    limit: int,
+    window_seconds: int,
+) -> None:
+    try:
+        decision = consume_rate_limit(
+            request.app.state.rate_limit_session_factory,
+            bucket_name=bucket_name,
+            client_address=client_address,
+            limit=limit,
+            window_seconds=window_seconds,
+            hash_key=get_settings().ognivar_rate_limit_hash_key,
+        )
+        if not decision.allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many requests. Try again later.",
+                headers={
+                    "Retry-After": str(decision.retry_after_seconds),
+                    "Cache-Control": "no-store",
+                },
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Request protection is temporarily unavailable",
+            headers={"Retry-After": "5", "Cache-Control": "no-store"},
+        ) from exc
+
+
+def _identity_token_key() -> str:
+    key = get_settings().ognivar_identity_token_key
+    if not key:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=IDENTITY_ACTION_UNAVAILABLE_DETAIL,
+            headers={"Retry-After": "5", "Cache-Control": "no-store"},
+        )
+    return key
+
+
+def _record_account_audit(
+    db: Session,
+    user_id: str,
+    action: str,
+    *,
+    actor_user_id: str | None = None,
+    details: dict | None = None,
+) -> int:
+    organization_ids = list(
+        dict.fromkeys(
+            db.scalars(
+                select(OrganizationMembership.organization_id)
+                .where(OrganizationMembership.user_id == user_id)
+                .order_by(OrganizationMembership.organization_id)
+            )
+        )
+    )
+    for organization_id in organization_ids:
+        record_audit_event(
+            db,
+            organization_id,
+            action,
+            "user",
+            user_id,
+            actor_user_id=actor_user_id,
+            details=details,
+        )
+    return len(organization_ids)
+
+
+def _supersede_outstanding_tokens(
+    db: Session,
+    token_model,
+    *,
+    user_id: str,
+    event_type: str,
+    now: datetime,
+) -> int:
+    outstanding_ids = list(
+        db.scalars(
+            select(token_model.id).where(
+                token_model.user_id == user_id,
+                token_model.consumed_at.is_(None),
+                token_model.revoked_at.is_(None),
+            )
+        )
+    )
+    if outstanding_ids:
+        db.execute(
+            update(token_model)
+            .where(
+                token_model.id.in_(outstanding_ids),
+                token_model.consumed_at.is_(None),
+                token_model.revoked_at.is_(None),
+            )
+            .values(revoked_at=now)
+            .execution_options(synchronize_session=False)
+        )
+    db.execute(
+        update(IdentityEmailDelivery)
+        .where(
+            IdentityEmailDelivery.user_id == user_id,
+            IdentityEmailDelivery.event_type == event_type,
+            IdentityEmailDelivery.status == "queued",
+        )
+        .values(
+            status="cancelled",
+            last_error="Superseded by a newer request",
+            updated_at=now,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    return len(outstanding_ids)
+
+
+def redeem_email_verification_token(
+    db: Session,
+    raw_token: str,
+    *,
+    now: datetime | None = None,
+) -> User:
+    """Consume a verification token once and mark the matching email verified."""
+    current = now or datetime.now(UTC)
+    token = db.scalar(
+        select(EmailVerificationToken)
+        .where(
+            EmailVerificationToken.token_hash == hash_token(raw_token),
+            EmailVerificationToken.consumed_at.is_(None),
+            EmailVerificationToken.revoked_at.is_(None),
+            EmailVerificationToken.expires_at > current,
+        )
+        .with_for_update()
+    )
+    if token is None:
+        raise _invalid_identity_token(EMAIL_VERIFICATION_INVALID_DETAIL)
+    user = db.scalar(
+        select(User)
+        .where(
+            User.id == token.user_id,
+            User.disabled_at.is_(None),
+        )
+        .with_for_update()
+    )
+    if user is None or user.email != token.email:
+        db.rollback()
+        raise _invalid_identity_token(EMAIL_VERIFICATION_INVALID_DETAIL)
+    consumed = db.execute(
+        update(EmailVerificationToken)
+        .where(
+            EmailVerificationToken.id == token.id,
+            EmailVerificationToken.consumed_at.is_(None),
+            EmailVerificationToken.revoked_at.is_(None),
+            EmailVerificationToken.expires_at > current,
+        )
+        .values(consumed_at=current)
+        .execution_options(synchronize_session=False)
+    )
+    if consumed.rowcount != 1:
+        db.rollback()
+        raise _invalid_identity_token(EMAIL_VERIFICATION_INVALID_DETAIL)
+    user.email_verified_at = current
+    db.execute(
+        update(IdentityEmailDelivery)
+        .where(
+            IdentityEmailDelivery.user_id == user.id,
+            IdentityEmailDelivery.event_type == "email_verification",
+            IdentityEmailDelivery.token_id == token.id,
+            IdentityEmailDelivery.status == "queued",
+        )
+        .values(
+            status="cancelled",
+            last_error="Verification link already used",
+            updated_at=current,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    _record_account_audit(
+        db,
+        user.id,
+        "identity.email_verified",
+        actor_user_id=user.id,
+        details={"source": "email_verification_token"},
+    )
+    db.commit()
+    return user
+
+
+def redeem_password_reset_token(
+    db: Session,
+    raw_token: str,
+    new_password: str,
+    *,
+    now: datetime | None = None,
+) -> User:
+    """Consume a reset token once, change the password and revoke every session."""
+    current = now or datetime.now(UTC)
+    token = db.scalar(
+        select(PasswordResetToken)
+        .where(
+            PasswordResetToken.token_hash == hash_token(raw_token),
+            PasswordResetToken.consumed_at.is_(None),
+            PasswordResetToken.revoked_at.is_(None),
+            PasswordResetToken.expires_at > current,
+        )
+        .with_for_update()
+    )
+    if token is None:
+        raise _invalid_identity_token(PASSWORD_RESET_INVALID_DETAIL)
+    user = db.scalar(
+        select(User)
+        .where(
+            User.id == token.user_id,
+            User.disabled_at.is_(None),
+        )
+        .with_for_update()
+    )
+    if user is None or user.email != token.email:
+        db.rollback()
+        raise _invalid_identity_token(PASSWORD_RESET_INVALID_DETAIL)
+    consumed = db.execute(
+        update(PasswordResetToken)
+        .where(
+            PasswordResetToken.id == token.id,
+            PasswordResetToken.consumed_at.is_(None),
+            PasswordResetToken.revoked_at.is_(None),
+            PasswordResetToken.expires_at > current,
+        )
+        .values(consumed_at=current)
+        .execution_options(synchronize_session=False)
+    )
+    if consumed.rowcount != 1:
+        db.rollback()
+        raise _invalid_identity_token(PASSWORD_RESET_INVALID_DETAIL)
+    user.password_hash = password_hasher.hash(new_password)
+    revoked_sessions = db.execute(
+        update(UserSession)
+        .where(
+            UserSession.user_id == user.id,
+            UserSession.revoked_at.is_(None),
+        )
+        .values(revoked_at=current)
+        .execution_options(synchronize_session=False)
+    )
+    revoked_other_tokens = db.execute(
+        update(PasswordResetToken)
+        .where(
+            PasswordResetToken.user_id == user.id,
+            PasswordResetToken.id != token.id,
+            PasswordResetToken.consumed_at.is_(None),
+            PasswordResetToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=current)
+        .execution_options(synchronize_session=False)
+    )
+    db.execute(
+        update(IdentityEmailDelivery)
+        .where(
+            IdentityEmailDelivery.user_id == user.id,
+            IdentityEmailDelivery.event_type == "password_reset",
+            IdentityEmailDelivery.status == "queued",
+        )
+        .values(
+            status="cancelled",
+            last_error="Password reset token is no longer active",
+            updated_at=current,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    sessions_revoked = revoked_sessions.rowcount or 0
+    other_tokens_revoked = revoked_other_tokens.rowcount or 0
+    _record_account_audit(
+        db,
+        user.id,
+        "identity.password_reset_completed",
+        actor_user_id=user.id,
+        details={
+            "sessions_revoked": sessions_revoked,
+            "other_reset_tokens_revoked": other_tokens_revoked,
+        },
+    )
+    if other_tokens_revoked:
+        _record_account_audit(
+            db,
+            user.id,
+            "identity.password_reset_tokens_revoked",
+            actor_user_id=user.id,
+            details={
+                "revoked_count": other_tokens_revoked,
+                "reason": "password_reset_completed",
+            },
+        )
+    db.commit()
+    return user
 
 
 def _invalid_credentials() -> HTTPException:
@@ -376,6 +703,197 @@ def current_identity(
         role=principal.membership.role,
         session_expires_at=principal.session.expires_at,
     )
+
+
+@router.post(
+    "/auth/email-verification/request",
+    response_model=IdentityActionOut,
+    status_code=status.HTTP_202_ACCEPTED,
+    tags=["authentication"],
+)
+def request_email_verification(
+    request: Request,
+    payload: EmailVerificationRequest | None = None,
+    principal: Principal = Depends(require_roles("owner", "admin", "member", "viewer")),
+    db: Session = Depends(get_session),
+) -> IdentityActionOut:
+    if principal.session is None:
+        raise _invalid_credentials()
+    _enforce_account_rate_limit(
+        request,
+        bucket_name="identity-email-verification-request-account",
+        client_address=principal.user.id,
+        limit=5,
+        window_seconds=5 * 60,
+    )
+    user = db.scalar(select(User).where(User.id == principal.user.id).with_for_update())
+    if user is None or user.disabled_at is not None:
+        raise _invalid_credentials()
+    if user.email_verified_at is not None:
+        return IdentityActionOut(detail=EMAIL_VERIFICATION_REQUEST_DETAIL)
+
+    key = _identity_token_key()
+    settings = get_settings()
+    now = datetime.now(UTC)
+    superseded_count = _supersede_outstanding_tokens(
+        db,
+        EmailVerificationToken,
+        user_id=user.id,
+        event_type="email_verification",
+        now=now,
+    )
+    expires_minutes = settings.email_verification_token_minutes
+    token_id, _raw_token, token_hash = generate_identity_token("email_verification", key)
+    expires_at = now + timedelta(minutes=expires_minutes)
+    db.add(
+        EmailVerificationToken(
+            id=token_id,
+            user_id=user.id,
+            email=user.email,
+            token_hash=token_hash,
+            created_at=now,
+            expires_at=expires_at,
+        )
+    )
+    enqueue_identity_email(
+        db,
+        user_id=user.id,
+        event_type="email_verification",
+        token_id=token_id,
+        expires_at=expires_at,
+        expires_minutes=expires_minutes,
+        occurred_at=now,
+    )
+    _record_account_audit(
+        db,
+        user.id,
+        "identity.email_verification_requested",
+        actor_user_id=user.id,
+        details={
+            "expires_at": expires_at.isoformat(),
+            "superseded_tokens": superseded_count,
+        },
+    )
+    if superseded_count:
+        _record_account_audit(
+            db,
+            user.id,
+            "identity.email_verification_tokens_superseded",
+            actor_user_id=user.id,
+            details={"revoked_count": superseded_count},
+        )
+    db.commit()
+    return IdentityActionOut(detail=EMAIL_VERIFICATION_REQUEST_DETAIL)
+
+
+@router.post(
+    "/auth/email-verification/confirm",
+    response_model=IdentityActionOut,
+    tags=["authentication"],
+)
+def confirm_email_verification(
+    payload: EmailVerificationConfirm,
+    db: Session = Depends(get_session),
+) -> IdentityActionOut:
+    redeem_email_verification_token(db, payload.token)
+    return IdentityActionOut(detail=EMAIL_VERIFICATION_CONFIRM_DETAIL)
+
+
+@router.post(
+    "/auth/password-reset/request",
+    response_model=IdentityActionOut,
+    status_code=status.HTTP_202_ACCEPTED,
+    tags=["authentication"],
+)
+def request_password_reset(
+    payload: PasswordResetRequest,
+    request: Request,
+    db: Session = Depends(get_session),
+) -> IdentityActionOut:
+    _enforce_account_rate_limit(
+        request,
+        bucket_name="identity-password-reset-request-account",
+        client_address=str(payload.email),
+        limit=5,
+        window_seconds=15 * 60,
+    )
+    key = _identity_token_key()
+    settings = get_settings()
+    now = datetime.now(UTC)
+    user = db.scalar(
+        select(User)
+        .where(
+            User.email == str(payload.email),
+            User.disabled_at.is_(None),
+            User.email_verified_at.is_not(None),
+        )
+        .with_for_update()
+    )
+    if user is None:
+        return IdentityActionOut(detail=PASSWORD_RESET_REQUEST_DETAIL)
+
+    superseded_count = _supersede_outstanding_tokens(
+        db,
+        PasswordResetToken,
+        user_id=user.id,
+        event_type="password_reset",
+        now=now,
+    )
+    expires_minutes = settings.password_reset_token_minutes
+    token_id, _raw_token, token_hash = generate_identity_token("password_reset", key)
+    expires_at = now + timedelta(minutes=expires_minutes)
+    db.add(
+        PasswordResetToken(
+            id=token_id,
+            user_id=user.id,
+            email=user.email,
+            token_hash=token_hash,
+            created_at=now,
+            expires_at=expires_at,
+        )
+    )
+    enqueue_identity_email(
+        db,
+        user_id=user.id,
+        event_type="password_reset",
+        token_id=token_id,
+        expires_at=expires_at,
+        expires_minutes=expires_minutes,
+        occurred_at=now,
+    )
+    _record_account_audit(
+        db,
+        user.id,
+        "identity.password_reset_requested",
+        actor_user_id=user.id,
+        details={
+            "expires_at": expires_at.isoformat(),
+            "superseded_tokens": superseded_count,
+        },
+    )
+    if superseded_count:
+        _record_account_audit(
+            db,
+            user.id,
+            "identity.password_reset_tokens_superseded",
+            actor_user_id=user.id,
+            details={"revoked_count": superseded_count},
+        )
+    db.commit()
+    return IdentityActionOut(detail=PASSWORD_RESET_REQUEST_DETAIL)
+
+
+@router.post(
+    "/auth/password-reset/confirm",
+    response_model=IdentityActionOut,
+    tags=["authentication"],
+)
+def confirm_password_reset(
+    payload: PasswordResetConfirm,
+    db: Session = Depends(get_session),
+) -> IdentityActionOut:
+    redeem_password_reset_token(db, payload.token, payload.password)
+    return IdentityActionOut(detail=PASSWORD_RESET_CONFIRM_DETAIL)
 
 
 @router.post(

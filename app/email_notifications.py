@@ -2,7 +2,8 @@
 
 import hashlib
 import json
-from datetime import datetime
+from datetime import UTC, datetime
+from urllib.parse import quote
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -11,6 +12,7 @@ from app.config import get_settings
 from app.models import (
     EmailNotificationDelivery,
     EmailNotificationPreference,
+    IdentityEmailDelivery,
     Incident,
     User,
 )
@@ -19,6 +21,118 @@ from app.models import (
 def email_delivery_configured() -> bool:
     settings = get_settings()
     return bool(settings.ognivar_email_api_key and settings.ognivar_email_from)
+
+
+def identity_email_delivery_configured() -> bool:
+    settings = get_settings()
+    return bool(
+        email_delivery_configured()
+        and settings.ognivar_public_action_base_url
+        and settings.ognivar_identity_token_key
+    )
+
+
+IDENTITY_EMAIL_EVENT_TYPES = {"email_verification", "password_reset"}
+IDENTITY_EMAIL_PATHS = {
+    "email_verification": "/verify-email",
+    "password_reset": "/reset-password",
+}
+
+
+def build_identity_action_url(event_type: str, raw_token: str) -> str:
+    settings = get_settings()
+    path = IDENTITY_EMAIL_PATHS.get(event_type)
+    if path is None:
+        raise ValueError(f"Unsupported identity email event type: {event_type}")
+    if not settings.ognivar_public_action_base_url:
+        raise ValueError("A public action base URL is not configured")
+    return f"{settings.ognivar_public_action_base_url}{path}?token={quote(raw_token, safe='')}"
+
+
+def _format_expiry(expires_at: str) -> str:
+    parsed = datetime.fromisoformat(expires_at)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def build_identity_email(
+    event_type: str,
+    *,
+    display_name: str,
+    action_url: str,
+    expires_at: str,
+    expires_minutes: int,
+) -> tuple[str, str]:
+    greeting_name = display_name.strip() or "there"
+    branding = "OGNIVAR Monitor\nForging reliable systems. Building with purpose."
+    expiry_line = (
+        f"This link expires at {_format_expiry(expires_at)} "
+        f"({expires_minutes} minutes after it was requested)."
+    )
+    if event_type == "email_verification":
+        subject = "Verify your OGNIVAR Monitor email address"
+        body = (
+            f"{branding}\n\n"
+            f"Hello {greeting_name},\n\n"
+            "Please verify the email address for your OGNIVAR Monitor account "
+            "by opening this link:\n\n"
+            f"{action_url}\n\n"
+            f"{expiry_line}\n\n"
+            "If you did not request this verification, you can ignore this message. "
+            "No changes will be made to your account."
+        )
+        return subject, body
+    if event_type == "password_reset":
+        subject = "Reset your OGNIVAR Monitor password"
+        body = (
+            f"{branding}\n\n"
+            f"Hello {greeting_name},\n\n"
+            "A password reset was requested for your OGNIVAR Monitor account. "
+            "Open this link to choose a new password:\n\n"
+            f"{action_url}\n\n"
+            f"{expiry_line}\n\n"
+            "Completing the reset signs out all active sessions for your account. "
+            "If you did not request this reset, ignore this message. "
+            "Your password will not change unless someone opens the link."
+        )
+        return subject, body
+    raise ValueError(f"Unsupported identity email event type: {event_type}")
+
+
+def enqueue_identity_email(
+    session: Session,
+    *,
+    user_id: str,
+    event_type: str,
+    token_id: str,
+    expires_at: datetime,
+    expires_minutes: int,
+    occurred_at: datetime,
+) -> IdentityEmailDelivery:
+    """Queue an identity lifecycle email without persisting the recipient or token."""
+    if event_type not in IDENTITY_EMAIL_EVENT_TYPES:
+        raise ValueError(f"Unsupported identity email event type: {event_type}")
+    delivery = IdentityEmailDelivery(
+        user_id=user_id,
+        event_type=event_type,
+        token_id=token_id,
+        idempotency_key=f"{event_type}:{token_id}",
+        # Only non-sensitive rendering metadata is persisted; recipient and token
+        # are resolved at delivery time so neither is stored in the outbox.
+        payload={
+            "expires_at": expires_at.astimezone(UTC).isoformat(),
+            "expires_minutes": expires_minutes,
+        },
+        status="queued",
+        attempt_count=0,
+        available_at=occurred_at,
+        created_at=occurred_at,
+        updated_at=occurred_at,
+    )
+    session.add(delivery)
+    session.flush()
+    return delivery
 
 
 def _enqueue(
