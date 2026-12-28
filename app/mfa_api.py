@@ -1,6 +1,9 @@
 """Account-scoped multi-factor authentication management endpoints."""
 
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.auth import Principal
@@ -24,12 +27,13 @@ from app.mfa import (
     verify_second_factor,
 )
 from app.mfa_crypto import MFAConfigurationError, MFAInvalidCiphertextError, build_totp_uri
-from app.models import User
+from app.models import User, UserSession
 from app.schemas import (
     IdentityActionOut,
     MFACodeRequest,
     MFADisableRequest,
     MFAEnrollmentOut,
+    MFAEnrollmentRequest,
     MFARecoveryCodeRegenerateRequest,
     MFARecoveryCodesOut,
     MFAStatusOut,
@@ -63,6 +67,7 @@ def _mfa_unavailable() -> HTTPException:
     status_code=status.HTTP_200_OK,
 )
 def start_mfa_enrollment(
+    payload: MFAEnrollmentRequest,
     request: Request,
     response: Response,
     principal: Principal = Depends(require_roles("owner", "admin", "member", "viewer")),
@@ -76,6 +81,11 @@ def start_mfa_enrollment(
         limit=5,
         window_seconds=300,
     )
+    if not _verify_password(user.password_hash, payload.password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid credentials",
+        )
     try:
         _credential, secret = start_enrollment(db, user=user)
     except MFAAlreadyEnabledError as exc:
@@ -147,6 +157,15 @@ def confirm_mfa_enrollment(
         db.rollback()
         raise _mfa_unavailable() from exc
 
+    revoked_sessions = db.execute(
+        update(UserSession)
+        .where(
+            UserSession.user_id == user.id,
+            UserSession.revoked_at.is_(None),
+        )
+        .values(revoked_at=datetime.now(UTC))
+        .execution_options(synchronize_session=False)
+    )
     record_audit_event(
         db,
         principal.organization_id,
@@ -154,7 +173,11 @@ def confirm_mfa_enrollment(
         "user",
         user.id,
         principal=principal,
-        details={"method": "totp", "recovery_code_count": len(recovery_codes)},
+        details={
+            "method": "totp",
+            "recovery_code_count": len(recovery_codes),
+            "sessions_revoked": int(revoked_sessions.rowcount or 0),
+        },
     )
     db.commit()
     response.headers["Cache-Control"] = "no-store"
