@@ -2,7 +2,7 @@
 
 **An OGNIVAR Systems product.** OGNIVAR Monitor is an application reliability foundation for engineering teams. It registers HTTP/HTTPS services, schedules health checks, records availability history and processes monitoring work through a durable background queue.
 
-> **The reliability overview API is implemented.** OGNIVAR Monitor includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, tenant-scoped telemetry ingestion/query APIs, probe-based SLI and error-budget calculations, multi-window burn rates, scheduled SLO alert evaluation, alert lifecycle history and SLO webhook delivery analytics. The reliability overview and opt-in public status-page read models are implemented as JSON APIs. This repository does not ship a first-party browser frontend. GitHub deployments are temporally correlated to incidents through a preceding-release window and incident-overlap detection.
+> **The reliability overview API is implemented.** OGNIVAR Monitor includes organisation identity and access management, tenant-scoped API keys, DNS-pinned checks, automatic incident detection, signed webhook notifications, GitHub deployment event ingestion, incident postmortems, tenant-scoped telemetry ingestion/query APIs, probe-based SLI and error-budget calculations, multi-window burn rates, scheduled SLO alert evaluation, alert lifecycle history, SLO webhook delivery analytics, configurable on-call rotations and timed incident escalation. The reliability overview and opt-in public status-page read models are implemented as JSON APIs. This repository does not ship a first-party browser frontend. GitHub deployments are temporally correlated to incidents through a preceding-release window and incident-overlap detection.
 
 ## Identity
 
@@ -22,7 +22,10 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 - Open one active incident per service after its configurable consecutive-failure threshold is met (default 2, range 1–10).
 - Resolve incidents only after the configurable consecutive-recovery threshold is met (default 2, range 1–10), preventing single successful probes from clearing ongoing outages.
 - Detect service flapping from recent up/down transitions in a configurable time window, expose the state through service APIs and audit flapping start/stop transitions without suppressing sustained outages.
-- Record incident opening, acknowledgement, resolution and deployment-correlation events in an incident timeline and organisation audit history.
+- Record incident opening, acknowledgement, resolution, deployment-correlation and escalation events in an incident timeline and organisation audit history.
+- Define organisation-scoped on-call rotations with ordered active members and configurable fixed-duration hand-offs.
+- Configure per-service escalation policies with up to 10 timed steps, each targeting an on-call schedule; due steps resolve the current assignee, record audit/timeline events and queue idempotent signed webhook deliveries.
+- Stop pending escalation automatically when an incident is acknowledged or resolved, or when its policy is disabled; changing steps during an active run requires disabling the policy first.
 - Automatically associate same-service GitHub deployments from the preceding 30 minutes or overlapping the incident period; show linked incidents/deployments in both detail APIs without treating temporal proximity as proof of cause.
 - Expose tenant-scoped incident list, detail, status filtering and acknowledgement endpoints.
 - Create one postmortem per resolved incident, publish immutable narratives and track corrective actions with organisation-scoped assignees and due dates.
@@ -32,8 +35,8 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 - Calculate remaining error budgets from rolling probe-based SLI observations using exact decimal arithmetic, preserving negative budgets when an allowance is exceeded.
 - Aggregate tenant-scoped service health, incident activity, SLO compliance and firing SLO alerts through a bounded reliability overview endpoint.
 - Manage opt-in public status-page definitions and expose privacy-limited service health, incident summaries and aggregated uptime through an anonymous JSON API.
-- Configure organisation-scoped HTTPS webhook endpoints for incident lifecycle events.
-- Queue signed webhook deliveries transactionally through a durable outbox with leases, idempotency keys, bounded retries and delivery history.
+- Configure organisation-scoped HTTPS webhook endpoints for incident lifecycle events, including `incident.escalated`.
+- Queue signed webhook deliveries transactionally through a durable outbox with leases, idempotency keys, bounded retries and delivery history. A separate webhook receiver/paging provider is required for email, SMS or push notifications; OGNIVAR does not send those channels natively.
 - Inspect delivery details and tenant-scoped queue summaries; manually retry dead deliveries with audited, bounded recovery controls.
 - Provision organisations with an initial owner API key and owner account.
 - Create user accounts with Argon2id password hashes.
@@ -169,12 +172,20 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 | GET | `/api/v1/members` | List organisation members |
 | PATCH | `/api/v1/members/{id}` | Change a member's role |
 | DELETE | `/api/v1/members/{id}` | Remove a member |
+| POST | `/api/v1/on-call/schedules` | Create an ordered on-call rotation |
+| GET | `/api/v1/on-call/schedules` | List on-call schedules with the current assignee |
+| GET | `/api/v1/on-call/schedules/{id}` | Read an on-call schedule and its current assignee |
+| PATCH | `/api/v1/on-call/schedules/{id}` | Update rotation interval, start time, members or enabled state |
+| DELETE | `/api/v1/on-call/schedules/{id}` | Disable a schedule not used by an enabled escalation policy |
 | GET | `/api/v1/audit-events` | Read organisation security events |
 | POST | `/api/v1/api-keys` | Issue a scoped integration key |
 | GET | `/api/v1/api-keys` | List current-organisation key metadata |
 | DELETE | `/api/v1/api-keys/{id}` | Revoke a key in the current organisation |
 | POST | `/api/v1/services` | Register a service |
 | GET | `/api/v1/services` | List current-organisation services |
+| POST | `/api/v1/services/{id}/escalation-policy` | Create a service's timed escalation policy |
+| GET | `/api/v1/services/{id}/escalation-policy` | Read a service's escalation policy and ordered steps |
+| PATCH | `/api/v1/services/{id}/escalation-policy` | Enable, disable, rename or replace a service policy |
 | GET | `/api/v1/reliability/overview` | Read tenant-wide reliability summaries and the 10 most recent active incidents (requires `monitor:read` and `slos:read`) |
 | GET/POST | `/api/v1/status-pages` | List or create public pages (owner/admin session required) |
 | PATCH/DELETE | `/api/v1/status-pages/{id}` | Update or remove a public page (owner/admin session required) |
@@ -214,19 +225,19 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 | GET | `/api/v1/services/{id}/telemetry/metrics` | List tenant-scoped metric definitions and sample coverage (requires `telemetry:read`) |
 | GET | `/api/v1/services/{id}/telemetry/points` | Query raw samples by metric and bounded time range (requires `telemetry:read`) |
 
-The normal monitoring API accepts either `X-API-Key` or `Authorization: Bearer`. API keys retain their scope restrictions; user sessions receive permissions from their current organisation role. Telemetry uses dedicated `telemetry:read` and `telemetry:write` scopes: Owner/Admin/Member roles receive both and Viewer receives read-only access. Supply only one credential type per request.
+The normal monitoring API accepts either `X-API-Key` or `Authorization: Bearer`. API keys retain their scope restrictions; user sessions receive permissions from their current organisation role. Telemetry uses dedicated `telemetry:read` and `telemetry:write` scopes: Owner/Admin/Member roles receive both and Viewer receives read-only access. On-call reads use `oncall:read`; Owner/Admin can manage schedules and policies through `oncall:manage`, while Member/Viewer sessions remain read-only. Existing full-access API keys receive the new on-call scopes through migration `0018_oncall_escalation`; deliberately narrower keys are unchanged. Supply only one credential type per request.
 
 Telemetry accepts gauges and cumulative counters. A metric's type and unit cannot change after registration. Samples are grouped into attribute series and are unique by series and observation timestamp; identical retries are idempotent and conflicting values return 409. Each service may register up to 100 metrics, each metric up to 100 series, and each batch up to 500 points. Query ranges are limited to 31 days and use keyset pagination. The worker removes expired samples in bounded batches using the configured `TELEMETRY_RETENTION_DAYS` value (default 90 days, allowed range 7–365). Telemetry ingestion is JSON API only in this release; OTLP/Prometheus remote-write and histograms remain future work. The internal SLI engine calculates probe-based availability and latency against persisted SLO objectives. SLO management/reporting, error-budget and multi-window burn-rate calculations, alert-policy management, scheduled evaluation, alert-state history, SLO webhook delivery and delivery analytics are implemented. The reliability overview API aggregates tenant-scoped service health, incidents, SLO compliance and currently firing alerts; opt-in public status pages are exposed as an anonymous JSON API for separately hosted clients.
 
 ## One-shot worker execution
 
-The worker can run as a persistent process or as a bounded one-shot task for manual diagnostics or an external scheduler. One-shot mode schedules due health checks, processes a bounded number of check jobs and webhook deliveries, then exits:
+The worker can run as a persistent process or as a bounded one-shot task for manual diagnostics or an external scheduler. One-shot mode schedules due health checks and processes bounded check, escalation and webhook-delivery work, then exits:
 
 ```bash
 python -m app.worker --once
 ```
 
-The defaults are up to 10 check jobs, 10 notification deliveries and a 45-second soft runtime budget. Override these with `--max-check-jobs`, `--max-notification-jobs` and `--max-runtime-seconds`. Job state, leases and retries remain in PostgreSQL, so work left in the durable queues can be picked up by the next invocation. The runtime budget is checked between jobs and cannot interrupt an individual in-flight HTTP check or webhook request.
+The defaults are up to 10 check jobs, 10 escalation steps, 10 notification deliveries and a 45-second soft runtime budget. Override these with `--max-check-jobs`, `--max-escalation-jobs`, `--max-notification-jobs` and `--max-runtime-seconds`. Job state, leases and retries remain in PostgreSQL, so work left in the durable queues can be picked up by the next invocation. The runtime budget is checked between jobs and cannot interrupt an individual in-flight HTTP check or webhook request.
 
 One-shot mode does not configure a scheduler or guarantee a particular monitoring interval; the external scheduler's cadence determines how often due services are discovered. The local `docker compose up --build` worker continues to use persistent polling for development.
 
@@ -353,7 +364,7 @@ Webhook endpoints are HTTPS-only and restricted to public destinations. The work
 
 Set OGNIVAR_WEBHOOK_SIGNING_KEY in the private .env file to a cryptographically random value of at least 32 characters before creating endpoints. The endpoint creation response includes its derived signing secret once; save it in the receiving system because it is never stored or returned again. Requests contain X-OGNIVAR-Timestamp, X-OGNIVAR-Signature, X-OGNIVAR-Delivery-ID and Idempotency-Key headers. The signature is HMAC-SHA256 over timestamp + "." + raw request body. Receivers should validate the timestamp, compare signatures in constant time, and deduplicate by idempotency key.
 
-Webhook management requires notifications:manage; reading endpoints and delivery history requires notifications:read. Existing full-access administrator API keys receive these permissions during migration; deliberately narrower keys remain unchanged. Failed deliveries use bounded exponential backoff and move to dead after eight attempts. Delivery is at-least-once, so receivers must handle idempotency. Operators can inspect the stored event payload and aggregate queue state. A dead delivery can be manually retried up to three times only while its endpoint is enabled and still subscribes to that event. Manual retry preserves the original idempotency key and lifetime attempt count, and records an organisation audit event. Queued, delivering, delivered and cancelled deliveries cannot be manually replayed. Each manual retry schedules one additional attempt; failure returns the delivery to dead for an explicit decision.
+Webhook management requires notifications:manage; reading endpoints and delivery history requires notifications:read. The `incident.escalated` event is emitted for every configured escalation step and carries the service, incident, policy, step and on-call assignee context. Existing full-access administrator API keys receive these permissions during migration; deliberately narrower keys remain unchanged. Failed deliveries use bounded exponential backoff and move to dead after eight attempts. Delivery is at-least-once, so receivers must handle idempotency. Operators can inspect the stored event payload and aggregate queue state. A dead delivery can be manually retried up to three times only while its endpoint is enabled and still subscribes to that event. Manual retry preserves the original idempotency key and lifetime attempt count, and records an organisation audit event. Queued, delivering, delivered and cancelled deliveries cannot be manually replayed. Each manual retry schedules one additional attempt; failure returns the delivery to dead for an explicit decision.
 
 
 ### GitHub deployment integration
