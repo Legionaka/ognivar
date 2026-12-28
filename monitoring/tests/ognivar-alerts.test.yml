@@ -212,13 +212,13 @@ tests:
       # api-missing is up, but /ready was never called (no ognivar_database_ready series).
       - series: 'up{job="ognivar-api",instance="api-missing:8000"}'
         values: '1x10'
-      # api-stale was checked at t=0, then stopped being probed (timestamp stays 0 while time() advances).
+      # api-stale was checked at unix=60, then stopped being probed (timestamp stays 60 while time() advances).
       - series: 'up{job="ognivar-api",instance="api-stale:8000"}'
         values: '1x10'
       - series: 'ognivar_database_ready{instance="api-stale:8000"}'
         values: '1x10'
       - series: 'ognivar_database_ready_last_checked_timestamp_seconds{instance="api-stale:8000"}'
-        values: '0x10'
+        values: '60x10'
     alert_rule_test:
       - eval_time: 2m
         alertname: OgnivarApiReadinessFailing
@@ -231,7 +231,7 @@ tests:
               summary: "OGNIVAR API database readiness check is failing, stale, or missing"
               description: "The /ready endpoint on api-missing:8000 reported database unavailability, stopped being probed within 120s, or has not been initialized."
               runbook: "docs/operations-runbook.md#database-or-diagnostics-failure"
-      - eval_time: 5m
+      - eval_time: 6m
         alertname: OgnivarApiReadinessFailing
         exp_alerts:
           - exp_labels:
