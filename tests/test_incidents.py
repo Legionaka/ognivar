@@ -177,9 +177,9 @@ def test_configurable_failure_and_recovery_thresholds(session_factory):
     _run_check(session_factory, service_id, "down", 503)
     _run_check(session_factory, service_id, "down", 503)
     with session_factory() as session:
-        assert list(
-            session.scalars(select(Incident).where(Incident.service_id == service_id))
-        ) == []
+        assert (
+            list(session.scalars(select(Incident).where(Incident.service_id == service_id))) == []
+        )
         service = session.get(Service, service_id)
         assert service.consecutive_failure_count == 2
 
@@ -188,9 +188,9 @@ def test_configurable_failure_and_recovery_thresholds(session_factory):
     _run_check(session_factory, service_id, "down", 503)
     _run_check(session_factory, service_id, "down", 503)
     with session_factory() as session:
-        assert list(
-            session.scalars(select(Incident).where(Incident.service_id == service_id))
-        ) == []
+        assert (
+            list(session.scalars(select(Incident).where(Incident.service_id == service_id))) == []
+        )
 
     _run_check(session_factory, service_id, "down", 503)
     with session_factory() as session:
@@ -226,9 +226,9 @@ def test_flapping_is_detected_without_hiding_a_sustained_outage(session_factory)
         assert service.is_flapping is True
         assert service.flapping_since is not None
         assert service.consecutive_failure_count == 1
-        assert list(
-            session.scalars(select(Incident).where(Incident.service_id == service_id))
-        ) == []
+        assert (
+            list(session.scalars(select(Incident).where(Incident.service_id == service_id))) == []
+        )
         started = list(
             session.scalars(
                 select(AuditEvent).where(
