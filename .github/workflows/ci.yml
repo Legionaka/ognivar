@@ -40,11 +40,24 @@ jobs:
       - run: uv run ruff check app tests alembic
       - run: uv run ruff format --check app tests alembic
       - run: uv run pytest --cov=app --cov-report=term-missing
+      - name: Validate Prometheus config and alert rules
+        run: |
+          printf '%s' 'ci-promtool-check-token' > /tmp/ci_metrics_token
+          chmod 644 /tmp/ci_metrics_token
+          docker run --rm --entrypoint promtool -v "${{ github.workspace }}/monitoring:/etc/prometheus:ro" -v "/tmp/ci_metrics_token:/run/secrets/ognivar_metrics_token:ro" prom/prometheus:v3.2.1 check config /etc/prometheus/prometheus.yml
+          docker run --rm --entrypoint promtool -v "${{ github.workspace }}/monitoring:/etc/prometheus:ro" prom/prometheus:v3.2.1 check rules /etc/prometheus/alerts/ognivar-alerts.yml
+          docker run --rm --entrypoint promtool -v "${{ github.workspace }}/monitoring:/etc/prometheus:ro" prom/prometheus:v3.2.1 test rules /etc/prometheus/tests/ognivar-alerts.test.yml
+          rm -f /tmp/ci_metrics_token
       - name: Validate local and Neon Compose configurations
         run: |
           cp .env.example .env
           cp .env.neon.example .env.neon
           docker compose config --quiet
+          docker compose --profile monitoring config --quiet
+          if docker compose config --services | grep -qx prometheus; then
+            echo "Prometheus must be gated behind the optional monitoring profile." >&2
+            exit 1
+          fi
           docker compose --env-file .env.neon -f docker-compose.neon.yml config --quiet
           default_services="$(docker compose --env-file .env.neon -f docker-compose.neon.yml config --services)"
           if ! printf '%s\n' "$default_services" | grep -qx worker; then
@@ -95,3 +108,104 @@ jobs:
       - name: Smoke-test runtime imports
         run: |
           docker run --rm --entrypoint python ognivar-monitor:ci -c "import argon2, email_validator; from app.api import app; assert app is not None"
+      - name: Validate authenticated monitoring profile runtime topology
+        run: |
+          cp .env.example .env
+          printf '%s' 'ci-runtime-metrics-token' > /tmp/ci_runtime_metrics_token
+          chmod 644 /tmp/ci_runtime_metrics_token
+          export OGNIVAR_METRICS_TOKEN='ci-runtime-metrics-token'
+          export OGNIVAR_METRICS_ALLOWED_HOSTS='127.0.0.1,::1,172.30.10.10'
+          export OGNIVAR_WORKER_METRICS_HOST='0.0.0.0'
+          export OGNIVAR_WORKER_METRICS_PORT='9101'
+          export OGNIVAR_PROMETHEUS_TOKEN_FILE='/tmp/ci_runtime_metrics_token'
+          trap 'docker compose --profile monitoring down -v; rm -f /tmp/ci_runtime_metrics_token' EXIT
+          docker compose --profile monitoring up -d --build
+          python - <<'PY'
+          import json
+          import time
+          import urllib.error
+          import urllib.request
+
+          # 1. Wait for API readiness and Prometheus readiness
+          for _ in range(45):
+              try:
+                  with urllib.request.urlopen("http://127.0.0.1:8000/ready", timeout=2) as r:
+                      if r.status == 200:
+                          break
+              except Exception:
+                  pass
+              time.sleep(1)
+          else:
+              raise RuntimeError("API did not become ready in time")
+
+          for _ in range(45):
+              try:
+                  with urllib.request.urlopen("http://127.0.0.1:9090/-/ready", timeout=2) as r:
+                      if r.status == 200:
+                          break
+              except Exception:
+                  pass
+              time.sleep(1)
+          else:
+              raise RuntimeError("Prometheus did not become ready in time")
+
+          # 2. Verify host-side Docker bridge request is rejected (403 unauthorized network client)
+          try:
+              urllib.request.urlopen("http://127.0.0.1:8000/metrics", timeout=2)
+              raise AssertionError("Expected 403 for host bridge /metrics request")
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 403
+
+          # 3. Wait for Prometheus (172.30.10.10) to scrape both api and worker targets cleanly
+          deadline = time.time() + 45
+          while time.time() < deadline:
+              with urllib.request.urlopen("http://127.0.0.1:9090/api/v1/targets", timeout=3) as r:
+                  targets = json.loads(r.read().decode("utf-8"))["data"]["activeTargets"]
+              by_job = {t["labels"]["job"]: t["health"] for t in targets}
+              if by_job.get("ognivar-api") == "up" and by_job.get("ognivar-worker") == "up":
+                  break
+              time.sleep(2)
+          else:
+              raise AssertionError(f"Prometheus targets did not become up: {by_job}")
+
+          # 4. Verify all 3 rule groups and 16 rules are loaded cleanly
+          with urllib.request.urlopen("http://127.0.0.1:9090/api/v1/rules", timeout=3) as r:
+              groups = json.loads(r.read().decode("utf-8"))["data"]["groups"]
+          total_rules = sum(len(g["rules"]) for g in groups)
+          assert len(groups) == 3, f"Expected 3 rule groups, got {len(groups)}"
+          assert total_rules == 16, f"Expected 16 rules, got {total_rules}"
+          PY
+          # 5. Verify token enforcement (401 missing, 403 invalid, 200 valid) from allowed loopback
+          docker compose exec -T api python - <<'PY'
+          import urllib.error
+          import urllib.request
+
+          try:
+              urllib.request.urlopen("http://127.0.0.1:8000/metrics", timeout=2)
+              raise AssertionError("Expected 401 for missing token")
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 401
+
+          bad_req = urllib.request.Request(
+              "http://127.0.0.1:8000/metrics",
+              headers={"Authorization": "Bearer wrong-token"},
+          )
+          try:
+              urllib.request.urlopen(bad_req, timeout=2)
+              raise AssertionError("Expected 403 for invalid token")
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 403
+
+          ok_req = urllib.request.Request(
+              "http://127.0.0.1:8000/metrics",
+              headers={"Authorization": "Bearer ci-runtime-metrics-token"},
+          )
+          with urllib.request.urlopen(ok_req, timeout=2) as resp:
+              assert resp.status == 200
+              body = resp.read().decode("utf-8")
+              assert "ognivar_database_ready 1.0" in body
+          PY
+          if docker compose port worker 9101 >/dev/null 2>&1; then
+            echo "Worker metrics port must not be published publicly." >&2
+            exit 1
+          fi

@@ -5,6 +5,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import sessionmaker
 
 from app.config import get_settings
+from app.metrics import active_worker_metrics
 from app.models import NotificationDelivery, WebhookEndpoint
 from app.notifications import send_webhook
 
@@ -44,6 +45,7 @@ def process_one_notification(
             delivery.locked_at = None
             delivery.updated_at = now
             session.commit()
+            active_worker_metrics.get().record_job("webhook_notification", "permanent_failure")
             return True
 
         endpoint = session.get(WebhookEndpoint, delivery.endpoint_id)
@@ -53,6 +55,7 @@ def process_one_notification(
             delivery.locked_at = None
             delivery.updated_at = now
             session.commit()
+            active_worker_metrics.get().record_job("webhook_notification", "cancelled")
             return True
 
         delivery_id = delivery.id
@@ -97,6 +100,7 @@ def process_one_notification(
             or current.attempt_count != attempt_number
         ):
             # A newer worker reclaimed this lease; do not overwrite its outcome.
+            active_worker_metrics.get().record_job("webhook_notification", "stale")
             return True
 
         current.locked_at = None
@@ -106,13 +110,16 @@ def process_one_notification(
             current.status = "delivered"
             current.delivered_at = finished_at
             current.last_error = None
+            active_worker_metrics.get().record_job("webhook_notification", "success")
         else:
             current.last_error = error[:120]
             if current.attempt_count >= max_attempts:
                 current.status = "dead"
+                active_worker_metrics.get().record_job("webhook_notification", "permanent_failure")
             else:
                 delay_seconds = min(15 * (2 ** (current.attempt_count - 1)), 3600)
                 current.status = "queued"
                 current.available_at = finished_at + timedelta(seconds=delay_seconds)
+                active_worker_metrics.get().record_job("webhook_notification", "retryable_failure")
         session.commit()
     return True

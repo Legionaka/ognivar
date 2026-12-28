@@ -161,17 +161,162 @@ Escalation steps are logical events, not delivery guarantees. The webhook outbox
 
 ## Monitoring and alert ownership
 
+### Prometheus metrics and diagnostics
+
+The API exposes a Prometheus-compatible `GET /metrics` endpoint with `Cache-Control: no-store`. Access checks (`OGNIVAR_METRICS_ENABLED`, `OGNIVAR_METRICS_ALLOWED_HOSTS` defaulting to `127.0.0.1,::1`, and optional `OGNIVAR_METRICS_TOKEN` bearer authentication) run before database session acquisition, so disabled or unauthorized requests do not consume database connections. Because `ProxyHeadersMiddleware` resolves `X-Forwarded-For` from trusted proxies, external clients forwarded through the ingress are rejected with `403`. Block `/metrics` at the public ingress as defense in depth, and configure Prometheus to scrape over a private network or loopback.
+
+| Metric | Type | Labels | Scope & notes |
+|---|---|---|---|
+| `ognivar_http_requests_total` | Counter | `method`, `route`, `status_class` | Process-local per API replica; unmatched routes use `unmatched` |
+| `ognivar_http_request_duration_seconds` | Histogram | `method`, `route`, `status_class` | Process-local request latency in seconds |
+| `ognivar_http_requests_in_progress` | Gauge | — | Process-local active HTTP requests |
+| `ognivar_queue_diagnostics_available` | Gauge | — | `1` when DB diagnostic queries succeed; `0` on failure (queue gauges omitted) |
+| `ognivar_queue_pending_jobs` | Gauge | `category` | Shared DB count (`check_job`, `webhook_notification`, `email_notification`, `escalation`) |
+| `ognivar_queue_oldest_pending_age_seconds` | Gauge | `category` | Shared DB age of oldest pending item (`0` when empty) |
+| `ognivar_queue_expired_leases` | Gauge | `category` | Shared DB count of expired leases (`check_job`, `webhook_notification`, `email_notification`) |
+| `ognivar_notification_deliveries_dead` | Gauge | `channel` | Shared DB count of dead deliveries (`webhook`, `email`) |
+| `ognivar_worker_cycles_total` | Counter | `mode`, `outcome` | Process-local per worker (`OGNIVAR_WORKER_METRICS_PORT` if enabled) |
+| `ognivar_worker_cycle_duration_seconds` | Histogram | `mode`, `outcome` | Process-local worker cycle duration in seconds |
+| `ognivar_worker_jobs_total` | Counter | `category`, `outcome` | Process-local job outcomes (`success`, `retryable_failure`, `permanent_failure`, `cancelled`, `stale`) |
+| `ognivar_worker_last_success_timestamp_seconds` | Gauge | — | Unix timestamp of last successful worker cycle (`0` if none) |
+| `ognivar_worker_last_progress_timestamp_seconds` | Gauge | — | Unix timestamp of last worker cycle that processed/scheduled work |
+| `ognivar_worker_consecutive_failures` | Gauge | — | Consecutive failed worker polling cycles |
+| `ognivar_worker_consecutive_job_failures` | Gauge | — | Consecutive failed jobs (`check_job`, `escalation`, `webhook_notification`, `email_notification`) without an execution success |
+| `ognivar_worker_category_consecutive_job_failures` | Gauge | `category` | Consecutive failed jobs per execution category (not cleared by unrelated categories) |
+| `ognivar_worker_healthy` | Gauge | — | `1` on recent successful/idle cycles with `< 5` consecutive job failures (overall and per category); `0` otherwise |
+| `ognivar_database_ready` | Gauge | — | `1` when the latest `/ready` check succeeded, `0` when it failed (emitted once `/ready` is probed) |
+| `ognivar_database_ready_last_checked_timestamp_seconds` | Gauge | — | Unix timestamp of the latest `/ready` probe (used to detect stale/missing readiness checks) |
+
+Example Prometheus scrape configuration (private network / loopback):
+
+```yaml
+scrape_configs:
+  - job_name: ognivar-api
+    scrape_interval: 15s
+    metrics_path: /metrics
+    # authorization:
+    #   credentials: "<OGNIVAR_METRICS_TOKEN>"
+    static_configs:
+      - targets: ["127.0.0.1:8000"]
+
+  # Optional: when scraping a containerised worker over a private Docker/VPC network,
+  # set OGNIVAR_WORKER_METRICS_PORT=9101, OGNIVAR_WORKER_METRICS_HOST=0.0.0.0,
+  # OGNIVAR_METRICS_TOKEN=<secret>, and OGNIVAR_METRICS_ALLOWED_HOSTS=<private-cidr>.
+  # Do not publish the worker metrics port to the host or public internet.
+  - job_name: ognivar-worker
+    scrape_interval: 15s
+    metrics_path: /metrics
+    authorization:
+      credentials: "<OGNIVAR_METRICS_TOKEN>"
+    static_configs:
+      - targets: ["worker:9101"]
+```
+
+Example operational PromQL queries:
+
+```promql
+# Fleet-wide HTTP request rate by route and status class
+sum by (route, status_class) (rate(ognivar_http_requests_total[5m]))
+
+# Fleet-wide HTTP 5xx error ratio
+sum(rate(ognivar_http_requests_total{status_class="5xx"}[5m]))
+  / clamp_min(sum(rate(ognivar_http_requests_total[5m])), 1e-9)
+
+# p95 HTTP request latency across API replicas
+histogram_quantile(0.95, sum by (le, route) (rate(ognivar_http_request_duration_seconds_bucket[5m])))
+
+# Oldest queued check job age (seconds)
+max(ognivar_queue_oldest_pending_age_seconds{category="check_job"})
+```
+
+Operational limitations:
+- HTTP and worker metrics are process-local. Aggregate across API replicas in Prometheus (`sum by (...)`), and do not treat a single replica's `/metrics` as fleet-wide totals.
+- Labeled Counter/Histogram series (for example, `ognivar_http_requests_total` or `ognivar_worker_jobs_total`) are emitted only after a label combination is observed; alert rules should account for missing initial series (e.g. `or vector(0)` where appropriate).
+- Queue diagnostics run 7 aggregate index-backed queries per scrape with a 2-second PostgreSQL `statement_timeout`. Keep scrape intervals reasonable (15s–30s), and note that `dead` notification counts scan the `dead` index slice; if DB diagnostics fail or time out, `ognivar_queue_diagnostics_available` is `0` and queue gauges are omitted rather than reported as `0`.
+- Application metrics do **not** replace external synthetic monitoring, alert routing, backups or infrastructure-level host/database observability.
+
+### Recommended alerts
+
 Configure alerts in the hosting/observability platform for:
 
-- API liveness/readiness failures and elevated 5xx/429 rates.
+- `ognivar_queue_diagnostics_available == 0` (database diagnostic query failures).
+- API liveness/readiness failures and elevated 5xx/429 rates (`rate(ognivar_http_requests_total{status_class="5xx"}[5m])`).
 - TLS certificate expiry and ingress upstream failures.
-- API/worker container restarts and crash loops.
+- API/worker container restarts, crash loops, `ognivar_worker_healthy == 0` or `ognivar_worker_consecutive_failures > 0`.
 - Database availability, connection saturation, storage pressure and backup/PITR failures.
-- Oldest queued check, webhook and email-delivery age; repeated dead deliveries and worker lease churn.
+- `ognivar_queue_oldest_pending_age_seconds`, `ognivar_queue_expired_leases > 0` and `ognivar_notification_deliveries_dead`.
 - Sudden changes in monitored service count, check failure rate or telemetry ingestion volume.
 - Public status API availability and unexpected changes to published service selection.
 
-Assign an owner, severity, notification route and response target to every alert before launch. The repository does not currently ship a hosted metrics/alerting backend or define universal thresholds; set thresholds from observed baseline load and agreed SLOs.
+Assign an owner, severity, notification route and response target to every alert before launch. Set thresholds from observed baseline load and agreed SLOs.
+
+### Version-controlled alert rules and local Prometheus
+
+Alert rules live in `monitoring/alerts/ognivar-alerts.yml` and are scraped by `monitoring/prometheus.yml` (using `prom/prometheus:v3.2.1`).
+
+Start the optional local monitoring stack (Prometheus is gated behind the `monitoring` Compose profile, binds only to `127.0.0.1:9090`, and uses static IP `172.30.10.10` on the `monitoring` bridge network `172.30.10.0/24`):
+
+```bash
+# 1. Create a local, untracked bearer token file readable by the Prometheus container (uid 65534)
+mkdir -p monitoring/secrets
+umask 022
+printf '%s' 'replace-with-a-random-metrics-token' > monitoring/secrets/metrics_token
+
+# 2. Export the same token and enable worker metrics in the Compose environment
+export OGNIVAR_METRICS_TOKEN='replace-with-a-random-metrics-token'
+export OGNIVAR_METRICS_ALLOWED_HOSTS='127.0.0.1,::1,172.30.10.10'
+export OGNIVAR_WORKER_METRICS_HOST='0.0.0.0'
+export OGNIVAR_WORKER_METRICS_PORT='9101'
+
+# 3. Start the stack with the optional monitoring profile
+docker compose --profile monitoring up -d
+```
+
+`docker-compose.yml` mounts `monitoring/secrets/metrics_token` read-only to `/run/secrets/ognivar_metrics_token`, configures `api` and `worker` with `OGNIVAR_METRICS_ALLOWED_HOSTS=127.0.0.1,::1,172.30.10.10`, and publishes no host ports on `worker`. Do not broaden `OGNIVAR_METRICS_ALLOWED_HOSTS` to `172.16.0.0/12` or commit `monitoring/secrets/metrics_token`.
+
+Validate configuration and synthetic alert rule tests locally (mounting a temporary token file for `promtool check config`):
+
+```bash
+docker run --rm --entrypoint promtool -v "$PWD/monitoring:/etc/prometheus:ro" -v "$PWD/monitoring/secrets/metrics_token:/run/secrets/ognivar_metrics_token:ro" prom/prometheus:v3.2.1 check config /etc/prometheus/prometheus.yml
+docker run --rm --entrypoint promtool -v "$PWD/monitoring:/etc/prometheus:ro" prom/prometheus:v3.2.1 check rules /etc/prometheus/alerts/ognivar-alerts.yml
+docker run --rm --entrypoint promtool -v "$PWD/monitoring:/etc/prometheus:ro" prom/prometheus:v3.2.1 test rules /etc/prometheus/tests/ognivar-alerts.test.yml
+```
+
+Severity definitions:
+- `critical`: Immediate operator attention required (service/worker down, readiness/diagnostics failing, >5% 5xx rate).
+- `warning`: Degraded performance or backlog needing timely investigation before customer impact escalates.
+
+### Alert runbooks
+
+#### Worker unavailable
+- **Alerts:** `OgnivarWorkerTargetMissing`, `OgnivarWorkerHeartbeatStale`, `OgnivarWorkerCycleFailures`, `OgnivarQueueExpiredLeases`.
+- **Checks:** Verify worker container state, `docker compose logs worker`, database connectivity, and `ognivar_worker_last_success_timestamp_seconds`. Idle workers still complete polling cycles and keep `ognivar_worker_healthy == 1`; only stale, failing, or persistently erroring workers trigger alerts.
+- **Recovery:** Resolve DB/egress issues, restart a single worker if wedged (leases recover abandoned work), and confirm `ognivar_worker_healthy == 1`.
+
+#### Persistent worker job failures
+- **Alerts:** `OgnivarWorkerPersistentJobFailures`, `OgnivarWorkerCategoryJobFailures`, `OgnivarWorkerPermanentJobFailures`.
+- **Checks:** Inspect `ognivar_worker_category_consecutive_job_failures` and structured worker logs (`error_type`) to isolate whether failures are in `check_job`, `webhook_notification`, `email_notification`, or `escalation`.
+- **Recovery:** Verify outbound DNS/egress, downstream receiver health, or provider credentials (`OGNIVAR_EMAIL_API_KEY`).
+
+#### API error rate elevated
+- **Alert:** `OgnivarApiHighErrorRate` (excludes `/metrics`).
+- **Checks:** Filter JSON logs by `event=http.request.completed` and `status_code>=500`, correlate via `request_id`, and check `/ready` and database pool saturation.
+
+#### API latency elevated
+- **Alert:** `OgnivarApiHighLatency` (excludes `/metrics`).
+- **Checks:** Inspect `duration_ms` in `http.request.completed` logs, PostgreSQL slow queries/locks, and `DATABASE_POOL_SIZE` saturation.
+
+#### Webhook queue backlog
+- **Alerts:** `OgnivarWebhookQueueBacklog`, `OgnivarQueueOldestPendingAgeHigh`.
+- **Checks:** Check `ognivar_queue_pending_jobs` and `ognivar_queue_oldest_pending_age_seconds`; verify worker is running and not blocked on slow webhook receivers (bounded by `WEBHOOK_TIMEOUT_SECONDS`).
+
+#### Webhook delivery failures
+- **Alerts:** `OgnivarWebhookDeliveryFailures`, `OgnivarDeadNotificationDeliveriesPresent`.
+- **Checks:** Inspect tenant delivery summaries/history via the API and worker logs (`error_type`); dead deliveries require explicit operator/tenant review and bounded manual retry.
+
+#### Database or diagnostics failure
+- **Alerts:** `OgnivarApiReadinessFailing`, `OgnivarQueueDiagnosticsUnavailable`.
+- **Checks:** Verify `/ready`, PostgreSQL compute/pool health, and whether the 2-second diagnostic `statement_timeout` was exceeded.
 
 ## Operator record
 
