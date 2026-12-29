@@ -6,47 +6,33 @@ umask 077
 : "${RESTORE_DATABASE_URL:?Set RESTORE_DATABASE_URL to a NEW, isolated empty database}"
 : "${BACKUP_FILE:?Set BACKUP_FILE to the custom-format backup archive}"
 
+if [[ "${CONFIRM_ISOLATED_RESTORE:-}" != "yes" ]]; then
+  echo "Refusing restore. Verify that RESTORE_DATABASE_URL is a disposable, empty, isolated" >&2
+  echo "database, then rerun with CONFIRM_ISOLATED_RESTORE=yes." >&2
+  exit 3
+fi
+
 if [[ ! -s "$BACKUP_FILE" ]]; then
   echo "Backup archive does not exist or is empty: $BACKUP_FILE" >&2
   exit 1
 fi
 
-# Refuse an accidental in-place restore. Compare parsed host/database components,
-# not raw URLs, so harmless query-string differences cannot bypass the guard.
-python - "$DATABASE_URL_UNPOOLED" "$RESTORE_DATABASE_URL" <<'PY'
-import re
-import sys
-from urllib.parse import urlsplit
+export OGNIVAR_RESTORE_DATABASE_URL="$RESTORE_DATABASE_URL"
 
-def target(value: str) -> tuple[str, int | None, str]:
-    parsed = urlsplit(value)
-    return (
-        re.sub(r"-pooler(?=\.)", "", (parsed.hostname or "").lower()),
-        parsed.port,
-        parsed.path.lstrip("/"),
-    )
+args=(
+  restore
+  --artifact "$BACKUP_FILE"
+  --target-env OGNIVAR_RESTORE_DATABASE_URL
+  --mode isolated-rehearsal
+  --confirm-isolated-target
+)
+if [[ -n "${OGNIVAR_SMOKE_API_KEY:-}" ]]; then
+  args+=(--smoke-api-key-env OGNIVAR_SMOKE_API_KEY)
+fi
+if [[ -n "${OGNIVAR_SMOKE_SESSION_TOKEN:-}" ]]; then
+  args+=(--smoke-session-token-env OGNIVAR_SMOKE_SESSION_TOKEN)
+fi
 
-source, destination = map(target, sys.argv[1:])
-if source == destination:
-    raise SystemExit("Refusing restore: source and destination identify the same database.")
-if not destination[2]:
-    raise SystemExit("RESTORE_DATABASE_URL must identify a specific database.")
-PY
-
-echo "Checking backup archive integrity..."
-pg_restore --list "$BACKUP_FILE" >/dev/null
-
-echo "Restoring into the isolated destination database..."
-pg_restore --no-password --exit-on-error --no-owner --no-acl \
-  --dbname="$RESTORE_DATABASE_URL" "$BACKUP_FILE"
-
-echo "Verifying restored schema and representative data..."
-psql --no-password --set=ON_ERROR_STOP=1 --dbname="$RESTORE_DATABASE_URL" <<'SQL'
-SELECT version_num FROM alembic_version;
-SELECT count(*) AS organizations FROM organizations;
-SELECT count(*) AS services FROM services;
-SELECT count(*) AS service_checks FROM service_checks;
-SELECT count(*) AS incidents FROM incidents;
-SQL
-
-echo "Restore drill completed. Keep this database isolated until verification evidence is recorded."
+# Restores to nonlocal or Neon targets are intentionally not auto-confirmed here;
+# use the CLI directly with the explicit isolation acknowledgement flags when needed.
+exec uv run --quiet python -m app.backup "${args[@]}"
