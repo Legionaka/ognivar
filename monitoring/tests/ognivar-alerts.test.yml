@@ -249,3 +249,111 @@ tests:
               summary: "OGNIVAR API database readiness check is failing, stale, or missing"
               description: "The /ready endpoint on api-stale:8000 reported database unavailability, stopped being probed within 120s, or has not been initialized."
               runbook: "docs/operations-runbook.md#database-or-diagnostics-failure"
+
+  # 7. Scheduled backup repeated failures and freshness staleness.
+  - interval: 1m
+    input_series:
+      - series: 'ognivar_backup_enabled{instance="worker:9101"}'
+        values: '1x160'
+      - series: 'ognivar_backup_schedule_interval_seconds{instance="worker:9101"}'
+        values: '3600x160'
+      - series: 'ognivar_backup_consecutive_failures{instance="worker:9101"}'
+        values: '0x20 2x120 0x20'
+      - series: 'ognivar_backup_last_success_timestamp_seconds{instance="worker:9101"}'
+        values: '100x160'
+      - series: 'ognivar_backup_last_attempt_timestamp_seconds{instance="worker:9101"}'
+        values: '100x160'
+      - series: 'ognivar_backup_enabled{instance="worker-fresh:9101"}'
+        values: '1x160'
+      - series: 'ognivar_backup_schedule_interval_seconds{instance="worker-fresh:9101"}'
+        values: '3600x160'
+      - series: 'ognivar_backup_last_success_timestamp_seconds{instance="worker-fresh:9101"}'
+        values: '0+60x159'
+      - series: 'ognivar_backup_last_attempt_timestamp_seconds{instance="worker-fresh:9101"}'
+        values: '0+60x159'
+      - series: 'ognivar_backup_consecutive_failures{instance="worker-fresh:9101"}'
+        values: '0x160'
+    alert_rule_test:
+      # Two failures at 20m start the 5m window; alert fires at 25m and clears at 140m.
+      - eval_time: 24m
+        alertname: OgnivarBackupConsecutiveFailures
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: OgnivarBackupConsecutiveFailures
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: worker:9101
+            exp_annotations:
+              summary: "OGNIVAR scheduled backups have repeated failures"
+              description: "Worker worker:9101 has recorded at least two consecutive scheduled backup failures."
+              runbook: "docs/operations-runbook.md#backup-failures"
+      - eval_time: 40m
+        alertname: OgnivarBackupConsecutiveFailures
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: worker:9101
+            exp_annotations:
+              summary: "OGNIVAR scheduled backups have repeated failures"
+              description: "Worker worker:9101 has recorded at least two consecutive scheduled backup failures."
+              runbook: "docs/operations-runbook.md#backup-failures"
+      - eval_time: 145m
+        alertname: OgnivarBackupConsecutiveFailures
+        exp_alerts: []
+      # Stale last success stays 100s while time advances; only the stale worker fires.
+      - eval_time: 130m
+        alertname: OgnivarBackupStale
+        exp_alerts: []
+      - eval_time: 135m
+        alertname: OgnivarBackupStale
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: worker:9101
+            exp_annotations:
+              summary: "OGNIVAR scheduled backup freshness is stale"
+              description: "Worker worker:9101 has no recent successful scheduled backup within its configured interval plus one hour of grace."
+              runbook: "docs/operations-runbook.md#backup-failures"
+
+  # 8. Backup retention, verification, upload, encryption and storage failure events.
+  - interval: 1m
+    input_series:
+      - series: 'ognivar_backup_events_total{instance="worker:9101",event="retention_failed"}'
+        values: '0x2 1x25'
+      - series: 'ognivar_backup_events_total{instance="worker:9101",event="verification_failed"}'
+        values: '0x2 1x25'
+      - series: 'ognivar_backup_events_total{instance="worker:9101",event="completed"}'
+        values: '0x2 5x25'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: OgnivarBackupRetentionFailures
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: OgnivarBackupRetentionFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: worker:9101
+              event: retention_failed
+            exp_annotations:
+              summary: "OGNIVAR backup retention failed on worker:9101"
+              description: "Worker worker:9101 recorded a backup retention failure within the last 15 minutes."
+              runbook: "docs/operations-runbook.md#backup-retention-failures"
+      - eval_time: 8m
+        alertname: OgnivarBackupSecurityOrStorageFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: worker:9101
+              event: verification_failed
+            exp_annotations:
+              summary: "OGNIVAR backup event verification_failed detected on worker:9101"
+              description: "Worker worker:9101 recorded backup event verification_failed within the last 15 minutes; inspect sanitized backup logs and verification status."
+              runbook: "docs/operations-runbook.md#backup-failures"
+      - eval_time: 25m
+        alertname: OgnivarBackupRetentionFailures
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: OgnivarBackupSecurityOrStorageFailures
+        exp_alerts: []

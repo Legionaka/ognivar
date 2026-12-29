@@ -54,6 +54,7 @@ class WorkerRunSummary:
     pruned_mfa_pending_enrollments: int
     elapsed_seconds: float
     time_budget_exhausted: bool
+    scheduled_backups: int = 0
 
 
 def _prune_mfa_maintenance(session_factory: sessionmaker, settings) -> tuple[int, int]:
@@ -107,6 +108,31 @@ def _safe_record_job(category: str, outcome: str, count: int = 1) -> None:
             "worker_metrics_record_failed",
             extra={"event": "metrics.worker.record_failed", "error_type": type(exc).__name__},
         )
+
+
+def _run_scheduled_backup_safely(
+    session_factory: sessionmaker,
+    metrics: WorkerMetrics,
+    stop_event: Event | None = None,
+) -> dict:
+    try:
+        from app.backup_service import run_backup_scheduler_cycle
+
+        return run_backup_scheduler_cycle(session_factory, metrics, stop_event=stop_event)
+    except Exception as exc:  # noqa: BLE001 - backup scheduler failures must not stop worker
+        logger.error(
+            "backup_scheduling_failed",
+            extra={
+                "event": "backup.scheduling.failed",
+                "error_code": "backup_scheduling_failed",
+                "error_type": type(exc).__name__,
+            },
+        )
+        try:
+            metrics.record_backup_event("scheduling_failed")
+        except Exception:  # noqa: BLE001
+            pass
+        return {"status": "failed", "executed": False, "due": True}
 
 
 def _update_flapping_state(session, service: Service, observed_at: datetime) -> None:
@@ -436,6 +462,7 @@ def run_once(
     max_runtime_seconds: float = 45.0,
     checker: Callable[[str, float], CheckResult] = check_url,
     metrics: WorkerMetrics | None = None,
+    enable_backup_scheduling: bool = True,
 ) -> WorkerRunSummary:
     """Schedule due checks and process bounded batches without entering a polling loop."""
     if (
@@ -533,6 +560,11 @@ def run_once(
             if not made_progress:
                 break
 
+        scheduled_backups = 0
+        if enable_backup_scheduling:
+            backup_result = _run_scheduled_backup_safely(session_factory, active_metrics)
+            if backup_result.get("executed"):
+                scheduled_backups = 1
         elapsed_seconds = time.monotonic() - started_at
         any_work = bool(
             scheduled_checks
@@ -541,6 +573,7 @@ def run_once(
             or processed_notifications
             or processed_email_notifications
             or processed_escalations
+            or scheduled_backups
         )
         try:
             active_metrics.record_cycle_success(
@@ -565,6 +598,7 @@ def run_once(
             pruned_mfa_pending_enrollments=pruned_mfa_pending,
             elapsed_seconds=elapsed_seconds,
             time_budget_exhausted=elapsed_seconds >= max_runtime_seconds,
+            scheduled_backups=scheduled_backups,
         )
     except Exception:
         try:
@@ -648,6 +682,11 @@ def run_forever(
                 email_notification_processed = process_one_email_notification(
                     session_factory, lease_seconds=settings.worker_lease_seconds
                 )
+                backup_result: dict = {"status": "disabled", "executed": False}
+                if not stop_event.is_set():
+                    backup_result = _run_scheduled_backup_safely(
+                        session_factory, active_metrics, stop_event=stop_event
+                    )
             except Exception:
                 # Keep polling after temporary failures, but retain the traceback and
                 # cycle context so operators can diagnose the failure without exposing
@@ -681,6 +720,7 @@ def run_forever(
                 or notification_processed
                 or email_notification_processed
                 or escalation_processed
+                or backup_result.get("executed")
             )
             try:
                 active_metrics.record_cycle_success(
@@ -710,6 +750,7 @@ def run_forever(
                         "processed_email_notifications": int(email_notification_processed),
                         "processed_escalations": int(escalation_processed),
                         "evaluated_slo_alert_policies": evaluated,
+                        "scheduled_backups": int(backup_result.get("executed", False)),
                         "elapsed_seconds": round(elapsed_seconds, 3),
                         "time_budget_exhausted": False,
                     },
@@ -791,6 +832,7 @@ def main() -> None:
             "evaluated_slo_alert_policies": summary.evaluated_slo_alert_policies,
             "pruned_mfa_challenges": summary.pruned_mfa_challenges,
             "pruned_mfa_pending_enrollments": summary.pruned_mfa_pending_enrollments,
+            "scheduled_backups": getattr(summary, "scheduled_backups", 0),
             "elapsed_seconds": round(summary.elapsed_seconds, 3),
             "time_budget_exhausted": summary.time_budget_exhausted,
         },
