@@ -67,6 +67,6 @@ Runbooks for new alerts are in [operations runbook](../operations-runbook.md#api
 - Configure liveness to `/health` and readiness to `/ready`; do not use `/status` as a liveness probe.
 - Probe timeout should exceed `OGNIVAR_READINESS_TIMEOUT_SECONDS` plus modest overhead (for example 10s for default 5s).
 - Readiness/schema checks execute on each probe/request; keep probe intervals and database pool capacity appropriate for replica count.
-- Container health check runs `urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=8)` with Compose timeout 10s around the default 5s readiness probe. Keep both above `OGNIVAR_READINESS_TIMEOUT_SECONDS` if raised.
+- The API image defines a default `/ready` healthcheck (`timeout=8`, Compose timeout 10s around the default 5s readiness probe); worker and migration services disable the inherited HTTP check because they serve no HTTP endpoint. Keep the client/Compose timeouts above `OGNIVAR_READINESS_TIMEOUT_SECONDS` if raised.
 - Bounded probes reduce hangs but cannot guarantee database responsiveness under all network failures; external timeouts and connection limits remain necessary.
 - This document does not claim live load-balancer integration or production alert delivery.

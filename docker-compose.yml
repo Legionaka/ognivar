@@ -30,6 +30,8 @@ services:
       OGNIVAR_BOOTSTRAP_KEY: ""
     command: ["python", "-m", "app.migrations", "apply"]
     init: true
+    healthcheck:
+      disable: true
     read_only: true
     tmpfs:
       - /tmp
@@ -111,6 +113,8 @@ services:
       OGNIVAR_BACKUP_DIR: /var/lib/ognivar/backups
     command: ["python", "-m", "app.worker"]
     init: true
+    healthcheck:
+      disable: true
     read_only: true
     tmpfs:
       - /tmp

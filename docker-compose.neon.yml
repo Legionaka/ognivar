@@ -14,6 +14,8 @@ services:
       DATABASE_URL_UNPOOLED: ${DATABASE_URL_UNPOOLED:?Set DATABASE_URL_UNPOOLED in .env.neon to Neon's direct URL}
     command: ["python", "-m", "app.migrations", "apply"]
     init: true
+    healthcheck:
+      disable: true
     read_only: true
     tmpfs:
       - /tmp
@@ -81,6 +83,8 @@ services:
       OGNIVAR_BACKUP_DIR: /var/lib/ognivar/backups
     command: ["python", "-m", "app.worker"]
     init: true
+    healthcheck:
+      disable: true
     read_only: true
     tmpfs:
       - /tmp
