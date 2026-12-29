@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
+from app import worker as worker_module
 from app.models import (
     AuditEvent,
     Incident,
@@ -209,7 +210,17 @@ def test_configurable_failure_and_recovery_thresholds(session_factory):
         assert incident.status == "resolved"
 
 
-def test_flapping_is_detected_without_hiding_a_sustained_outage(session_factory):
+def test_flapping_is_detected_without_hiding_a_sustained_outage(session_factory, monkeypatch):
+    class MonotonicDateTime(datetime):
+        current = datetime.now(UTC)
+
+        @classmethod
+        def now(cls, tz=None):
+            cls.current = cls.current + timedelta(milliseconds=10)
+            return cls.current.astimezone(tz) if tz else cls.current.replace(tzinfo=None)
+
+    # Coarse host clocks can give consecutive checks identical timestamps.
+    monkeypatch.setattr(worker_module, "datetime", MonotonicDateTime)
     service_id = _create_service(session_factory)
 
     for status, code in [
