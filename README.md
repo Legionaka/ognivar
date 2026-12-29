@@ -52,7 +52,7 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 - Resolve permissions from live membership records on every authenticated request.
 - Apply shared PostgreSQL-backed fixed-window throttles to login, bootstrap, invitation acceptance, email verification, password recovery and MFA routes (including account-scoped MFA buckets), returning HTTP 429 with retry guidance, failing closed with 503 when the limiter is unavailable, and failing closed for key-dependent MFA operations when MFA encryption configuration is unavailable.
 - Rotate MFA secret envelopes from the previous key to the current key with an explicit operator command (`python -m app.mfa_key_rotation --dry-run`, `--apply`, `--verify-retirement`) that preserves TOTP secrets, replay counters, confirmation state and timestamps, outputs only aggregate counts, is concurrency-safe and never runs automatically at startup. Worker maintenance also prunes unusable login challenges and abandoned unconfirmed enrollments in bounded batches without touching confirmed credentials.
-- Create verified PostgreSQL custom-format logical backups with non-secret SHA-256 manifests, independently verify artifact/archive integrity, restore fail-closed into an explicitly isolated empty target with database/MFA/worker/API recovery smoke validation, and apply dry-run-by-default conservative local backup retention through the operator-only `python -m app.backup` CLI. Never restores automatically on startup or production; see [docs/disaster-recovery.md](docs/disaster-recovery.md).
+- Run production backup infrastructure through the operator CLI (`python -m app.backup`) and optional existing worker scheduler: local filesystem or S3-compatible HTTPS storage, no-credential local development defaults, streaming AES-256-GCM backup encryption with separate current/previous key IDs, non-secret v1/v2 manifests, atomic local publication/verified uploads, advisory/file-locked scheduled backups with persisted state/ledger and cooldown alerts, conservative storage-aware retention with deletion audit records, fail-closed isolated restore/smoke, and a repeatable isolated recovery rehearsal readiness report that never claims production recovery. Never restores automatically on startup or production; see [docs/disaster-recovery.md](docs/disaster-recovery.md).
 - Issue organisation-scoped API keys with `monitor:read`, `monitor:write` and `keys:manage` scopes.
 - Store only API-key hashes and prefixes; return plaintext tokens only once at issuance.
 - Record identity, membership, invitation and API-key security events in organisation-scoped audit history.
@@ -365,7 +365,7 @@ If the source has changed and the deployment uses a locally built image, add `--
 
 ## Backup and recovery
 
-Operator backup, verification, isolated restoration, smoke validation and conservative local retention are available through the guarded CLI (no public backup/restore API endpoint, no automatic restore or migration at startup):
+Production backup infrastructure is available through the guarded operator CLI and optional worker scheduling (no public backup/restore API endpoint, no automatic restore or migration at startup, no paid infrastructure required):
 
 ```bash
 uv run python -m app.backup --help
@@ -373,9 +373,27 @@ uv run python -m app.backup create --source-env DATABASE_URL_UNPOOLED --output-d
 uv run python -m app.backup verify --artifact ./backups/ognivar-backup-<timestamp>-<hex>.dump
 ```
 
-Restores require a disposable empty target, explicit `--mode isolated-rehearsal` and `--confirm-isolated-target` acknowledgements, and matching MFA key material kept separately from database backups. Use PostgreSQL 17-compatible client tools (`OGNIVAR_PG_DUMP` / `OGNIVAR_PG_RESTORE` may pin their paths). See [docs/disaster-recovery.md](docs/disaster-recovery.md) and [docs/operations-runbook.md](docs/operations-runbook.md) for procedures, safety boundaries, retention, Neon compatibility and production prerequisites. Local backups do not protect against host loss; copy verified backups to encrypted, access-controlled off-host storage and verify provider PITR/snapshots separately.
+The default `local` backend and `./backups` directory need no external credentials. Configure `OGNIVAR_BACKUP_ENCRYPTION_REQUIRED=true` and a secret-manager-provided `OGNIVAR_BACKUP_ENCRYPTION_KEY` to encrypt backups with streaming AES-256-GCM (manifest v2 records a non-secret key ID; optional `OGNIVAR_BACKUP_ENCRYPTION_KEY_PREVIOUS` supports rotation). Backup keys must be separate from MFA encryption keys and all other secrets; never store keys alongside backups. An optional `s3` backend uses an HTTPS S3-compatible endpoint with SigV4 and requires encryption; no object-storage SDK or cloud credentials are required for local development or CI. All variables/defaults are documented in [docs/disaster-recovery.md](docs/disaster-recovery.md) and listed as safe placeholders in `.env.example` / `.env.neon.example`.
 
-For a disposable local rehearsal, verify the artifact and run `uv run python -m app.backup restore --artifact <archive> --target-env OGNIVAR_RESTORE_DATABASE_URL --mode isolated-rehearsal --confirm-isolated-target` after loading the disposable target URL into that environment variable. Never point it at production.
+Scheduled backups are disabled by default. Enable `OGNIVAR_BACKUP_SCHEDULE_ENABLED=true` in the worker with a protected direct source URL variable (`OGNIVAR_BACKUP_SOURCE_ENV`), storage/destination, encryption, and a persistent `OGNIVAR_BACKUP_STATE_DIR`; the worker uses PostgreSQL advisory locking (file-lock fallback), state/run ledger, interrupted-run recovery, graceful shutdown and optional post-success retention. The runtime image includes PostgreSQL 17 client tools; local Compose mounts named backup volume `ognivar_backups`. The Neon Compose worker keeps `DATABASE_URL_UNPOOLED` blank and expects a dedicated direct `OGNIVAR_BACKUP_SOURCE_DATABASE_URL` when scheduling is enabled. Never use a Neon pooler URL for backups.
+
+Verification checks integrity, encryption/key availability and PostgreSQL archive readability (use `--artifact-name` for configured local/object storage):
+
+```bash
+uv run python -m app.backup verify --artifact-name ognivar-backup-<timestamp>-<hex>.dump
+```
+
+Restores and rehearsals require a disposable empty target, explicit `--mode isolated-rehearsal` and `--confirm-isolated-target` acknowledgements, and matching backup/MFA keys kept separately from database backups. Use PostgreSQL 17-compatible client tools (`OGNIVAR_PG_DUMP` / `OGNIVAR_PG_RESTORE` may pin their paths). For a disposable local rehearsal, verify and run:
+
+```bash
+uv run python -m app.backup rehearse --latest \
+  --target-env OGNIVAR_RESTORE_DATABASE_URL \
+  --mode isolated-rehearsal \
+  --confirm-isolated-target \
+  --report-file ./reports/recovery-rehearsal.json
+```
+
+Never point the target at production. The report records backup identifier/timestamp, verification and encryption results, restore/target-scope details, database consistency, MFA/worker/API recovery checks, total duration and failures, and explicitly classifies the run as an isolated rehearsal rather than production recovery. Retention works on local or configured S3 storage, is dry-run by default (`uv run python -m app.backup retention --backup-dir ./backups --keep-newest 3 --min-age-hours 24`), requires `--apply` to delete, protects newest/known-good/key-available backups, revalidates before deletion, and writes sanitized deletion audit records to the state directory. See [docs/disaster-recovery.md](docs/disaster-recovery.md) and [docs/operations-runbook.md](docs/operations-runbook.md) for procedures, safety boundaries, configuration, key lifecycle, monitoring/alerts, Neon compatibility, limitations and production prerequisites. Local backups do not protect against host loss; copy verified backups to encrypted, access-controlled off-host storage and validate live S3-compatible/Neon/provider PITR behavior separately.
 
 ## Run tests locally
 
@@ -386,7 +404,7 @@ uv run ruff format --check app tests alembic
 uv run pytest --cov=app --cov-report=term-missing
 ```
 
-Most API tests use isolated SQLite databases. Migration coverage also generates PostgreSQL offline SQL and runs the full online upgrade/downgrade cycle in an isolated schema on PostgreSQL 17 CI. Production and Compose use PostgreSQL. MFA PostgreSQL-only concurrency and migration tests in `tests/test_mfa_postgres.py` and `tests/test_mfa_lifecycle_postgres.py` are gated on `OGNIVAR_TEST_POSTGRES_URL`, require a localhost test database whose name ends in `_test`, and skip when that variable is unset; the SQLite MFA migration tests run without PostgreSQL. Rotation and cleanup behaviour is covered by `tests/test_mfa_key_rotation.py` and `tests/test_mfa_maintenance.py`. Disaster recovery PostgreSQL tests in `tests/test_disaster_recovery_postgres.py` use the same gating, require PostgreSQL 17 server and compatible client tools, create/drop uniquely named disposable `_test` databases, and exercise backup, verification, corruption, restore guards, failure paths, synthetic MFA matching/wrong/missing keys and worker/API smoke validation. `tests/test_backup_unit.py` covers the CLI and safety guards without PostgreSQL.
+Most API tests use isolated SQLite databases. Migration coverage also generates PostgreSQL offline SQL and runs the full online upgrade/downgrade cycle in an isolated schema on PostgreSQL 17 CI. Production and Compose use PostgreSQL. MFA PostgreSQL-only concurrency and migration tests in `tests/test_mfa_postgres.py` and `tests/test_mfa_lifecycle_postgres.py` are gated on `OGNIVAR_TEST_POSTGRES_URL`, require a localhost test database whose name ends in `_test`, and skip when that variable is unset; the SQLite MFA migration tests run without PostgreSQL. Rotation and cleanup behaviour is covered by `tests/test_mfa_key_rotation.py` and `tests/test_mfa_maintenance.py`. Disaster recovery PostgreSQL tests in `tests/test_disaster_recovery_postgres.py` use the same gating, require PostgreSQL 17 server and compatible client tools, create/drop uniquely named disposable `_test` databases, and exercise backup, verification, corruption, restore guards, failure paths, synthetic MFA matching/wrong/missing keys, encrypted backup/verify/retention and rehearsal reports with worker/API smoke validation. `tests/test_backup_unit.py`, `tests/test_backup_infrastructure.py`, `tests/test_backup_service.py` and `tests/test_backup_operations.py` cover the CLI/safety guards, local/S3-compatible storage abstraction and faults, streaming encryption/key lifecycle, scheduler/locking/state/restarts, retention/audit and rehearsal behavior without external infrastructure.
 
 ## Repository layout
 
@@ -420,6 +438,7 @@ The API ships no first-party browser UI and does not issue cookie-based browser 
 10. Milestone 7.5 multi-factor authentication: password-first TOTP enrollment, login challenges, single-use recovery codes and MFA management (backend implemented in revision `0021_multi_factor_authentication`; no browser frontend). See [docs/multi-factor-authentication.md](docs/multi-factor-authentication.md) for contracts, key management and known limitations.
 11. Milestone 7.6 MFA recovery and encryption key lifecycle hardening: operator key-rotation command with dry-run/apply/retirement verification, bounded worker cleanup of unusable challenges and abandoned pending enrollments, recovery/security review and PostgreSQL migration support (revision `0022_mfa_lifecycle_maintenance`). See [docs/multi-factor-authentication.md](docs/multi-factor-authentication.md) and [docs/operations-runbook.md](docs/operations-runbook.md).
 12. Milestone 7.7 backup, restore and production recovery validation: operator logical backup/verification CLI, non-secret manifests, fail-closed isolated restore guards, recovery smoke validation, conservative local retention and PostgreSQL 17 round-trip/failure tests (no schema migration). See [docs/disaster-recovery.md](docs/disaster-recovery.md).
+13. Milestone 7.8 production backup infrastructure and operational recovery readiness: local/S3-compatible storage abstraction, streaming AES-256-GCM backup encryption and key ring, validated environment configuration, worker scheduling with cross-worker locking/state/ledger, storage-aware retention/audit records, isolated rehearsal readiness reports, Prometheus backup alerts and PostgreSQL/Docker/Compose integration (no schema migration). Live S3-compatible/Neon/provider recovery validation and production-scale drills remain operator-owned. See [docs/disaster-recovery.md](docs/disaster-recovery.md) and [docs/operations-runbook.md](docs/operations-runbook.md).
 
 
 ### Webhook notifications

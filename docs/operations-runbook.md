@@ -22,6 +22,7 @@ The repository Compose files are development and deployment building blocks, not
 - Filter API request events by `event=http.request.completed`, then inspect `method`, `path`, `status_code` and `duration_ms` for latency and error trends.
 - Worker records use the same JSON envelope. Review worker-cycle failures, job completion events and exception classes; exception text is intentionally omitted to reduce the chance of leaking credentials or remote target details.
 - Restrict log access and retention. Do not add secrets, authorization values, request bodies, query strings or monitored target URLs to log fields. MFA TOTP secrets, TOTP codes, recovery codes, encryption keys, full ciphertext envelopes, database URLs, user emails/identifiers and `ogmc_` challenge tokens must never be logged or audited by MFA operations.
+- Backup scheduler logs use sanitized events (`backup.scheduled.started/completed/failed/interrupted`, `backup.retention.completed/failed`, `backup.scheduling.failed`, `backup.alert.raised`). They include non-secret IDs/codes/counts only; never enable debug output that prints database URLs, S3 keys, backup encryption keys, plaintext dumps or artifact contents.
 
 ## Routine health checks
 
@@ -51,25 +52,63 @@ Do not use this runbook to deploy now; the production launch gate in production-
 
 ## Database backup and restore
 
-Use provider-managed point-in-time recovery/snapshots as the primary recovery mechanism where available. Add encrypted logical backups for portability and independent recovery. Keep backups outside the database account/project and restrict access. See [disaster recovery](disaster-recovery.md) for the full architecture, manifest format, retention rules, Neon workflow, recovery objectives and evidence requirements.
+Use provider-managed point-in-time recovery/snapshots as the primary recovery mechanism where available. Add encrypted logical backups for portability and independent recovery. Keep backups outside the database account/project and restrict access. See [disaster recovery](disaster-recovery.md) for the complete architecture, configuration variables, storage/encryption formats, scheduling, retention, rehearsal report fields, Neon workflow, recovery objectives and validation boundaries.
 
-Operator backup commands require PostgreSQL 17-compatible client tools and read the direct source connection URL from a protected environment variable without putting credentials in command arguments:
+### Configuration and storage
+
+Backup configuration is loaded by the backup CLI, scheduler and operator command from environment variables (never command-line secrets). Every `OGNIVAR_BACKUP_*` variable, default, validation rule and secret flag is documented in [disaster recovery](disaster-recovery.md#configuration) and listed with safe placeholders in `.env.example` / `.env.neon.example`. Essential settings:
+
+- `OGNIVAR_BACKUP_STORAGE_BACKEND=local|s3`, `OGNIVAR_BACKUP_DIR`, and for S3: HTTPS `OGNIVAR_BACKUP_S3_ENDPOINT`, `OGNIVAR_BACKUP_S3_BUCKET`, `OGNIVAR_BACKUP_S3_REGION`, `OGNIVAR_BACKUP_S3_PREFIX`, `OGNIVAR_BACKUP_S3_ACCESS_KEY`/`_SECRET_KEY`/`_SESSION_TOKEN`. S3 requires encryption and uses path-style SigV4/HTTPS with HEAD verification; it is not live-tested against a provider in this repository.
+- `OGNIVAR_BACKUP_ENCRYPTION_REQUIRED=true` and `OGNIVAR_BACKUP_ENCRYPTION_KEY` (32-byte base64/base64url/64-hex backup key, separate from MFA and all other secrets), plus optional `OGNIVAR_BACKUP_ENCRYPTION_KEY_PREVIOUS` during rotation. Never store backup keys with backup data or reuse an MFA key. Generate a key without leaving it in history/logs: `uv run python -c "from app.backup_crypto import generate_backup_encryption_key; print(generate_backup_encryption_key())"` in a protected terminal, or use your secret manager.
+- `OGNIVAR_BACKUP_SOURCE_ENV` (default `DATABASE_URL_UNPOOLED`) names the protected environment variable holding a direct PostgreSQL URL. Use a dedicated direct least-privilege URL where possible; never use a Neon pooler URL.
+- `OGNIVAR_BACKUP_SCHEDULE_ENABLED` (default `false`), `OGNIVAR_BACKUP_SCHEDULE_INTERVAL_MINUTES` (default `1440`), `OGNIVAR_BACKUP_TIMEOUT_SECONDS` (default `300`), `OGNIVAR_BACKUP_STATE_DIR` (persistent state), `OGNIVAR_BACKUP_ALERT_COOLDOWN_SECONDS`.
+- `OGNIVAR_BACKUP_RETENTION_KEEP_NEWEST` (default `3`), `OGNIVAR_BACKUP_RETENTION_MIN_AGE_HOURS` (default `24`), `OGNIVAR_BACKUP_RETENTION_APPLY` (default `false`; CLI retention remains dry-run unless `--apply`).
+
+Local development defaults need no external credentials and can use `./backups` with scheduling disabled. Inspect backup configuration errors in CLI output/worker `backup.scheduling.failed` logs; never add credentials or keys to source, images, command arguments, reports or logs. The API does not require backup configuration to start.
+
+### Create and verify
+
+Operator commands require PostgreSQL 17-compatible client tools (the runtime image includes `postgresql-client` 17) and read URLs from protected environment variables without putting credentials in command arguments:
 
     export OGNIVAR_PG_DUMP=/path/to/postgresql/17/bin/pg_dump
     export OGNIVAR_PG_RESTORE=/path/to/postgresql/17/bin/pg_restore
+    export OGNIVAR_BACKUP_ENCRYPTION_KEY='<from-secret-manager>'
+    export OGNIVAR_BACKUP_ENCRYPTION_REQUIRED=true
     uv run python -m app.backup create \
       --source-env DATABASE_URL_UNPOOLED \
       --output-dir ./backups
 
-This creates a custom-format archive with a non-secret JSON manifest, restrictive file permissions, atomic publication and built-in integrity verification. Verify an artifact before copying, retaining or restoring it:
+With `OGNIVAR_BACKUP_STORAGE_BACKEND=s3` and credentials configured, omit `--output-dir`; the artifact is encrypted before upload and verified after upload. Creation writes a custom-format archive, optional encrypted v2 manifest or v1 unencrypted manifest, restrictive permissions, atomic local publication or verified upload, and runs integrity/encryption verification. For encrypted local backups, plaintext is staged outside the backup directory and only ciphertext plus manifest are atomically published. Verify before copying, retaining, restoring or rehearsing:
 
     uv run python -m app.backup verify --artifact ./backups/ognivar-backup-<timestamp>-<hex>.dump
+    # Or resolve through configured storage (remote objects are downloaded to private temp and cleaned):
+    uv run python -m app.backup verify --artifact-name ognivar-backup-<timestamp>-<hex>.dump
 
-`verify` proves artifact/manifest integrity and PostgreSQL archive readability relative to the manifest; it does not prove restoration or authenticity against a malicious actor. Upload verified backups to an encrypted, access-controlled off-host location. Do not print connection strings or put credentials in shell history. Record the manifest creation time and monitor backup age against the 24-hour RPO engineering target (not a service-level guarantee).
+`verify` proves artifact/manifest integrity, authentication/decryption with available key IDs and PostgreSQL archive readability; it does not prove restoration or authenticity of unencrypted manifests against an actor who can modify both files. Record created timestamp, artifact reference, SHA-256, encryption key ID (non-secret), storage backend, verification result and operator. Monitor backup age against the 24-hour RPO engineering target (not a service-level guarantee).
 
-MFA data changes backup handling. Database backups contain encrypted TOTP secrets (`mfa_credentials`), SHA-256 recovery-code hashes (`mfa_recovery_codes`) and SHA-256 login-challenge hashes (`mfa_login_challenges`); protect backups accordingly. Back up `OGNIVAR_MFA_ENCRYPTION_KEY` and any active `OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS` separately in the secret manager, never in the same backup bundle or repository. Restoring a database requires matching key material for the stored envelope key IDs; without it, key-dependent MFA operations fail closed with HTTP 503, and lost key material cannot decrypt existing TOTP secrets. Coordinate MFA key retirement with backup retention so retained backups that contain old envelope key IDs remain recoverable.
+### Scheduled backups and worker integration
 
-Restore drills must target a new, isolated, empty disposable database, never the live production database. Create the target explicitly (for example `CREATE DATABASE ognivar_restore_rehearsal_<date> TEMPLATE template0`), put its URL in `OGNIVAR_RESTORE_DATABASE_URL` in the protected environment, and restore with explicit isolation acknowledgement:
+Scheduled backups run inside the existing worker process; there is no separate scheduler framework or public backup API:
+
+    export OGNIVAR_BACKUP_SCHEDULE_ENABLED=true
+    export OGNIVAR_BACKUP_SOURCE_ENV=DATABASE_URL_UNPOOLED
+    export OGNIVAR_BACKUP_SCHEDULE_INTERVAL_MINUTES=1440
+    # Configure storage, encryption and a persistent OGNIVAR_BACKUP_STATE_DIR, then restart worker.
+
+The worker checks due/non-overlap via state timestamps, coordinates across workers with a PostgreSQL advisory lock (file-lock fallback), records state in `state.json` and runs in `runs.jsonl` under the state directory, marks stale/interrupted runs as failed rather than dropping them, checks shutdown, and optionally applies retention only after a successful backup (retention failure is recorded/alerts but does not fail the backup). Alert events are emitted as sanitized structured logs subject to cooldown and as Prometheus metrics/rules; no separate notification system is created and alert-channel failure cannot crash the worker. Inspect state/ledger, `docker compose logs worker` and worker metrics; ensure the state directory is persistent. Local Compose mounts `ognivar_backups` at `/var/lib/ognivar/backups` and uses local `DATABASE_URL` as backup source. Neon Compose leaves worker `DATABASE_URL_UNPOOLED` blank; when enabling scheduling, populate the dedicated direct `OGNIVAR_BACKUP_SOURCE_DATABASE_URL` referenced by `OGNIVAR_BACKUP_SOURCE_ENV` in the worker's environment/secret configuration. Never reuse the pooled URL for backups.
+
+### Recovery rehearsal, isolated restore and smoke
+
+Restore drills and rehearsals must target a new, isolated, empty disposable database (or an explicitly approved isolated Neon branch), never the live production database. Create the target explicitly (for example `CREATE DATABASE ognivar_restore_rehearsal_<date> TEMPLATE template0`), put its URL in `OGNIVAR_RESTORE_DATABASE_URL` in the protected environment, and use the repeatable rehearsal command to select/verify/restore/validate and write a sanitized readiness report:
+
+    uv run python -m app.backup rehearse \
+      --latest \
+      --target-env OGNIVAR_RESTORE_DATABASE_URL \
+      --mode isolated-rehearsal \
+      --confirm-isolated-target \
+      --report-file ./reports/recovery-rehearsal.json
+
+Use `--artifact` or `--artifact-name` instead of `--latest` as needed. The report records `rehearsal_classification: "isolated_rehearsal_not_production_recovery"`, false production flags, target scope (`local_isolated_target`/`nonlocal_isolated_target`), backup identifier/creation time, verification and encryption verification results, restore result/durations, database consistency, app recovery checks (MFA/worker/in-process API), total duration, sanitized errors and final status. A failed rehearsal is reported explicitly with a nonzero exit code; clean temporary materialized/decrypted files are removed automatically. For an approved nonlocal/Neon isolated target add explicit nonlocal/Neon flags; never auto-confirm them. The equivalent guarded restore is:
 
     uv run python -m app.backup restore \
       --artifact ./backups/ognivar-backup-<timestamp>-<hex>.dump \
@@ -77,23 +116,30 @@ Restore drills must target a new, isolated, empty disposable database, never the
       --mode isolated-rehearsal \
       --confirm-isolated-target
 
-The command verifies the artifact first, rejects same-database/configured-production/Neon-production targets by default, requires an empty target, refuses schema revision mismatches unless `--accept-schema-mismatch` is explicitly supplied (it never runs migrations), restores with `--exit-on-error --single-transaction`, and runs database, MFA, worker and in-process API recovery smoke checks. Optionally pass `--smoke-api-key-env OGNIVAR_SMOKE_API_KEY` and `--smoke-session-token-env OGNIVAR_SMOKE_SESSION_TOKEN` using synthetic/disposable-target credentials only. Record backup timestamp, restore and total duration, Alembic revision, validation results, observed data-loss window, operator and errors; never record key material, passwords or tokens. Drop the isolated drill database only after evidence is retained. Run a restore rehearsal at least monthly and after significant persistence/authentication changes; the 60-minute small-dataset RTO is an engineering rehearsal target, not a guarantee.
+Optionally pass `--smoke-api-key-env OGNIVAR_SMOKE_API_KEY` and `--smoke-session-token-env OGNIVAR_SMOKE_SESSION_TOKEN` using synthetic/disposable-target credentials only. Restore verifies the artifact/encryption first, rejects same-database/configured-production/Neon-production targets by default, requires an empty target, refuses schema revision mismatches unless `--accept-schema-mismatch` is explicitly supplied (never runs migrations), restores with `--exit-on-error --single-transaction`, decrypts into private temp when needed and runs database, MFA, worker and in-process API smoke checks. Record backup timestamp, restore/total duration, Alembic revision, validation results, observed data-loss window, operator and sanitized errors; never record key material, passwords or tokens. Drop the isolated target only after evidence is retained. Run a rehearsal at least monthly and after significant persistence/authentication/backup changes; the 60-minute small-dataset RTO is an engineering rehearsal target, not a guarantee.
 
-For a failed or timed-out restore (`pg_restore` exit 4) or post-validation failure (exit 5), do not reuse the target for production; preserve sanitized diagnostics, fix the cause, and discard/recreate the disposable target. If smoke reports missing MFA key material, retrieve the matching key version from the separate secret backup; do not delete MFA rows or disable MFA to force validation. For provider PITR, restore to a new branch/database first and validate before any controlled cutover. Never test restore procedures by overwriting production.
+For a failed or timed-out restore (`pg_restore` exit 4) or post-validation failure (exit 5), do not reuse the target for production; preserve sanitized diagnostics, fix the cause, and discard/recreate a disposable target. Verification/encryption failure returns exit 2 and restore does not run. If smoke reports missing MFA key material, retrieve the matching key version from the separate secret backup; do not delete MFA rows or disable MFA to force validation. For provider PITR, restore to a new branch/database first and validate before controlled cutover. Never test restore procedures by overwriting production.
 
-Routine restoration rehearsal is not disaster response. In an actual disaster (data corruption, database loss or failed migration), declare an incident, stop writes/traffic, preserve evidence, select the most recent verified backup/provider recovery point, restore into a fresh isolated target, validate with matching MFA keys, and perform a controlled cutover only after approval. Use the full [disaster recovery procedure](disaster-recovery.md) and record the outcome in the operator record below.
+Routine restoration rehearsal is not disaster response. In an actual disaster (data corruption, database loss or failed migration), declare an incident, stop writes/traffic, preserve evidence, select the most recent verified backup/provider recovery point and matching backup/MFA keys, restore into a fresh isolated target, validate with matching key materials, and perform a controlled cutover only after approval. Use the full [disaster recovery procedure](disaster-recovery.md) and record the outcome in the operator record below. A successful local or nonlocal isolated rehearsal is not proof of actual production recovery.
 
-Local backup retention is conservative and dry-run by default:
+MFA data changes backup handling. Database backups contain encrypted TOTP secrets (`mfa_credentials`), SHA-256 recovery-code hashes (`mfa_recovery_codes`) and SHA-256 login-challenge hashes (`mfa_login_challenges`); protect backups accordingly. Back up `OGNIVAR_MFA_ENCRYPTION_KEY` and any active `OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS` separately in the secret manager, never in the same backup bundle or repository and never reuse them as `OGNIVAR_BACKUP_ENCRYPTION_KEY`. Coordinate MFA and backup encryption key retirement with backup retention so retained backups remain recoverable.
+
+### Retention and audit
+
+Retention is conservative, supports local and configured S3 storage, and is dry-run by default:
 
     uv run python -m app.backup retention --backup-dir ./backups --keep-newest 3 --min-age-hours 24
     # Review the candidates, then apply explicitly:
     uv run python -m app.backup retention --backup-dir ./backups --keep-newest 3 --min-age-hours 24 --apply
 
-Retention preserves the newest valid backup, unrelated files, invalid pairs and symlinks, and rechecks path resolution and symlinks before deletion. Local backups do not protect against host loss; retain encrypted off-host copies and restrict access.
+For configured object storage, omit `--backup-dir`; use `--dry-run`/`--apply`. Retention verifies manifests/checksums, requires the matching backup encryption key ID for encrypted artifacts, protects the newest valid backup / newest N / minimum-age backups, preserves incomplete/invalid pairs, symlinks, unrelated files and key-unavailable backups, revalidates each candidate before deletion, preserves objects changed during the run, and reports retained/protected/expired/deletion outcomes. Apply appends sanitized deletion records to `retention-audit.jsonl` under the state directory (`0600`). Storage failures or deletion errors make the command exit nonzero (`retention_failed`); do not ignore partial deletion outcomes or delete objects manually to hide errors. Local backups do not protect against host loss; retain encrypted off-host copies and restrict access.
 
 The wrappers `scripts/backup-postgres.sh` and `scripts/restore-drill.sh` delegate to this CLI without putting URLs in process arguments; `scripts/restore-drill.sh` requires `CONFIRM_ISOLATED_RESTORE=yes` and does not auto-confirm nonlocal/Neon targets.
 
-See [security and operations hardening](security-operations-hardening.md) for login timing protection, account throttling and trusted-proxy configuration. See [runtime hardening](runtime-hardening.md) for startup validation, database pool settings, health checks and graceful shutdown.
+### Neon/hosted PostgreSQL notes
+
+The existing Neon model uses pooled `DATABASE_URL` for runtime and direct `DATABASE_URL_UNPOOLED` for migrations. Backups require a direct endpoint, reject Neon pooler hosts, reuse TLS verification (`sslmode=verify-full`, CA bundle, channel binding for Neon; nonlocal targets require explicit verify modes), and should use a dedicated least-privilege direct backup URL when scheduled. Do not assume local PostgreSQL behavior is identical for connection limits, compute suspension, long-query limits or dataset scale. Live Neon backup/recovery and provider PITR/branches are external operator validation items and are not claimed by repository tests. S3-compatible storage likewise must be validated against the chosen provider; no paid object storage is required for local development/CI.
+
 
 ## Incident response
 
@@ -283,6 +329,15 @@ The API exposes a Prometheus-compatible `GET /metrics` endpoint with `Cache-Cont
 | `ognivar_worker_healthy` | Gauge | — | `1` on recent successful/idle cycles with `< 5` consecutive job failures (overall and per category); `0` otherwise |
 | `ognivar_database_ready` | Gauge | — | `1` when the latest `/ready` check succeeded, `0` when it failed (emitted once `/ready` is probed) |
 | `ognivar_database_ready_last_checked_timestamp_seconds` | Gauge | — | Unix timestamp of the latest `/ready` probe (used to detect stale/missing readiness checks) |
+| `ognivar_backup_events_total` | Counter | `event` | Process-local worker backup lifecycle events (bounded event values; initialized for all allowed events) |
+| `ognivar_backup_enabled` | Gauge | — | `1` when scheduled backups are enabled in this worker, `0` otherwise |
+| `ognivar_backup_schedule_interval_seconds` | Gauge | — | Configured scheduled backup interval in seconds |
+| `ognivar_backup_last_attempt_timestamp_seconds` | Gauge | — | Unix timestamp of last scheduled backup attempt (`0` if none) |
+| `ognivar_backup_last_success_timestamp_seconds` | Gauge | — | Unix timestamp of last successful scheduled backup (`0` if none; use for freshness alerts) |
+| `ognivar_backup_last_failure_timestamp_seconds` | Gauge | — | Unix timestamp of last failed scheduled backup (`0` if none) |
+| `ognivar_backup_consecutive_failures` | Gauge | — | Consecutive failed scheduled backups |
+| `ognivar_backup_last_duration_seconds` | Gauge | — | Duration of the last scheduled backup attempt |
+| `ognivar_backup_last_run_success` | Gauge | — | `1` if the last scheduled attempt succeeded, `0` if it failed |
 
 Example Prometheus scrape configuration (private network / loopback):
 
@@ -324,6 +379,12 @@ histogram_quantile(0.95, sum by (le, route) (rate(ognivar_http_request_duration_
 
 # Oldest queued check job age (seconds)
 max(ognivar_queue_oldest_pending_age_seconds{category="check_job"})
+
+# Age of last successful scheduled backup (seconds; 0 timestamp means none yet)
+time() - ognivar_backup_last_success_timestamp_seconds
+
+# Backup failure events by bounded category in the last 15 minutes
+sum by (event) (increase(ognivar_backup_events_total{event=~"failed|verification_failed|upload_failed|encryption_failed|decryption_failed|scheduling_failed|retention_failed|storage_unavailable|recovery_validation_failed"}[15m]))
 ```
 
 Operational limitations:
@@ -341,6 +402,7 @@ Configure alerts in the hosting/observability platform for:
 - TLS certificate expiry and ingress upstream failures.
 - API/worker container restarts, crash loops, `ognivar_worker_healthy == 0` or `ognivar_worker_consecutive_failures > 0`.
 - Database availability, connection saturation, storage pressure and backup/PITR failures.
+- Scheduled backup health: `ognivar_backup_consecutive_failures > 0`, stale `ognivar_backup_last_success_timestamp_seconds` relative to `ognivar_backup_schedule_interval_seconds`, `ognivar_backup_events_total` verification/upload/encryption/decryption/storage/recovery-validation/retention failures, and provider backup/PITR failures. Repository rules cover `OgnivarBackupConsecutiveFailures`, `OgnivarBackupStale`, `OgnivarBackupRetentionFailures` and `OgnivarBackupSecurityOrStorageFailures`.
 - `ognivar_queue_oldest_pending_age_seconds`, `ognivar_queue_expired_leases > 0` and `ognivar_notification_deliveries_dead`.
 - Sudden changes in monitored service count, check failure rate or telemetry ingestion volume.
 - Public status API availability and unexpected changes to published service selection.
@@ -415,6 +477,16 @@ Severity definitions:
 - **Alerts:** `OgnivarApiReadinessFailing`, `OgnivarQueueDiagnosticsUnavailable`.
 - **Checks:** Verify `/ready`, PostgreSQL compute/pool health, and whether the 2-second diagnostic `statement_timeout` was exceeded.
 
+#### Backup failures
+- **Alerts:** `OgnivarBackupConsecutiveFailures`, `OgnivarBackupStale`, `OgnivarBackupSecurityOrStorageFailures`; structured log event `backup.alert.raised`.
+- **Checks:** Inspect `ognivar_backup_consecutive_failures`, `ognivar_backup_last_success_timestamp_seconds`, `ognivar_backup_last_attempt_timestamp_seconds`, `ognivar_backup_last_run_success`, `ognivar_backup_events_total{event=...}` and `backup.scheduled.*`/`backup.scheduling.failed` logs. On the worker state volume inspect `state.json` (sanitized error code/message, last artifact, key ID) and `runs.jsonl`. Verify backup storage availability/credentials/TLS, disk capacity, direct source URL (`OGNIVAR_BACKUP_SOURCE_ENV`), PostgreSQL client compatibility, backup encryption key availability/separation, and whether another worker holds the coordination lock. For `backup_interrupted`, check worker restarts/stop grace and preserve state; do not manually delete state/lock files while a run is active. For `encryption_failed`/`decryption_failed`/verification failures, verify configured key ring/current/previous IDs and artifact integrity; never log or paste key material or plaintext.
+- **Recovery:** Restore storage/credential/network/key prerequisites, confirm only one scheduled backup should run, rerun a manual verified backup or wait for next due interval, and validate with `python -m app.backup verify` and a fresh isolated rehearsal using `rehearse`. Never mark failed backups successful manually or delete incomplete objects to hide errors.
+
+#### Backup retention failures
+- **Alert:** `OgnivarBackupRetentionFailures`.
+- **Checks:** Inspect `ognivar_backup_events_total{event="retention_failed"}`, worker `backup.retention.failed` logs, `state.json` `last_retention`, and `retention-audit.jsonl` deletion records/outcomes. Verify storage availability/permissions, configuration validation, and whether revalidation preserved objects because files changed or backup encryption keys were unavailable.
+- **Recovery:** Resolve storage/key issues, run `python -m app.backup retention` in dry-run mode to review protected/expired/candidate counts, then apply explicitly with `--apply` only after validation. Partial deletion outcomes (artifact deleted, manifest retained) must be investigated; never delete manifests/artifacts manually without verifying storage state. Keep backup encryption keys until retained backups no longer depend on them.
+
 ## Operator record
 
 For each release or restore drill, record:
@@ -422,7 +494,8 @@ For each release or restore drill, record:
 - UTC start/end time and operator.
 - Repository commit/image digest and Alembic revision.
 - Environment and region (never credentials).
-- Backup/PITR reference and restore verification.
+- Backup scheduler/configuration status, last successful backup timestamp/age, backup encryption key ID(s) and storage backend verification (never key material or credentials).
+- Backup/PITR reference and restore/rehearsal verification, rehearsal classification/target scope, verification and encryption results, database/app consistency results, measured restore/total durations and limitations.
 - Ingress/rate-limit/egress verification results.
 - Health/readiness and synthetic-check results.
 - MFA migration, key/backup separation, rotation dry-run/apply/verify results, retirement verification and worker cleanup results when MFA is enabled or rotated (record aggregate counts and key versions/IDs, never key material).
