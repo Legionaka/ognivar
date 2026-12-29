@@ -16,20 +16,41 @@ services:
       retries: 10
 
   migrate:
-    build: .
+    build:
+      context: .
+      args:
+        APP_VERSION: ${OGNIVAR_APP_VERSION:-0.3.0}
+        APP_REVISION: ${OGNIVAR_APP_REVISION:-}
+        BUILD_TIMESTAMP: ${OGNIVAR_BUILD_TIMESTAMP:-}
+        RELEASE_ID: ${OGNIVAR_RELEASE_ID:-}
     env_file: .env
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ognivar}:${POSTGRES_PASSWORD:-ognivar_dev_password}@db:5432/${POSTGRES_DB:-ognivar_monitor}
       DATABASE_URL_UNPOOLED: ""
       OGNIVAR_BOOTSTRAP_KEY: ""
-    command: ["alembic", "upgrade", "head"]
+    command: ["python", "-m", "app.migrations", "apply"]
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     depends_on:
       db:
         condition: service_healthy
     restart: "no"
+    stop_grace_period: 120s
 
   api:
-    build: .
+    build:
+      context: .
+      args:
+        APP_VERSION: ${OGNIVAR_APP_VERSION:-0.3.0}
+        APP_REVISION: ${OGNIVAR_APP_REVISION:-}
+        BUILD_TIMESTAMP: ${OGNIVAR_BUILD_TIMESTAMP:-}
+        RELEASE_ID: ${OGNIVAR_RELEASE_ID:-}
     env_file: .env
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ognivar}:${POSTGRES_PASSWORD:-ognivar_dev_password}@db:5432/${POSTGRES_DB:-ognivar_monitor}
@@ -37,8 +58,16 @@ services:
       OGNIVAR_METRICS_ALLOWED_HOSTS: ${OGNIVAR_METRICS_ALLOWED_HOSTS:-127.0.0.1,::1,172.30.10.10}
       OGNIVAR_METRICS_TOKEN: ${OGNIVAR_METRICS_TOKEN:-}
     command: ["uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     networks:
       default:
       monitoring:
@@ -47,18 +76,25 @@ services:
         - CMD
         - python
         - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3)"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=8)"
       interval: 30s
-      timeout: 5s
+      timeout: 10s
       retries: 3
       start_period: 15s
     depends_on:
       migrate:
         condition: service_completed_successfully
     restart: unless-stopped
+    stop_grace_period: 45s
 
   worker:
-    build: .
+    build:
+      context: .
+      args:
+        APP_VERSION: ${OGNIVAR_APP_VERSION:-0.3.0}
+        APP_REVISION: ${OGNIVAR_APP_REVISION:-}
+        BUILD_TIMESTAMP: ${OGNIVAR_BUILD_TIMESTAMP:-}
+        RELEASE_ID: ${OGNIVAR_RELEASE_ID:-}
     env_file: .env
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ognivar}:${POSTGRES_PASSWORD:-ognivar_dev_password}@db:5432/${POSTGRES_DB:-ognivar_monitor}
@@ -74,6 +110,14 @@ services:
       OGNIVAR_BACKUP_SOURCE_ENV: DATABASE_URL
       OGNIVAR_BACKUP_DIR: /var/lib/ognivar/backups
     command: ["python", "-m", "app.worker"]
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     volumes:
       - ognivar_backups:/var/lib/ognivar/backups
     networks:
@@ -83,6 +127,7 @@ services:
       migrate:
         condition: service_completed_successfully
     restart: unless-stopped
+    stop_grace_period: 45s
 
   prometheus:
     image: prom/prometheus:v3.2.1

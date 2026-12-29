@@ -381,3 +381,84 @@ tests:
       - eval_time: 25m
         alertname: OgnivarBackupSecurityOrStorageFailures
         exp_alerts: []
+
+  # 10. Lifecycle, startup failure, schema incompatibility and worker readiness alerts.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="ognivar-api",instance="api:8000"}'
+        values: '1x10'
+      - series: 'up{job="ognivar-api",instance="api-healthy:8000"}'
+        values: '1x10'
+      - series: 'ognivar_api_ready{instance="api:8000"}'
+        values: '0x10'
+      - series: 'ognivar_api_ready{instance="api-healthy:8000"}'
+        values: '1x10'
+      - series: 'ognivar_api_startup_total{instance="api:8000",outcome="failure"}'
+        values: '0 1x9'
+      - series: 'ognivar_database_ready{instance="api:8000"}'
+        values: '1x10'
+      - series: 'ognivar_database_schema_compatible{instance="api:8000"}'
+        values: '0x10'
+      - series: 'up{job="ognivar-worker",instance="worker:9101"}'
+        values: '1x10'
+      - series: 'ognivar_worker_ready{instance="worker:9101"}'
+        values: '0x10'
+      - series: 'ognivar_worker_startup_total{instance="worker:9101",outcome="failure"}'
+        values: '0 1x9'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: OgnivarApiNotReady
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: OgnivarApiNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: api:8000
+            exp_annotations:
+              summary: "OGNIVAR API lifecycle is not ready"
+              description: "API api:8000 is scrapeable but its lifecycle state has not been ready for 2 minutes (starting, draining, stopped, or failed)."
+              runbook: "docs/operations-runbook.md#api-not-ready"
+      - eval_time: 4m
+        alertname: OgnivarApiStartupFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: api:8000
+            exp_annotations:
+              summary: "OGNIVAR API recorded a startup failure"
+              description: "API api:8000 recorded a startup failure within the last 10 minutes; check sanitized startup failure_code logs and configuration/migration preflight."
+              runbook: "docs/operations-runbook.md#api-not-ready"
+      - eval_time: 4m
+        alertname: OgnivarApiSchemaIncompatible
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: api:8000
+            exp_annotations:
+              summary: "OGNIVAR API database schema is incompatible"
+              description: "API api:8000 reports a reachable database whose schema is not at the expected migration head."
+              runbook: "docs/operations-runbook.md#schema-incompatible"
+      - eval_time: 2m
+        alertname: OgnivarWorkerNotReady
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: OgnivarWorkerNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: worker:9101
+            exp_annotations:
+              summary: "OGNIVAR worker lifecycle is not ready"
+              description: "Worker worker:9101 is scrapeable but its lifecycle state has not been ready for 3 minutes (starting, draining, stopped, or failed)."
+              runbook: "docs/operations-runbook.md#worker-not-ready"
+      - eval_time: 5m
+        alertname: OgnivarWorkerStartupFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: worker:9101
+            exp_annotations:
+              summary: "OGNIVAR worker recorded a startup failure"
+              description: "Worker worker:9101 recorded a startup failure within the last 10 minutes; check sanitized worker startup logs, configuration and database connectivity."
+              runbook: "docs/operations-runbook.md#worker-not-ready"

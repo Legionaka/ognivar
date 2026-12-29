@@ -43,6 +43,20 @@ class JsonLogFormatter(logging.Formatter):
             "task",
             "pruned_mfa_challenges",
             "pruned_mfa_pending_enrollments",
+            "role",
+            "lifecycle",
+            "outcome",
+            "status",
+            "error_code",
+            "app_version",
+            "git_revision",
+            "release_id",
+            "build_timestamp",
+            "migration_status",
+            "current_revision",
+            "repository_head",
+            "check",
+            "case_name",
         ):
             value = getattr(record, key, None)
             if value is not None:
@@ -54,28 +68,32 @@ class JsonLogFormatter(logging.Formatter):
         return json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
 
 
-def configure_logging(service: str) -> None:
+def configure_logging(service: str, *, level: str = "INFO") -> None:
     """Configure process-wide JSON stdout logging without adding duplicate handlers."""
+    normalized_level = getattr(logging, level.strip().upper(), None)
+    if not isinstance(normalized_level, int):
+        normalized_level = logging.INFO
     root = logging.getLogger()
     if not root.handlers:
         handler = logging.StreamHandler(sys.stdout)
         root.addHandler(handler)
     for handler in root.handlers:
         handler.setFormatter(JsonLogFormatter())
-    root.setLevel(logging.INFO)
+    root.setLevel(normalized_level)
     # Explicitly enable the application logger namespace. A host or test runner may
     # have configured these loggers with a restrictive level or disabled flag; the
     # root logger level alone does not override either setting on child loggers.
     application_logger = logging.getLogger("ognivar")
-    application_logger.setLevel(logging.INFO)
+    application_logger.setLevel(normalized_level)
     application_logger.disabled = False
     api_logger = logging.getLogger("ognivar.api")
-    api_logger.setLevel(logging.INFO)
+    api_logger.setLevel(normalized_level)
     api_logger.disabled = False
     api_logger.propagate = True
-    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
+    logging.getLogger("uvicorn.access").setLevel(max(logging.WARNING, normalized_level))
     logging.getLogger("ognivar").info(
-        "logging_configured", extra={"event": "logging.configured", "service": service}
+        "logging_configured",
+        extra={"event": "logging.configured", "service": service, "status": "ok"},
     )
 
 

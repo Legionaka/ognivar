@@ -2,13 +2,15 @@ import json
 import logging
 import time
 import uuid
+from collections.abc import Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST
 from prometheus_client.exposition import generate_latest
-from sqlalchemy import case, func, select, text
+from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 from starlette.concurrency import run_in_threadpool
@@ -17,8 +19,8 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from app.auth import API_KEY_SCOPES, Principal, issue_api_key, require_bootstrap_key, require_scope
 from app.burn_rate import calculate_burn_rate
 from app.communications import router as communications_router
-from app.config import get_settings
-from app.database import SessionLocal, get_session
+from app.config import Settings, get_settings
+from app.database import SessionLocal, dispose_engine, get_session
 from app.deployment_correlation import correlate_deployment_to_recent_incidents
 from app.error_budget import calculate_error_budget
 from app.escalation import cancel_incident_escalation
@@ -28,8 +30,10 @@ from app.github import (
     extract_deployment_event,
     verify_github_signature,
 )
+from app.health import DependencyProbeError, check_readiness, startup_dependency_probe
 from app.identity import record_audit_event
 from app.identity import router as identity_router
+from app.lifecycle import LifecycleManager, LifecycleState
 from app.metrics import (
     HttpMetrics,
     build_queue_diagnostics_registry,
@@ -66,6 +70,7 @@ from app.observability import configure_logging, normalize_request_id, request_i
 from app.oncall_api import router as oncall_router
 from app.rate_limiting import consume_rate_limit, get_rate_limit_policy
 from app.reliability import build_reliability_overview
+from app.runtime_config import validate_runtime_configuration
 from app.schemas import (
     APIKeyCreate,
     APIKeyIssuedOut,
@@ -281,16 +286,183 @@ def _issue_key_response(
     )
 
 
-def create_app() -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    startup_probe: Callable[[Settings], None] | None = None,
+) -> FastAPI:
+    http_metrics = HttpMetrics()
+    lifecycle = LifecycleManager(role="api")
+    logger = logging.getLogger("ognivar.api")
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI):
+        startup_ok = False
+        active_settings = application.state.settings
+        if active_settings is None:
+            try:
+                active_settings = get_settings()
+            except Exception as exc:  # noqa: BLE001 - sanitized startup failure
+                failure_code = "configuration_invalid"
+                lifecycle.mark_failed(failure_code)
+                http_metrics.set_lifecycle_state(LifecycleState.FAILED.value)
+                http_metrics.record_startup(outcome="failure", duration_seconds=0.0)
+                logger.error(
+                    "api_startup_failed",
+                    extra={
+                        "event": "api.startup.failed",
+                        "role": "api",
+                        "lifecycle": "failed",
+                        "status": "failed",
+                        "error_code": failure_code,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                raise RuntimeError("API startup failed") from None
+        configure_logging("api", level=getattr(active_settings, "log_level", "INFO"))
+        started = time.monotonic()
+        startup_phase = "configuration"
+        try:
+            validation = validate_runtime_configuration(active_settings, role="api")
+            if not validation.valid:
+                codes = ",".join(sorted({issue.code for issue in validation.errors}))
+                settings_names = ",".join(sorted({issue.setting for issue in validation.errors}))
+                logger.error(
+                    "api startup configuration invalid: %s (%s)",
+                    codes,
+                    settings_names,
+                    extra={
+                        "event": "api.startup.failed",
+                        "role": "api",
+                        "lifecycle": "failed",
+                        "status": "failed",
+                        "error_code": "configuration_invalid",
+                        "error_type": "ConfigurationValidationError",
+                    },
+                )
+                raise RuntimeError("invalid runtime configuration")
+            logger.info(
+                "api_startup_started",
+                extra={
+                    "event": "api.startup.started",
+                    "role": "api",
+                    "lifecycle": "starting",
+                    "status": "starting",
+                    "app_version": active_settings.app_version,
+                    "git_revision": active_settings.app_revision,
+                    "build_timestamp": active_settings.build_timestamp,
+                    "release_id": active_settings.release_id,
+                },
+            )
+            startup_phase = "dependency"
+            probe = application.state.startup_probe or startup_dependency_probe
+            await run_in_threadpool(probe, active_settings)
+            startup_phase = "initialization"
+            schema_status = (
+                "current"
+                if bool(getattr(active_settings, "schema_compatibility_check", False))
+                else "not_checked"
+            )
+            lifecycle.update_health(database="ok", schema=schema_status)
+            http_metrics.set_schema_status(schema_status)
+            http_metrics.database_ready.set(1.0)
+            http_metrics.database_ready_last_checked_timestamp_seconds.set(time.time())
+            lifecycle.mark_ready()
+            http_metrics.set_lifecycle_state(LifecycleState.READY.value)
+            http_metrics.record_startup(
+                outcome="success", duration_seconds=time.monotonic() - started
+            )
+            startup_ok = True
+            logger.info(
+                "api_startup_completed",
+                extra={
+                    "event": "api.startup.completed",
+                    "role": "api",
+                    "lifecycle": "ready",
+                    "status": "ready",
+                    "app_version": active_settings.app_version,
+                    "git_revision": active_settings.app_revision,
+                    "build_timestamp": active_settings.build_timestamp,
+                    "release_id": active_settings.release_id,
+                },
+            )
+        except Exception as exc:  # noqa: BLE001 - sanitized startup failure
+            failure_code = (
+                exc.code
+                if isinstance(exc, DependencyProbeError)
+                else "configuration_invalid"
+                if startup_phase == "configuration"
+                else "startup_failed"
+            )
+            lifecycle.mark_failed(failure_code)
+            http_metrics.set_lifecycle_state(LifecycleState.FAILED.value)
+            http_metrics.record_startup(
+                outcome="failure", duration_seconds=time.monotonic() - started
+            )
+            logger.error(
+                "api_startup_failed",
+                extra={
+                    "event": "api.startup.failed",
+                    "role": "api",
+                    "lifecycle": "failed",
+                    "status": "failed",
+                    "error_code": failure_code,
+                    "error_type": type(exc).__name__,
+                },
+            )
+            raise RuntimeError("API startup failed") from None
+        except BaseException:
+            lifecycle.mark_failed("startup_cancelled")
+            http_metrics.set_lifecycle_state(LifecycleState.FAILED.value)
+            http_metrics.record_startup(
+                outcome="failure", duration_seconds=time.monotonic() - started
+            )
+            raise
+        else:
+            try:
+                yield
+            finally:
+                lifecycle.begin_draining()
+                http_metrics.set_lifecycle_state(lifecycle.state.value)
+                logger.info(
+                    "api_shutdown_started",
+                    extra={
+                        "event": "api.shutdown.started",
+                        "role": "api",
+                        "lifecycle": "draining",
+                        "status": "draining",
+                    },
+                )
+                grace_seconds = float(getattr(active_settings, "shutdown_grace_seconds", 30))
+                drained = await run_in_threadpool(lifecycle.wait_until_idle, grace_seconds)
+                await run_in_threadpool(dispose_engine)
+                lifecycle.mark_stopped()
+                http_metrics.set_lifecycle_state(LifecycleState.STOPPED.value)
+                http_metrics.database_ready.set(0.0)
+                logger.info(
+                    "api_shutdown_completed",
+                    extra={
+                        "event": "api.shutdown.completed",
+                        "role": "api",
+                        "lifecycle": "stopped",
+                        "status": "stopped" if drained else "drain_timeout",
+                    },
+                )
+        finally:
+            if not startup_ok:
+                await run_in_threadpool(dispose_engine)
+
     application = FastAPI(
         title="OGNIVAR Monitor API",
         version="0.3.0",
         description="Multi-tenant application health monitoring and reliability API.",
+        lifespan=lifespan,
     )
     application.state.rate_limit_session_factory = SessionLocal
-    application.state.http_metrics = HttpMetrics()
-    configure_logging("api")
-    logger = logging.getLogger("ognivar.api")
+    application.state.http_metrics = http_metrics
+    application.state.lifecycle = lifecycle
+    application.state.settings = settings
+    application.state.startup_probe = startup_probe
 
     @application.middleware("http")
     async def sensitive_route_rate_limit(request: Request, call_next):
@@ -342,6 +514,14 @@ def create_app() -> FastAPI:
         request_id = normalize_request_id(request.headers.get("X-Request-ID"))
         token = request_id_var.set(request_id)
         http_metrics: HttpMetrics = request.app.state.http_metrics
+        request_lifecycle: LifecycleManager = request.app.state.lifecycle
+        exempt_from_draining = request.url.path in {
+            "/health",
+            "/ready",
+            "/status",
+            "/metrics",
+        }
+        entered_request = False
         in_progress_incremented = False
         try:
             http_metrics.requests_in_progress.inc()
@@ -354,6 +534,17 @@ def create_app() -> FastAPI:
         started = time.perf_counter()
         status_code = 500
         try:
+            if not exempt_from_draining:
+                entered_request = request_lifecycle.try_enter_request()
+                if not entered_request:
+                    response = JSONResponse(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        content={"detail": "Service is not ready"},
+                        headers={"Retry-After": "5", "Cache-Control": "no-store"},
+                    )
+                    status_code = response.status_code
+                    response.headers["X-Request-ID"] = request_id
+                    return response
             response = await call_next(request)
             status_code = response.status_code
             response.headers["X-Request-ID"] = request_id
@@ -371,6 +562,8 @@ def create_app() -> FastAPI:
             )
             raise
         finally:
+            if entered_request:
+                request_lifecycle.leave_request()
             elapsed_seconds = time.perf_counter() - started
             try:
                 if in_progress_incremented:
@@ -426,22 +619,58 @@ def create_app() -> FastAPI:
     def readiness(request: Request, db: Session = Depends(get_session)) -> dict[str, str]:
         """Readiness check used by a load balancer or container health probe."""
         http_metrics: HttpMetrics = request.app.state.http_metrics
+        readiness_lifecycle: LifecycleManager = request.app.state.lifecycle
         checked_at = time.time()
-        try:
-            db.execute(text("SELECT 1"))
-        except Exception as exc:
+        if not readiness_lifecycle.is_ready:
             try:
                 http_metrics.database_ready.set(0.0)
                 http_metrics.database_ready_last_checked_timestamp_seconds.set(checked_at)
             except Exception:
                 pass
-            raise HTTPException(status_code=503, detail="Database is unavailable") from exc
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Service is not ready",
+            )
+        settings = request.app.state.settings or get_settings()
+        result = check_readiness(db, settings)
         try:
-            http_metrics.database_ready.set(1.0)
+            http_metrics.database_ready.set(1.0 if result.database == "ok" else 0.0)
             http_metrics.database_ready_last_checked_timestamp_seconds.set(checked_at)
+            http_metrics.set_schema_status(result.schema)
         except Exception:
             pass
+        readiness_lifecycle.update_health(database=result.database, schema=result.schema)
+        if not result.ready:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=result.detail or "Service is not ready",
+            )
         return {"status": "ready", "database": "ok"}
+
+    @application.get("/status", tags=["system"], include_in_schema=False)
+    def diagnostic_status(request: Request) -> dict[str, object]:
+        """Sanitized process diagnostics without secrets, tenant data or internal identifiers."""
+        settings = request.app.state.settings or get_settings()
+        lifecycle_snapshot = request.app.state.lifecycle.snapshot()
+        state_value = str(lifecycle_snapshot["state"])
+        return {
+            "status": "ok" if state_value == LifecycleState.READY.value else state_value,
+            "service": "ognivar-monitor-api",
+            "role": "api",
+            "environment": settings.app_env,
+            "release": {
+                "app_version": settings.app_version,
+                "git_revision": settings.app_revision,
+                "build_timestamp": settings.build_timestamp,
+                "release_id": settings.release_id,
+            },
+            "lifecycle": lifecycle_snapshot,
+            "components": {
+                "api": "ok",
+                "database": lifecycle_snapshot["database"],
+                "schema": lifecycle_snapshot["schema"],
+            },
+        }
 
     def require_metrics_access(request: Request) -> None:
         settings = get_settings()
@@ -485,9 +714,11 @@ def create_app() -> FastAPI:
             db, lease_seconds=settings.worker_lease_seconds
         )
         try:
-            payload = generate_latest(request.app.state.http_metrics.registry) + generate_latest(
-                queue_registry
-            )
+            http_metrics: HttpMetrics = request.app.state.http_metrics
+            lifecycle_snapshot = request.app.state.lifecycle.snapshot()
+            http_metrics.set_lifecycle_state(str(lifecycle_snapshot["state"]))
+            http_metrics.uptime_seconds.set(float(lifecycle_snapshot["uptime_seconds"]))
+            payload = generate_latest(http_metrics.registry) + generate_latest(queue_registry)
         except Exception as exc:
             logger.warning(
                 "metrics_render_failed",

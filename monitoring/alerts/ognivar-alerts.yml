@@ -64,6 +64,40 @@ groups:
           description: "The /ready endpoint on {{ $labels.instance }} reported database unavailability, stopped being probed within 120s, or has not been initialized."
           runbook: "docs/operations-runbook.md#database-or-diagnostics-failure"
 
+      - alert: OgnivarApiNotReady
+        expr: |
+          ognivar_api_ready == 0
+          and on(instance) up{job="ognivar-api"} == 1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "OGNIVAR API lifecycle is not ready"
+          description: "API {{ $labels.instance }} is scrapeable but its lifecycle state has not been ready for 2 minutes (starting, draining, stopped, or failed)."
+          runbook: "docs/operations-runbook.md#api-not-ready"
+
+      - alert: OgnivarApiStartupFailed
+        expr: sum by (instance) (increase(ognivar_api_startup_total{outcome="failure"}[10m])) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "OGNIVAR API recorded a startup failure"
+          description: "API {{ $labels.instance }} recorded a startup failure within the last 10 minutes; check sanitized startup failure_code logs and configuration/migration preflight."
+          runbook: "docs/operations-runbook.md#api-not-ready"
+
+      - alert: OgnivarApiSchemaIncompatible
+        expr: |
+          ognivar_database_schema_compatible == 0
+          and on(instance) ognivar_database_ready == 1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "OGNIVAR API database schema is incompatible"
+          description: "API {{ $labels.instance }} reports a reachable database whose schema is not at the expected migration head."
+          runbook: "docs/operations-runbook.md#schema-incompatible"
+
   - name: ognivar_worker_alerts
     rules:
       - alert: OgnivarWorkerTargetMissing
@@ -130,6 +164,28 @@ groups:
           summary: "OGNIVAR worker recorded permanent job failures in {{ $labels.category }}"
           description: "Permanent failures occurred in job category {{ $labels.category }} over the last 10 minutes."
           runbook: "docs/operations-runbook.md#persistent-worker-job-failures"
+
+      - alert: OgnivarWorkerNotReady
+        expr: |
+          ognivar_worker_ready == 0
+          and on(instance) up{job="ognivar-worker"} == 1
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "OGNIVAR worker lifecycle is not ready"
+          description: "Worker {{ $labels.instance }} is scrapeable but its lifecycle state has not been ready for 3 minutes (starting, draining, stopped, or failed)."
+          runbook: "docs/operations-runbook.md#worker-not-ready"
+
+      - alert: OgnivarWorkerStartupFailed
+        expr: sum by (instance) (increase(ognivar_worker_startup_total{outcome="failure"}[10m])) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "OGNIVAR worker recorded a startup failure"
+          description: "Worker {{ $labels.instance }} recorded a startup failure within the last 10 minutes; check sanitized worker startup logs, configuration and database connectivity."
+          runbook: "docs/operations-runbook.md#worker-not-ready"
 
   - name: ognivar_queue_and_database_alerts
     rules:

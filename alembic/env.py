@@ -10,7 +10,10 @@ from app.database import Base
 config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name, disable_existing_loggers=False)
-migration_url = require_direct_migration_url(get_settings().database_url_unpooled)
+configured_migration_url = config.attributes.get("migration_database_url")
+if not configured_migration_url:
+    configured_migration_url = get_settings().database_url_unpooled
+migration_url = require_direct_migration_url(configured_migration_url)
 config.set_main_option("sqlalchemy.url", migration_url.replace("%", "%%"))
 target_metadata = Base.metadata
 

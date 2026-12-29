@@ -8,6 +8,8 @@ from urllib.parse import urlsplit
 
 from sqlalchemy.engine import make_url
 
+from app.release import load_release_metadata
+
 
 def _default_ca_bundle_path() -> str:
     """Return Python's readable CA bundle path, or Psycopg's system fallback."""
@@ -90,6 +92,14 @@ class Settings:
     metrics_token: str = ""
     worker_metrics_host: str = "127.0.0.1"
     worker_metrics_port: int = 0
+    log_level: str = "INFO"
+    shutdown_grace_seconds: int = 30
+    readiness_timeout_seconds: int = 5
+    schema_compatibility_check: bool = False
+    app_version: str = "0.3.0"
+    app_revision: str = "unavailable"
+    build_timestamp: str = "unavailable"
+    release_id: str = "unavailable"
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -214,6 +224,13 @@ def _mfa_encryption_key(name: str) -> str:
     return value
 
 
+def _normalized_database_setting(name: str, raw_value: str) -> str:
+    try:
+        return normalize_database_url(raw_value)
+    except Exception:
+        raise ValueError(f"{name} must be a valid database URL") from None
+
+
 @lru_cache
 def get_settings() -> Settings:
     """Load and validate process settings once, failing fast on unsafe values."""
@@ -222,11 +239,20 @@ def get_settings() -> Settings:
 
     app_env = os.getenv("APP_ENV", "development")
     metrics_token = os.getenv("OGNIVAR_METRICS_TOKEN", "")
+    log_level = os.getenv("OGNIVAR_LOG_LEVEL", "INFO").strip().upper()
+    if log_level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+        raise ValueError("OGNIVAR_LOG_LEVEL must be DEBUG, INFO, WARNING, ERROR, or CRITICAL")
+    release = load_release_metadata()
+    schema_check_default = app_env.lower() in {"production", "prod"}
     return Settings(
         app_name=os.getenv("APP_NAME", "OGNIVAR Monitor API"),
         app_env=app_env,
-        database_url=normalize_database_url(raw_database_url),
-        database_url_unpooled=normalize_database_url(raw_database_url_unpooled),
+        database_url=_normalized_database_setting("DATABASE_URL", raw_database_url),
+        database_url_unpooled=(
+            _normalized_database_setting("DATABASE_URL_UNPOOLED", raw_database_url_unpooled)
+            if raw_database_url_unpooled != raw_database_url
+            else _normalized_database_setting("DATABASE_URL", raw_database_url)
+        ),
         database_pool_size=_bounded_int("DATABASE_POOL_SIZE", 5, minimum=1, maximum=50),
         database_max_overflow=_bounded_int("DATABASE_MAX_OVERFLOW", 0, minimum=0, maximum=50),
         database_pool_timeout_seconds=_positive_float(
@@ -288,4 +314,18 @@ def get_settings() -> Settings:
         worker_metrics_port=_bounded_int(
             "OGNIVAR_WORKER_METRICS_PORT", 0, minimum=0, maximum=65535
         ),
+        log_level=log_level,
+        shutdown_grace_seconds=_bounded_int(
+            "OGNIVAR_SHUTDOWN_GRACE_SECONDS", 30, minimum=1, maximum=300
+        ),
+        readiness_timeout_seconds=_bounded_int(
+            "OGNIVAR_READINESS_TIMEOUT_SECONDS", 5, minimum=1, maximum=30
+        ),
+        schema_compatibility_check=_env_bool(
+            "OGNIVAR_SCHEMA_COMPATIBILITY_CHECK", schema_check_default
+        ),
+        app_version=release.app_version,
+        app_revision=release.git_revision,
+        build_timestamp=release.build_timestamp,
+        release_id=release.release_id,
     )

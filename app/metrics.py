@@ -77,6 +77,7 @@ DEFAULT_MAX_CONSECUTIVE_JOB_FAILURES = 5
 QUEUE_DIAGNOSTICS_STATEMENT_TIMEOUT_MS = 2000
 HTTP_DURATION_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0)
 WORKER_DURATION_BUCKETS = (0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0)
+LIFECYCLE_STATES = ("starting", "ready", "draining", "stopped", "failed")
 
 
 def normalize_http_method(method: str | None) -> str:
@@ -161,6 +162,66 @@ class HttpMetrics:
             "Unix timestamp of the latest /ready DB check in this API process.",
             registry=self.registry,
         )
+        self.schema_compatible = Gauge(
+            "ognivar_database_schema_compatible",
+            "Latest schema compatibility result (1=current or check disabled, 0=incompatible).",
+            registry=self.registry,
+        )
+        self.startup_total = Counter(
+            "ognivar_api_startup_total",
+            "Total API startup attempts by outcome in this process.",
+            labelnames=("outcome",),
+            registry=self.registry,
+        )
+        self.startup_duration_seconds = Histogram(
+            "ognivar_api_startup_duration_seconds",
+            "Duration of API startup attempts in seconds.",
+            labelnames=("outcome",),
+            buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0),
+            registry=self.registry,
+        )
+        self.lifecycle_state = Gauge(
+            "ognivar_api_lifecycle_state",
+            "Current API process lifecycle state (one state gauge is 1).",
+            labelnames=("state",),
+            registry=self.registry,
+        )
+        self.ready = Gauge(
+            "ognivar_api_ready",
+            "Whether the API process lifecycle is ready (1=ready, 0=not ready).",
+            registry=self.registry,
+        )
+        self.uptime_seconds = Gauge(
+            "ognivar_api_uptime_seconds",
+            "Seconds since this API process initialized its lifecycle.",
+            registry=self.registry,
+        )
+        for state_name in LIFECYCLE_STATES:
+            self.lifecycle_state.labels(state=state_name).set(
+                1.0 if state_name == "starting" else 0.0
+            )
+        for outcome in ("success", "failure"):
+            self.startup_total.labels(outcome=outcome).inc(0)
+        self.ready.set(0.0)
+        self.schema_compatible.set(0.0)
+
+    def record_startup(self, *, outcome: str, duration_seconds: float) -> None:
+        bounded_outcome = outcome if outcome in {"success", "failure"} else "failure"
+        self.startup_total.labels(outcome=bounded_outcome).inc()
+        self.startup_duration_seconds.labels(outcome=bounded_outcome).observe(
+            max(0.0, duration_seconds)
+        )
+
+    def set_lifecycle_state(self, state: str) -> None:
+        bounded_state = state if state in LIFECYCLE_STATES else "failed"
+        for state_name in LIFECYCLE_STATES:
+            self.lifecycle_state.labels(state=state_name).set(
+                1.0 if state_name == bounded_state else 0.0
+            )
+        self.ready.set(1.0 if bounded_state == "ready" else 0.0)
+
+    def set_schema_status(self, status: str) -> None:
+        self.schema_compatible.set(1.0 if status in {"current", "not_checked"} else 0.0)
 
     def observe_request(
         self,
@@ -302,6 +363,48 @@ class WorkerMetrics:
             "Whether the last scheduled backup attempt succeeded (1=success, 0=failure).",
             registry=self.registry,
         )
+        self.startup_total = Counter(
+            "ognivar_worker_startup_total",
+            "Total worker startup attempts by outcome in this process.",
+            labelnames=("outcome",),
+            registry=self.registry,
+        )
+        for outcome in ("success", "failure"):
+            self.startup_total.labels(outcome=outcome).inc(0)
+        self.lifecycle_state = Gauge(
+            "ognivar_worker_lifecycle_state",
+            "Current worker process lifecycle state (one state gauge is 1).",
+            labelnames=("state",),
+            registry=self.registry,
+        )
+        for state_name in LIFECYCLE_STATES:
+            self.lifecycle_state.labels(state=state_name).set(
+                1.0 if state_name == "starting" else 0.0
+            )
+        self.ready = Gauge(
+            "ognivar_worker_ready",
+            "Whether the worker process lifecycle is ready (1=ready, 0=not ready).",
+            registry=self.registry,
+        )
+        self.ready.set(0.0)
+        self.uptime_seconds = Gauge(
+            "ognivar_worker_uptime_seconds",
+            "Seconds since this worker process began its lifecycle.",
+            registry=self.registry,
+        )
+        self._lifecycle_started_monotonic = time.monotonic()
+
+    def record_startup(self, *, outcome: str) -> None:
+        bounded_outcome = outcome if outcome in {"success", "failure"} else "failure"
+        self.startup_total.labels(outcome=bounded_outcome).inc()
+
+    def set_lifecycle_state(self, state: str) -> None:
+        bounded_state = state if state in LIFECYCLE_STATES else "failed"
+        for state_name in LIFECYCLE_STATES:
+            self.lifecycle_state.labels(state=state_name).set(
+                1.0 if state_name == bounded_state else 0.0
+            )
+        self.ready.set(1.0 if bounded_state == "ready" else 0.0)
 
     def record_backup_event(self, event: str, count: int = 1) -> None:
         if count <= 0:
@@ -405,6 +508,23 @@ class WorkerMetrics:
             self.consecutive_failures.set(self._consecutive_failures)
             self._update_health_unlocked(staleness_seconds=staleness_seconds, now_unix=timestamp)
 
+    def record_cycle_cancelled(
+        self,
+        *,
+        mode: str,
+        duration_seconds: float,
+        staleness_seconds: float,
+        now_unix: float | None = None,
+    ) -> None:
+        bounded_mode = "one_shot" if mode == "one_shot" else "continuous"
+        timestamp = time.time() if now_unix is None else now_unix
+        self.cycles_total.labels(mode=bounded_mode, outcome="cancelled").inc()
+        self.cycle_duration_seconds.labels(mode=bounded_mode, outcome="cancelled").observe(
+            max(0.0, duration_seconds)
+        )
+        with self._lock:
+            self._update_health_unlocked(staleness_seconds=staleness_seconds, now_unix=timestamp)
+
     def refresh_health(self, *, staleness_seconds: float, now_unix: float | None = None) -> bool:
         timestamp = time.time() if now_unix is None else now_unix
         with self._lock:
@@ -429,6 +549,7 @@ class WorkerMetrics:
 
     def render_prometheus(self, *, staleness_seconds: float) -> bytes:
         self.refresh_health(staleness_seconds=staleness_seconds)
+        self.uptime_seconds.set(max(0.0, time.monotonic() - self._lifecycle_started_monotonic))
         return generate_latest(self.registry)
 
 
