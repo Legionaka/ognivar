@@ -65,6 +65,7 @@ jobs:
           uv run python -m app.backup create --help >/dev/null
           uv run python -m app.backup verify --help >/dev/null
           uv run python -m app.backup restore --help >/dev/null
+          uv run python -m app.backup rehearse --help >/dev/null
           uv run python -m app.backup smoke --help >/dev/null
           uv run python -m app.backup retention --help >/dev/null
       - run: uv run pytest --cov=app --cov-report=term-missing
@@ -133,9 +134,11 @@ jobs:
           PY
       - name: Build runtime image
         run: docker build --tag ognivar-monitor:ci .
-      - name: Smoke-test runtime imports
+      - name: Smoke-test runtime imports and backup tools
         run: |
           docker run --rm --entrypoint python ognivar-monitor:ci -c "import argon2, email_validator; from app.api import app; assert app is not None"
+          docker run --rm --entrypoint pg_dump ognivar-monitor:ci --version
+          docker run --rm --entrypoint pg_restore ognivar-monitor:ci --version
       - name: Validate authenticated monitoring profile runtime topology
         run: |
           cp .env.example .env
@@ -196,12 +199,12 @@ jobs:
           else:
               raise AssertionError(f"Prometheus targets did not become up: {by_job}")
 
-          # 4. Verify all 3 rule groups and 16 rules are loaded cleanly
+          # 4. Verify all 4 rule groups and 20 rules are loaded cleanly
           with urllib.request.urlopen("http://127.0.0.1:9090/api/v1/rules", timeout=3) as r:
               groups = json.loads(r.read().decode("utf-8"))["data"]["groups"]
           total_rules = sum(len(g["rules"]) for g in groups)
-          assert len(groups) == 3, f"Expected 3 rule groups, got {len(groups)}"
-          assert total_rules == 16, f"Expected 16 rules, got {total_rules}"
+          assert len(groups) == 4, f"Expected 4 rule groups, got {len(groups)}"
+          assert total_rules == 20, f"Expected 20 rules, got {total_rules}"
           PY
           # 5. Verify token enforcement (401 missing, 403 invalid, 200 valid) from allowed loopback
           docker compose exec -T api python - <<'PY'

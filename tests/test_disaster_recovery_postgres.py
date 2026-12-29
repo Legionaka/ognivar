@@ -22,10 +22,14 @@ from app.backup import (
     create_backup,
     inspect_database,
     parse_postgres_endpoint,
+    rehearse_backup,
     restore_backup,
+    run_retention,
     run_smoke_validation,
     verify_backup,
 )
+from app.backup_config import BackupSettings
+from app.backup_crypto import BackupKeyRing, generate_backup_encryption_key
 from app.config import get_settings
 from app.identity import password_hasher
 from app.mfa_crypto import (
@@ -1250,3 +1254,169 @@ def test_postgres17_restore_failure_timeout_and_post_validation_failure(
         finally:
             final_check_engine.dispose()
         assert report["valid"] is True
+
+
+def test_postgres17_encrypted_backup_verify_retention_and_rehearsal(
+    pg_admin, tmp_path, monkeypatch, capsys
+):
+    base_url, admin_engine = pg_admin
+    with (
+        _disposable_database(admin_engine, base_url, "encsrc") as (_source_name, source_url),
+        _disposable_database(admin_engine, base_url, "encdst") as (_target_name, target_url),
+    ):
+        _configure_synthetic_settings(monkeypatch)
+        _migrate(monkeypatch, source_url)
+        source_engine = create_engine(source_url)
+        source_factory = sessionmaker(bind=source_engine, autoflush=False, expire_on_commit=False)
+        try:
+            seeded = _seed_synthetic_data(source_factory)
+            source_engine.dispose()
+
+            backup_dir = tmp_path / "backups"
+            state_dir = tmp_path / "state"
+            encryption_key = generate_backup_encryption_key()
+            settings = BackupSettings(
+                backup_dir=str(backup_dir),
+                state_dir=str(state_dir),
+                encryption_key=encryption_key,
+                retention_keep_newest=1,
+                retention_min_age_hours=0,
+            )
+            created = create_backup(
+                source_env="DATABASE_URL_UNPOOLED",
+                timeout_seconds=120,
+                settings=settings,
+            )
+            assert created["status"] == "created"
+            assert created["encrypted"] is True
+            assert created["encryption_key_id"] == settings.key_ring.current.key_id
+            artifact = backup_dir / created["artifact_name"]
+            manifest = backup_dir / created["manifest_name"]
+            assert artifact.is_file()
+            assert artifact.read_bytes()[:5] != b"PGDMP"
+            manifest_raw = manifest.read_text(encoding="utf-8")
+            manifest_data = json.loads(manifest_raw)
+            assert manifest_data["manifest_format_version"] == 2
+            assert manifest_data["encryption_key_id"] == settings.key_ring.current.key_id
+            assert encryption_key not in manifest_raw
+            assert encryption_key not in artifact.name
+            assert "synthetic_backup_password" not in manifest_raw
+            assert "postgresql://" not in manifest_raw
+            assert "postgresql+psycopg://" not in manifest_raw
+            assert seeded["api_key_plaintext"] not in manifest_raw
+
+            verified = verify_backup(artifact, timeout_seconds=60, key_ring=settings.key_ring)
+            assert verified["valid"] is True
+            assert verified["encrypted"] is True
+            assert verified["checks"]["encryption_metadata_valid"] is True
+            assert verified["checks"]["encryption_key_available"] is True
+            assert verified["checks"]["encryption_authenticated"] is True
+            assert verified["checks"]["plaintext_checksum_matches"] is True
+            assert verified["encryption"]["key_available"] is True
+            assert verified["encryption"]["authenticated"] is True
+
+            missing_key = verify_backup(artifact, timeout_seconds=60)
+            assert missing_key["valid"] is False
+            assert missing_key["encryption"]["key_available"] is False
+            assert any(
+                error["code"] == "backup_encryption_key_unavailable"
+                for error in missing_key["errors"]
+            )
+            wrong_ring = BackupKeyRing.from_values(generate_backup_encryption_key())
+            wrong_key = verify_backup(artifact, timeout_seconds=60, key_ring=wrong_ring)
+            assert wrong_key["valid"] is False
+            assert wrong_key["checks"]["encryption_key_available"] is False
+
+            retention = run_retention(
+                settings=settings,
+                apply=True,
+                keep_newest=1,
+                min_age_hours=0,
+            )
+            assert retention["valid_backups"] == 1
+            assert retention["deleted_artifacts"] == []
+            assert artifact.exists()
+            assert manifest.exists()
+
+            wrong_key_rehearsal = rehearse_backup(
+                artifact_path=artifact,
+                target_env="OGNIVAR_RESTORE_DATABASE_URL",
+                mode="isolated-rehearsal",
+                confirm_isolated_target=True,
+                timeout_seconds=120,
+                settings=settings,
+                key_ring=wrong_ring,
+            )
+            assert wrong_key_rehearsal["status"] == "failed"
+            assert wrong_key_rehearsal["encryption_verification_result"]["valid"] is False
+            assert wrong_key_rehearsal["exit_code"] == backup.EXIT_VERIFY_FAILED
+
+            monkeypatch.setenv("OGNIVAR_RESTORE_DATABASE_URL", target_url)
+            monkeypatch.setenv("OGNIVAR_SMOKE_API_KEY", seeded["api_key_plaintext"])
+            monkeypatch.setenv("OGNIVAR_SMOKE_SESSION_TOKEN", seeded["session_token"])
+            report_path = tmp_path / "rehearsal-report.json"
+            report = rehearse_backup(
+                select_latest=True,
+                report_path=report_path,
+                target_env="OGNIVAR_RESTORE_DATABASE_URL",
+                mode="isolated-rehearsal",
+                confirm_isolated_target=True,
+                timeout_seconds=120,
+                smoke_api_key_env="OGNIVAR_SMOKE_API_KEY",
+                smoke_session_token_env="OGNIVAR_SMOKE_SESSION_TOKEN",
+                settings=settings,
+            )
+            assert report["status"] == "passed"
+            assert report["final_status"] == "rehearsal_passed"
+            assert report["rehearsal_classification"] == (
+                "isolated_rehearsal_not_production_recovery"
+            )
+            assert report["production_recovery_performed"] is False
+            assert report["production_recovery_verified"] is False
+            assert report["backup_identifier"] == created["artifact_name"]
+            assert report["backup_creation_timestamp"] == created["created_at"]
+            assert report["verification_result"]["valid"] is True
+            assert report["encryption_verification_result"] == {
+                "required": True,
+                "valid": True,
+                "key_id": settings.key_ring.current.key_id,
+                "key_available": True,
+                "authenticated": True,
+                "plaintext_checksum_matches": True,
+                "error_code": None,
+            }
+            assert report["restore_result"]["status"] == "restored"
+            assert report["restore_result"]["encryption"]["encrypted"] is True
+            assert report["database_consistency_result"]["valid"] is True
+            assert report["database_consistency_result"]["status"] == "passed"
+            assert report["app_recovery_checks"]["valid"] is True
+            assert report["app_recovery_checks"]["sections"]["worker"]["scheduled_backups"] == 0
+            assert report["target_scope"] == "local_isolated_target"
+            assert report["total_recovery_duration_seconds"] > 0
+            assert report["exit_code"] == backup.EXIT_OK
+            stored_report = json.loads(report_path.read_text(encoding="utf-8"))
+            assert stored_report == report
+            serialized_report = report_path.read_text(encoding="utf-8")
+            assert encryption_key not in serialized_report
+            assert seeded["api_key_plaintext"] not in serialized_report
+            assert seeded["session_token"] not in serialized_report
+            assert "synthetic_backup_password" not in serialized_report
+            if os.name != "nt":
+                assert report_path.stat().st_mode & 0o777 == 0o600
+
+            target_engine = create_engine(target_url)
+            try:
+                with target_engine.connect() as connection:
+                    restored_services = connection.execute(
+                        select(func.count()).select_from(Service)
+                    ).scalar_one()
+                    assert restored_services == seeded["expected_counts"]["services"]
+            finally:
+                target_engine.dispose()
+
+            captured = capsys.readouterr()
+            assert encryption_key not in captured.out + captured.err
+            assert seeded["api_key_plaintext"] not in captured.out + captured.err
+            assert seeded["session_token"] not in captured.out + captured.err
+        finally:
+            source_engine.dispose()

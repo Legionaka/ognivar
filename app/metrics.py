@@ -56,6 +56,23 @@ ALLOWED_JOB_OUTCOMES = frozenset(
         "stale",
     }
 )
+ALLOWED_BACKUP_EVENTS = frozenset(
+    {
+        "started",
+        "completed",
+        "verification_failed",
+        "upload_failed",
+        "scheduling_failed",
+        "retention_completed",
+        "retention_failed",
+        "encryption_failed",
+        "decryption_failed",
+        "recovery_validation_failed",
+        "storage_unavailable",
+        "failed",
+        "other",
+    }
+)
 DEFAULT_MAX_CONSECUTIVE_JOB_FAILURES = 5
 QUEUE_DIAGNOSTICS_STATEMENT_TIMEOUT_MS = 2000
 HTTP_DURATION_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0)
@@ -237,6 +254,90 @@ class WorkerMetrics:
             "Whether this worker process has recent successful cycles without persistent failures.",
             registry=self.registry,
         )
+        self.backup_events_total = Counter(
+            "ognivar_backup_events_total",
+            "Total backup lifecycle events observed by this worker process.",
+            labelnames=("event",),
+            registry=self.registry,
+        )
+        for event in sorted(ALLOWED_BACKUP_EVENTS):
+            self.backup_events_total.labels(event=event).inc(0)
+        self.backup_enabled = Gauge(
+            "ognivar_backup_enabled",
+            "Whether scheduled backups are enabled in this worker process (1=enabled, 0=disabled).",
+            registry=self.registry,
+        )
+        self.backup_schedule_interval_seconds = Gauge(
+            "ognivar_backup_schedule_interval_seconds",
+            "Configured scheduled backup interval in seconds.",
+            registry=self.registry,
+        )
+        self.backup_last_attempt_timestamp_seconds = Gauge(
+            "ognivar_backup_last_attempt_timestamp_seconds",
+            "Unix timestamp of the last scheduled backup attempt in this worker process.",
+            registry=self.registry,
+        )
+        self.backup_last_success_timestamp_seconds = Gauge(
+            "ognivar_backup_last_success_timestamp_seconds",
+            "Unix timestamp of the last successful scheduled backup in this worker process.",
+            registry=self.registry,
+        )
+        self.backup_last_failure_timestamp_seconds = Gauge(
+            "ognivar_backup_last_failure_timestamp_seconds",
+            "Unix timestamp of the last failed scheduled backup in this worker process.",
+            registry=self.registry,
+        )
+        self.backup_consecutive_failures = Gauge(
+            "ognivar_backup_consecutive_failures",
+            "Number of consecutive failed scheduled backups in this worker process.",
+            registry=self.registry,
+        )
+        self.backup_last_duration_seconds = Gauge(
+            "ognivar_backup_last_duration_seconds",
+            "Duration in seconds of the last scheduled backup attempt.",
+            registry=self.registry,
+        )
+        self.backup_last_run_success = Gauge(
+            "ognivar_backup_last_run_success",
+            "Whether the last scheduled backup attempt succeeded (1=success, 0=failure).",
+            registry=self.registry,
+        )
+
+    def record_backup_event(self, event: str, count: int = 1) -> None:
+        if count <= 0:
+            return
+        bounded_event = event if event in ALLOWED_BACKUP_EVENTS else "other"
+        self.backup_events_total.labels(event=bounded_event).inc(count)
+
+    def update_backup_status(
+        self,
+        *,
+        enabled: bool | None = None,
+        interval_seconds: float | None = None,
+        last_success_unix: float | None = None,
+        last_attempt_unix: float | None = None,
+        last_failure_unix: float | None = None,
+        consecutive_failures: int | None = None,
+        last_duration_seconds: float | None = None,
+        last_run_success: bool | None = None,
+    ) -> None:
+        with self._lock:
+            if enabled is not None:
+                self.backup_enabled.set(1.0 if enabled else 0.0)
+            if interval_seconds is not None:
+                self.backup_schedule_interval_seconds.set(max(0.0, float(interval_seconds)))
+            if last_success_unix is not None:
+                self.backup_last_success_timestamp_seconds.set(max(0.0, float(last_success_unix)))
+            if last_attempt_unix is not None:
+                self.backup_last_attempt_timestamp_seconds.set(max(0.0, float(last_attempt_unix)))
+            if last_failure_unix is not None:
+                self.backup_last_failure_timestamp_seconds.set(max(0.0, float(last_failure_unix)))
+            if consecutive_failures is not None:
+                self.backup_consecutive_failures.set(max(0, int(consecutive_failures)))
+            if last_duration_seconds is not None:
+                self.backup_last_duration_seconds.set(max(0.0, float(last_duration_seconds)))
+            if last_run_success is not None:
+                self.backup_last_run_success.set(1.0 if last_run_success else 0.0)
 
     def record_job(self, category: str, outcome: str, count: int = 1) -> None:
         if count <= 0:

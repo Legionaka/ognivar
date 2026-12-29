@@ -27,24 +27,56 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
+from app.backup_common import (
+    EXIT_ERROR,
+    EXIT_INTERRUPTED,
+    EXIT_OK,
+    EXIT_RESTORE_FAILED,
+    EXIT_UNSAFE_TARGET,
+    EXIT_VALIDATION_FAILED,
+    EXIT_VERIFY_FAILED,
+    BackupError,
+    ToolExecutionError,
+)
+from app.backup_config import BackupSettings, load_backup_settings, validate_backup_settings
+from app.backup_crypto import (
+    ENCRYPTION_CIPHER,
+    ENCRYPTION_FORMAT,
+    BackupKeyRing,
+    decrypt_backup_file,
+    encrypt_backup_file,
+    inspect_encrypted_header,
+)
+from app.backup_storage import (
+    BackupStorage,
+    LocalBackupStorage,
+    S3CompatibleStorage,
+    StorageEntry,
+    build_backup_storage,
+    manifest_name_for,
+    validate_object_name,
+)
 from app.config import get_settings, is_neon_pooled_url, normalize_database_url
 from app.recovery_validation import current_alembic_head, validate_recovery_smoke
 
-TOOL_VERSION = "7.7.0"
+TOOL_VERSION = "7.8.0"
 MANIFEST_FORMAT_VERSION = 1
-EXIT_OK = 0
-EXIT_ERROR = 1
-EXIT_VERIFY_FAILED = 2
-EXIT_UNSAFE_TARGET = 3
-EXIT_RESTORE_FAILED = 4
-EXIT_VALIDATION_FAILED = 5
-EXIT_INTERRUPTED = 130
+ENCRYPTED_MANIFEST_FORMAT_VERSION = 2
 
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _VERSION_RE = re.compile(r"^(\d+)(?:\.(\d+))?(?:\.(\d+))?")
 _ARTIFACT_RE = re.compile(r"^ognivar-backup-\d{8}T\d{6}Z-[0-9a-f]{12}\.dump$")
 _MANIFEST_RE = re.compile(r"^(ognivar-backup-\d{8}T\d{6}Z-[0-9a-f]{12}\.dump)\.manifest\.json$")
+_FATAL_BACKUP_STORAGE_CODES = frozenset(
+    {
+        "backup_storage_unavailable",
+        "backup_storage_access_denied",
+        "backup_storage_request_failed",
+        "backup_storage_response_invalid",
+        "backup_storage_transfer_failed",
+    }
+)
 
 _PROHIBITED_TARGET_ENV_ALIASES = frozenset(
     {
@@ -103,35 +135,16 @@ _MANIFEST_KEYS = frozenset(
         "verification_status",
     }
 )
-
-
-class BackupError(RuntimeError):
-    def __init__(
-        self,
-        code: str,
-        message: str,
-        *,
-        exit_code: int = EXIT_ERROR,
-        details: dict[str, Any] | None = None,
-    ) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.exit_code = exit_code
-        self.details = details or {}
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "error": {
-                "code": self.code,
-                "message": self.message,
-                "details": self.details,
-            }
-        }
-
-
-class ToolExecutionError(BackupError):
-    pass
+_MANIFEST_V2_ENCRYPTION_KEYS = frozenset(
+    {
+        "encryption_format",
+        "encryption_cipher",
+        "encryption_key_id",
+        "encrypted_plaintext_byte_size",
+        "encrypted_plaintext_sha256",
+    }
+)
+_MANIFEST_V2_KEYS = _MANIFEST_KEYS | _MANIFEST_V2_ENCRYPTION_KEYS
 
 
 @dataclass(frozen=True)
@@ -629,13 +642,17 @@ def _validate_manifest_dict(manifest: Any) -> list[tuple[str, str]]:
     errors: list[tuple[str, str]] = []
     if not isinstance(manifest, dict):
         return [("invalid_manifest", "Backup manifest must be a JSON object")]
-    missing = sorted(_MANIFEST_KEYS - set(manifest))
-    extra = sorted(set(manifest) - _MANIFEST_KEYS)
+    version = manifest.get("manifest_format_version")
+    expected_keys = (
+        _MANIFEST_V2_KEYS if version == ENCRYPTED_MANIFEST_FORMAT_VERSION else _MANIFEST_KEYS
+    )
+    missing = sorted(expected_keys - set(manifest))
+    extra = sorted(set(manifest) - expected_keys)
     if missing:
         errors.append(("manifest_missing_fields", "Backup manifest is missing required fields"))
     if extra:
         errors.append(("manifest_unknown_fields", "Backup manifest contains unsupported fields"))
-    if manifest.get("manifest_format_version") != MANIFEST_FORMAT_VERSION:
+    if version not in {MANIFEST_FORMAT_VERSION, ENCRYPTED_MANIFEST_FORMAT_VERSION}:
         errors.append(
             (
                 "unsupported_manifest_version",
@@ -698,6 +715,40 @@ def _validate_manifest_dict(manifest: Any) -> list[tuple[str, str]]:
         ):
             errors.append(
                 ("invalid_manifest_field", f"Backup manifest field {field_name} is invalid")
+            )
+    if version == ENCRYPTED_MANIFEST_FORMAT_VERSION:
+        if manifest.get("encryption_format") != ENCRYPTION_FORMAT:
+            errors.append(
+                ("invalid_manifest_field", "Backup manifest encryption format is invalid")
+            )
+        if manifest.get("encryption_cipher") != ENCRYPTION_CIPHER:
+            errors.append(
+                ("invalid_manifest_field", "Backup manifest encryption cipher is invalid")
+            )
+        key_id = manifest.get("encryption_key_id")
+        if not isinstance(key_id, str) or not re.fullmatch(r"[0-9a-f]{16}", key_id):
+            errors.append(
+                ("invalid_manifest_field", "Backup manifest encryption key identifier is invalid")
+            )
+        plaintext_size = manifest.get("encrypted_plaintext_byte_size")
+        if (
+            not isinstance(plaintext_size, int)
+            or isinstance(plaintext_size, bool)
+            or plaintext_size < 0
+        ):
+            errors.append(
+                (
+                    "invalid_manifest_field",
+                    "Backup manifest encrypted plaintext byte size is invalid",
+                )
+            )
+        plaintext_sha = manifest.get("encrypted_plaintext_sha256")
+        if not isinstance(plaintext_sha, str) or not _SHA256_RE.fullmatch(plaintext_sha):
+            errors.append(
+                (
+                    "invalid_manifest_field",
+                    "Backup manifest encrypted plaintext checksum is invalid",
+                )
             )
     for version_field, major_field in (
         ("postgresql_server_version", "postgresql_server_major"),
@@ -783,8 +834,9 @@ def verify_backup(
     *,
     pg_restore_path: str | None = None,
     timeout_seconds: float = 60.0,
+    key_ring: BackupKeyRing | None = None,
 ) -> dict[str, Any]:
-    """Verify artifact presence, manifest integrity, checksum, and archive readability."""
+    """Verify artifact, manifest, checksum, encryption and archive readability."""
     artifact = Path(artifact_path)
     manifest_path = _manifest_path_for(artifact)
     checks: dict[str, bool] = {
@@ -799,6 +851,10 @@ def verify_backup(
         "artifact_name_matches": False,
         "artifact_size_matches": False,
         "sha256_matches": False,
+        "encryption_metadata_valid": True,
+        "encryption_key_available": True,
+        "encryption_authenticated": True,
+        "plaintext_checksum_matches": True,
         "archive_readable": False,
         "tooling_compatible": False,
     }
@@ -817,6 +873,7 @@ def verify_backup(
         "errors": errors,
         "metadata": None,
         "pg_restore_version": None,
+        "encrypted": False,
         "integrity_only": True,
         "restore_rehearsed": False,
     }
@@ -856,11 +913,14 @@ def verify_backup(
             add_error(code, message)
         if manifest is not None:
             checks["manifest_valid"] = True
-            checks["manifest_format_supported"] = (
-                manifest.get("manifest_format_version") == MANIFEST_FORMAT_VERSION
-            )
+            manifest_version = manifest.get("manifest_format_version")
+            checks["manifest_format_supported"] = manifest_version in {
+                MANIFEST_FORMAT_VERSION,
+                ENCRYPTED_MANIFEST_FORMAT_VERSION,
+            }
+            report["encrypted"] = manifest_version == ENCRYPTED_MANIFEST_FORMAT_VERSION
             checks["artifact_name_matches"] = manifest.get("artifact_file_name") == artifact.name
-            report["metadata"] = {
+            metadata: dict[str, Any] = {
                 "manifest_format_version": manifest["manifest_format_version"],
                 "tool_version": manifest["tool_version"],
                 "created_at": manifest["created_at"],
@@ -873,6 +933,17 @@ def verify_backup(
                 "alembic_revision": manifest["alembic_revision"],
                 "verification_status": manifest["verification_status"],
             }
+            if manifest_version == ENCRYPTED_MANIFEST_FORMAT_VERSION:
+                metadata.update(
+                    {
+                        "encryption_format": manifest["encryption_format"],
+                        "encryption_cipher": manifest["encryption_cipher"],
+                        "encryption_key_id": manifest["encryption_key_id"],
+                        "encrypted_plaintext_byte_size": manifest["encrypted_plaintext_byte_size"],
+                        "encrypted_plaintext_sha256": manifest["encrypted_plaintext_sha256"],
+                    }
+                )
+            report["metadata"] = metadata
 
     if checks["artifact_regular_file"]:
         try:
@@ -906,17 +977,137 @@ def verify_backup(
         add_error(exc.code, exc.message)
         pg_restore = None
 
-    if checks["artifact_regular_file"] and checks["manifest_valid"] and pg_restore is not None:
-        archive_ok, archive_error = _pg_restore_list(
-            artifact.resolve(),
-            pg_restore,
-            timeout_seconds=timeout_seconds,
-        )
-        checks["archive_readable"] = archive_ok
-        if not archive_ok and archive_error is not None:
-            add_error(archive_error, "Backup artifact is not a readable PostgreSQL archive")
-    elif not checks["archive_readable"]:
-        add_error("archive_not_checked", "Backup archive readability could not be verified")
+    decrypt_temp_dir: str | None = None
+    archive_for_list: Path | None = None
+    encrypted_manifest = bool(
+        manifest is not None
+        and manifest.get("manifest_format_version") == ENCRYPTED_MANIFEST_FORMAT_VERSION
+    )
+    if checks["artifact_regular_file"] and manifest is not None and encrypted_manifest:
+        checks["encryption_metadata_valid"] = False
+        checks["encryption_key_available"] = False
+        checks["encryption_authenticated"] = False
+        checks["plaintext_checksum_matches"] = False
+        report["encryption"] = {
+            "required": True,
+            "key_id": manifest.get("encryption_key_id"),
+            "key_available": False,
+            "authenticated": False,
+            "plaintext_checksum_matches": False,
+        }
+        try:
+            header_metadata = inspect_encrypted_header(artifact)
+            header_matches = (
+                header_metadata["format"] == manifest.get("encryption_format")
+                and header_metadata["cipher"] == manifest.get("encryption_cipher")
+                and header_metadata["key_id"] == manifest.get("encryption_key_id")
+                and header_metadata["plaintext_size"]
+                == manifest.get("encrypted_plaintext_byte_size")
+                and header_metadata["plaintext_sha256"]
+                == manifest.get("encrypted_plaintext_sha256")
+                and header_metadata["format"] == ENCRYPTION_FORMAT
+                and header_metadata["cipher"] == ENCRYPTION_CIPHER
+            )
+            checks["encryption_metadata_valid"] = header_matches
+            if not header_matches:
+                add_error(
+                    "encryption_metadata_mismatch",
+                    "Encrypted backup header does not match manifest encryption metadata",
+                )
+        except BackupError as exc:
+            add_error(exc.code, exc.message)
+            report["encryption"]["error_code"] = exc.code
+
+        ring = key_ring
+        if ring is None:
+            try:
+                ring = BackupKeyRing.from_environment()
+            except BackupError as exc:
+                add_error(exc.code, exc.message)
+                ring = None
+        if checks["encryption_metadata_valid"] and ring is not None:
+            # Check key availability before decrypting so reports distinguish key loss.
+            key_id = manifest.get("encryption_key_id")
+            if not isinstance(key_id, str) or ring.key_for_id(key_id) is None:
+                add_error(
+                    "backup_encryption_key_unavailable",
+                    "No configured backup encryption key matches this artifact key identifier",
+                )
+                report["encryption"]["error_code"] = "backup_encryption_key_unavailable"
+            else:
+                checks["encryption_key_available"] = True
+                report["encryption"]["key_available"] = True
+                decrypt_temp_dir = tempfile.mkdtemp(prefix="ognivar-backup-verify-")
+                decrypted_path = Path(decrypt_temp_dir) / "restore.dump"
+                try:
+                    decrypted = decrypt_backup_file(artifact, decrypted_path, ring)
+                    checks["encryption_authenticated"] = True
+                    checks["plaintext_checksum_matches"] = bool(
+                        decrypted["encrypted_plaintext_byte_size"]
+                        == manifest.get("encrypted_plaintext_byte_size")
+                        and decrypted["encrypted_plaintext_sha256"]
+                        == manifest.get("encrypted_plaintext_sha256")
+                        and decrypted["encryption_key_id"] == manifest.get("encryption_key_id")
+                    )
+                    if not checks["plaintext_checksum_matches"]:
+                        add_error(
+                            "encryption_metadata_mismatch",
+                            "Decrypted backup metadata does not match manifest encryption metadata",
+                        )
+                    report["encryption"]["authenticated"] = True
+                    report["encryption"]["plaintext_checksum_matches"] = checks[
+                        "plaintext_checksum_matches"
+                    ]
+                    archive_for_list = decrypted_path
+                except BackupError as exc:
+                    add_error(exc.code, exc.message)
+                    report["encryption"]["error_code"] = exc.code
+                    if exc.code in {
+                        "backup_encryption_authentication_failed",
+                        "backup_encryption_truncated",
+                        "backup_encryption_trailing_data",
+                    }:
+                        report["encryption"]["authenticated"] = False
+                    if exc.code == "backup_encryption_checksum_mismatch":
+                        report["encryption"]["authenticated"] = True
+                        report["encryption"]["plaintext_checksum_matches"] = False
+        elif checks["encryption_metadata_valid"] and ring is None:
+            add_error(
+                "backup_encryption_key_unavailable",
+                "A backup encryption key is required to verify this artifact",
+            )
+            report["encryption"]["error_code"] = "backup_encryption_key_unavailable"
+    elif not encrypted_manifest:
+        checks["encryption_key_available"] = True
+        checks["encryption_authenticated"] = True
+        checks["plaintext_checksum_matches"] = True
+        report["encryption"] = {"required": False, "key_available": None}
+
+    try:
+        if checks["artifact_regular_file"] and checks["manifest_valid"] and pg_restore is not None:
+            if encrypted_manifest:
+                if archive_for_list is not None:
+                    archive_ok, archive_error = _pg_restore_list(
+                        archive_for_list,
+                        pg_restore,
+                        timeout_seconds=timeout_seconds,
+                    )
+                else:
+                    archive_ok, archive_error = False, "archive_not_checked"
+            else:
+                archive_ok, archive_error = _pg_restore_list(
+                    artifact.resolve(),
+                    pg_restore,
+                    timeout_seconds=timeout_seconds,
+                )
+            checks["archive_readable"] = archive_ok
+            if not archive_ok and archive_error is not None:
+                add_error(archive_error, "Backup artifact is not a readable PostgreSQL archive")
+        elif not checks["archive_readable"]:
+            add_error("archive_not_checked", "Backup archive readability could not be verified")
+    finally:
+        if decrypt_temp_dir is not None:
+            shutil.rmtree(decrypt_temp_dir, ignore_errors=True)
 
     required_checks = (
         "artifact_exists",
@@ -930,6 +1121,10 @@ def verify_backup(
         "artifact_name_matches",
         "artifact_size_matches",
         "sha256_matches",
+        "encryption_metadata_valid",
+        "encryption_key_available",
+        "encryption_authenticated",
+        "plaintext_checksum_matches",
         "archive_readable",
         "tooling_compatible",
     )
@@ -1024,6 +1219,22 @@ def _create_private_temp(directory: Path, prefix: str) -> Path:
     raise BackupError("temp_file_unavailable", "Could not allocate a unique temporary backup file")
 
 
+def _copy_private_staging_file(source: Path, destination: Path) -> None:
+    try:
+        with source.open("rb") as input_handle, destination.open("wb") as output_handle:
+            shutil.copyfileobj(input_handle, output_handle, length=1024 * 1024)
+            output_handle.flush()
+            os.fsync(output_handle.fileno())
+        try:
+            os.chmod(destination, 0o600)
+        except OSError:
+            pass
+    except OSError:
+        raise BackupError(
+            "temp_file_unavailable", "Could not stage backup file in backup storage"
+        ) from None
+
+
 def _fsync_file(path: Path) -> None:
     try:
         descriptor = os.open(path, os.O_RDONLY)
@@ -1045,15 +1256,35 @@ def _unlink_quietly(path: Path) -> None:
         pass
 
 
+def _resolve_backup_key_ring(
+    explicit: BackupKeyRing | None,
+    settings: BackupSettings,
+    storage: BackupStorage,
+) -> BackupKeyRing | None:
+    if explicit is not None:
+        return explicit
+    ring = settings.key_ring
+    required = settings.encryption_required or storage.backend_name != "local"
+    if required and ring is None:
+        raise BackupError(
+            "backup_encryption_key_missing",
+            "Backup encryption is required but no backup encryption key is configured",
+        )
+    return ring
+
+
 def create_backup(
     *,
     source_env: str = "DATABASE_URL_UNPOOLED",
-    output_dir: str | Path = "./backups",
+    output_dir: str | Path | None = None,
     timeout_seconds: float = 300.0,
     pg_dump_path: str | None = None,
     pg_restore_path: str | None = None,
+    settings: BackupSettings | None = None,
+    storage: BackupStorage | None = None,
+    encryption_key_ring: BackupKeyRing | None = None,
 ) -> dict[str, Any]:
-    """Create a verified custom-format PostgreSQL logical backup in the destination directory."""
+    """Create a verified PostgreSQL backup, optionally encrypting before storage upload."""
     if not _ENV_NAME_RE.fullmatch(source_env):
         raise BackupError("invalid_source_env_name", "Source environment variable name is invalid")
     if not math.isfinite(timeout_seconds) or not 0 < timeout_seconds <= 3600:
@@ -1074,6 +1305,27 @@ def create_backup(
         )
     inspect_timeout = max(1, min(10, int(timeout_seconds)))
     _ensure_transport_security(endpoint)
+    effective_settings = settings or load_backup_settings()
+    validate_backup_settings(effective_settings)
+    if storage is None:
+        if effective_settings.storage_backend == "local":
+            destination = (
+                Path(output_dir) if output_dir is not None else Path(effective_settings.backup_dir)
+            )
+            active_storage: BackupStorage = LocalBackupStorage(
+                destination, atomic_publish=_atomic_publish
+            )
+        else:
+            if output_dir is not None:
+                raise BackupError(
+                    "invalid_backup_configuration",
+                    "Explicit output directory is only valid with local backup storage",
+                )
+            active_storage = S3CompatibleStorage(effective_settings)
+    else:
+        active_storage = storage
+    key_ring = _resolve_backup_key_ring(encryption_key_ring, effective_settings, active_storage)
+
     inspection = inspect_database(endpoint, connect_timeout_seconds=inspect_timeout)
     pg_dump = _resolve_pg_tool("pg_dump", pg_dump_path)
     pg_restore = _resolve_pg_tool("pg_restore", pg_restore_path)
@@ -1095,20 +1347,28 @@ def create_backup(
                 "pg_dump_version": pg_dump.version,
             },
         )
-    directory = _prepare_output_directory(output_dir)
+
+    temp_staging_dir: str | None = None
+    staging_dir: Path
+    if isinstance(active_storage, LocalBackupStorage) and key_ring is None:
+        staging_dir = active_storage.prepare()
+    else:
+        temp_staging_dir = tempfile.mkdtemp(prefix="ognivar-backup-stage-")
+        staging_dir = Path(temp_staging_dir)
+
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     artifact_name = f"ognivar-backup-{timestamp}-{secrets.token_hex(6)}.dump"
-    artifact_path = directory / artifact_name
-    manifest_path = _manifest_path_for(artifact_path)
-    if (
-        artifact_path.exists()
-        or artifact_path.is_symlink()
-        or manifest_path.exists()
-        or manifest_path.is_symlink()
-    ):
+    manifest_name = manifest_name_for(artifact_name)
+    validate_object_name(artifact_name, manifest_allowed=False)
+    validate_object_name(manifest_name)
+    if active_storage.target_exists(artifact_name, manifest_name):
         raise BackupError("artifact_exists", "Generated backup name collided with an existing file")
-    temp_artifact = _create_private_temp(directory, artifact_name)
+
+    artifact_path = staging_dir / artifact_name
+    temp_artifact = _create_private_temp(staging_dir, artifact_name)
+    temp_encrypted: Path | None = None
     temp_manifest: Path | None = None
+    local_publish_temps: list[Path] = []
     published_artifact = False
     published_manifest = False
     try:
@@ -1143,10 +1403,10 @@ def create_backup(
         except OSError:
             pass
         _fsync_file(temp_artifact)
-        artifact_size = temp_artifact.stat().st_size
-        if artifact_size <= 0:
+        plaintext_size = temp_artifact.stat().st_size
+        if plaintext_size <= 0:
             raise BackupError("empty_backup_artifact", "pg_dump produced an empty archive")
-        artifact_sha256 = _sha256_file(temp_artifact)
+        plaintext_sha256 = _sha256_file(temp_artifact)
         archive_ok, archive_error = _pg_restore_list(
             temp_artifact,
             pg_restore,
@@ -1158,7 +1418,11 @@ def create_backup(
                 "Generated backup archive failed PostgreSQL readability verification",
                 details={"verification_error": archive_error or "archive_unreadable"},
             )
-        manifest = {
+
+        staged_artifact_path = temp_artifact
+        artifact_size = plaintext_size
+        artifact_sha256 = plaintext_sha256
+        manifest: dict[str, Any] = {
             "manifest_format_version": MANIFEST_FORMAT_VERSION,
             "tool_version": TOOL_VERSION,
             "created_at": datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
@@ -1175,6 +1439,33 @@ def create_backup(
             "alembic_revision": inspection.alembic_revision,
             "verification_status": "verified",
         }
+        if key_ring is not None:
+            encrypted_suffix = secrets.token_hex(8)
+            temp_encrypted = staging_dir / f".{artifact_name}.{encrypted_suffix}.encrypted"
+            if temp_encrypted.exists() or temp_encrypted.is_symlink():
+                raise BackupError(
+                    "temp_file_unavailable",
+                    "Encrypted staging artifact path collided with an existing file",
+                )
+            encrypted_manifest = encrypt_backup_file(temp_artifact, temp_encrypted, key_ring)
+            staged_artifact_path = temp_encrypted
+            artifact_size = encrypted_manifest["artifact_byte_size"]
+            artifact_sha256 = encrypted_manifest["artifact_sha256"]
+            manifest.update(
+                {
+                    "manifest_format_version": ENCRYPTED_MANIFEST_FORMAT_VERSION,
+                    "artifact_byte_size": artifact_size,
+                    "artifact_sha256": artifact_sha256,
+                    "encryption_format": encrypted_manifest["encryption_format"],
+                    "encryption_cipher": encrypted_manifest["encryption_cipher"],
+                    "encryption_key_id": encrypted_manifest["encryption_key_id"],
+                    "encrypted_plaintext_byte_size": encrypted_manifest[
+                        "encrypted_plaintext_byte_size"
+                    ],
+                    "encrypted_plaintext_sha256": encrypted_manifest["encrypted_plaintext_sha256"],
+                }
+            )
+
         manifest_errors = _validate_manifest_dict(manifest)
         if manifest_errors:
             raise BackupError(
@@ -1184,7 +1475,7 @@ def create_backup(
         serialized_manifest = (
             json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n"
         ).encode("utf-8")
-        temp_manifest = _create_private_temp(directory, manifest_path.name)
+        temp_manifest = _create_private_temp(staging_dir, manifest_name)
         with temp_manifest.open("wb") as handle:
             handle.write(serialized_manifest)
             handle.flush()
@@ -1193,50 +1484,122 @@ def create_backup(
             os.chmod(temp_manifest, 0o600)
         except OSError:
             pass
+        publish_artifact_path = staged_artifact_path
+        publish_manifest_path = temp_manifest
+        if isinstance(active_storage, LocalBackupStorage) and key_ring is not None:
+            local_staging_dir = active_storage.prepare()
+            local_artifact_temp = _create_private_temp(local_staging_dir, artifact_name)
+            local_publish_temps.append(local_artifact_temp)
+            _copy_private_staging_file(staged_artifact_path, local_artifact_temp)
+            publish_artifact_path = local_artifact_temp
+            local_manifest_temp = _create_private_temp(local_staging_dir, manifest_name)
+            local_publish_temps.append(local_manifest_temp)
+            _copy_private_staging_file(temp_manifest, local_manifest_temp)
+            publish_manifest_path = local_manifest_temp
+        storage_verification = active_storage.publish_pair(
+            publish_artifact_path,
+            publish_manifest_path,
+            artifact_name,
+            manifest_name,
+            expected_artifact_sha256=artifact_sha256,
+            expected_artifact_byte_size=artifact_size,
+        )
+        published_artifact = True
+        published_manifest = True
         try:
-            _atomic_publish(temp_artifact, artifact_path)
-            published_artifact = True
-            _atomic_publish(temp_manifest, manifest_path)
-            published_manifest = True
-            verification = verify_backup(
-                artifact_path,
-                pg_restore_path=pg_restore.path,
-                timeout_seconds=min(timeout_seconds, 120.0),
-            )
-            if not verification["valid"]:
-                raise BackupError(
-                    "generated_artifact_verification_failed",
-                    "Generated backup artifact failed final verification",
-                    details={"verification_errors": verification["errors"]},
+            local_path = active_storage.local_artifact_path(artifact_name)
+            if local_path is not None:
+                verification = verify_backup(
+                    local_path,
+                    pg_restore_path=pg_restore.path,
+                    timeout_seconds=min(timeout_seconds, 120.0),
+                    key_ring=key_ring,
                 )
-            return {
-                "status": "created",
-                "artifact_name": artifact_name,
-                "manifest_name": manifest_path.name,
-                "artifact_byte_size": artifact_size,
-                "artifact_sha256": artifact_sha256,
-                "created_at": manifest["created_at"],
-                "postgresql_server_version": inspection.server_version,
-                "backup_client_version": pg_dump.version,
-                "alembic_revision": inspection.alembic_revision,
-                "application_revision": manifest["application_revision"],
-                "verification": {
+                verification_payload: dict[str, Any] = {
                     "valid": verification["valid"],
                     "checks": verification["checks"],
-                },
-                "integrity_only": True,
-                "restore_rehearsed": False,
-            }
+                    "storage": storage_verification,
+                }
+                if not verification["valid"]:
+                    raise BackupError(
+                        "generated_artifact_verification_failed",
+                        "Generated backup artifact failed final verification",
+                        details={"verification_errors": verification["errors"]},
+                    )
+            else:
+                post_publish = active_storage.verify_published(
+                    artifact_name,
+                    manifest_name,
+                    expected_artifact_sha256=artifact_sha256,
+                    expected_artifact_byte_size=artifact_size,
+                )
+                if not post_publish.get("valid"):
+                    raise BackupError(
+                        "generated_artifact_verification_failed",
+                        "Uploaded backup objects failed storage verification",
+                    )
+                verification_payload = {
+                    "valid": True,
+                    "checks": {
+                        "artifact_uploaded": True,
+                        "manifest_uploaded": True,
+                        "artifact_size_matches": bool(post_publish.get("artifact_size_verified")),
+                        "sha256_matches": bool(
+                            post_publish.get("artifact_sha256_verified")
+                            or post_publish.get("checksum_verified")
+                        ),
+                        "encryption_applied": key_ring is not None,
+                    },
+                    "storage": storage_verification,
+                }
         except BaseException:
             if published_manifest:
-                _unlink_quietly(manifest_path)
+                try:
+                    active_storage.delete_object(manifest_name)
+                except Exception:  # noqa: BLE001 - preserve original failure
+                    pass
             if published_artifact:
-                _unlink_quietly(artifact_path)
+                try:
+                    active_storage.delete_object(artifact_name)
+                except Exception:  # noqa: BLE001 - preserve original failure
+                    pass
             raise
+        return {
+            "status": "created",
+            "artifact_name": artifact_name,
+            "manifest_name": manifest_name,
+            "artifact_byte_size": artifact_size,
+            "artifact_sha256": artifact_sha256,
+            "created_at": manifest["created_at"],
+            "postgresql_server_version": inspection.server_version,
+            "backup_client_version": pg_dump.version,
+            "alembic_revision": inspection.alembic_revision,
+            "application_revision": manifest["application_revision"],
+            "storage_backend": active_storage.backend_name,
+            "encrypted": key_ring is not None,
+            "encryption_key_id": (
+                manifest.get("encryption_key_id") if key_ring is not None else None
+            ),
+            "verification": verification_payload,
+            "integrity_only": True,
+            "restore_rehearsed": False,
+        }
     finally:
         _unlink_quietly(temp_artifact)
+        if temp_encrypted is not None:
+            _unlink_quietly(temp_encrypted)
         if temp_manifest is not None:
             _unlink_quietly(temp_manifest)
+        for local_temp in local_publish_temps:
+            _unlink_quietly(local_temp)
+        if temp_staging_dir is not None:
+            shutil.rmtree(temp_staging_dir, ignore_errors=True)
+        # Stale local staging paths should never remain after a failed upload/publish.
+        if isinstance(active_storage, LocalBackupStorage):
+            if not published_artifact and artifact_path.exists():
+                # Only remove artifact_path if it was not a pre-existing object; collision
+                # checks occurred before staging and temp paths have distinct names.
+                pass
 
 
 def _target_url_from_env(target_env: str) -> str:
@@ -1422,6 +1785,7 @@ def restore_backup(
     pg_restore_path: str | None = None,
     smoke_api_key_env: str | None = None,
     smoke_session_token_env: str | None = None,
+    key_ring: BackupKeyRing | None = None,
 ) -> dict[str, Any]:
     """Verify a backup and restore it into an explicitly confirmed isolated target."""
     started_at = time.monotonic()
@@ -1454,6 +1818,7 @@ def restore_backup(
         artifact,
         pg_restore_path=pg_restore_path,
         timeout_seconds=min(timeout_seconds, 120.0),
+        key_ring=key_ring,
     )
     if not verification["valid"]:
         raise BackupError(
@@ -1530,102 +1895,148 @@ def restore_backup(
             exit_code=EXIT_UNSAFE_TARGET,
         )
 
-    restore_started = time.monotonic()
-    restore_result = _run_tool(
-        [
-            pg_restore.path,
-            "--exit-on-error",
-            "--single-transaction",
-            "--no-owner",
-            "--no-acl",
-            "--no-password",
-            f"--dbname={endpoint.database}",
-            str(artifact.resolve()),
-        ],
-        env=_endpoint_env(endpoint, application_name="ognivar-restore"),
-        timeout_seconds=timeout_seconds,
-        tool_name="pg_restore",
+    encrypted_manifest = (
+        manifest.get("manifest_format_version") == ENCRYPTED_MANIFEST_FORMAT_VERSION
     )
-    restore_duration = round(time.monotonic() - restore_started, 6)
-    if restore_result.timed_out:
-        raise BackupError(
-            "pg_restore_timeout",
-            "pg_restore exceeded the configured timeout",
-            exit_code=EXIT_RESTORE_FAILED,
-            details={
-                "tool": "pg_restore",
-                "timed_out": True,
-                "restore_duration_seconds": restore_duration,
-            },
-        )
-    if restore_result.returncode != 0:
-        raise BackupError(
-            "pg_restore_failed",
-            "pg_restore failed to restore the backup archive",
-            exit_code=EXIT_RESTORE_FAILED,
-            details={
-                "tool": "pg_restore",
-                "returncode": restore_result.returncode,
-                "restore_duration_seconds": restore_duration,
-            },
-        )
-
-    engine = _build_database_engine(endpoint, connect_timeout_seconds=10)
-    target_session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    decrypt_temp_dir: str | None = None
+    archive_for_restore = artifact.resolve()
+    if encrypted_manifest:
+        effective_ring = key_ring
+        if effective_ring is None:
+            try:
+                effective_ring = BackupKeyRing.from_environment()
+            except BackupError as exc:
+                raise BackupError(
+                    exc.code,
+                    exc.message,
+                    exit_code=EXIT_VERIFY_FAILED,
+                ) from None
+        if (
+            effective_ring is None
+            or effective_ring.key_for_id(str(manifest.get("encryption_key_id"))) is None
+        ):
+            raise BackupError(
+                "backup_encryption_key_unavailable",
+                "A configured backup encryption key is required to restore this artifact",
+                exit_code=EXIT_VERIFY_FAILED,
+                details={"key_id": manifest.get("encryption_key_id")},
+            )
+        decrypt_temp_dir = tempfile.mkdtemp(prefix="ognivar-backup-restore-")
+        archive_for_restore = Path(decrypt_temp_dir) / "restore.dump"
+        try:
+            decrypt_backup_file(artifact, archive_for_restore, effective_ring)
+        except BackupError as exc:
+            shutil.rmtree(decrypt_temp_dir, ignore_errors=True)
+            raise BackupError(
+                exc.code,
+                exc.message,
+                exit_code=EXIT_VERIFY_FAILED,
+                details=exc.details,
+            ) from None
+    restore_started = time.monotonic()
     try:
-        smoke = validate_recovery_smoke(
-            target_session_factory,
-            expected_revision=manifest_revision,
-            api_key=api_key,
-            session_token=session_token,
+        restore_result = _run_tool(
+            [
+                pg_restore.path,
+                "--exit-on-error",
+                "--single-transaction",
+                "--no-owner",
+                "--no-acl",
+                "--no-password",
+                f"--dbname={endpoint.database}",
+                str(archive_for_restore),
+            ],
+            env=_endpoint_env(endpoint, application_name="ognivar-restore"),
+            timeout_seconds=timeout_seconds,
+            tool_name="pg_restore",
         )
-    finally:
-        engine.dispose()
-    total_elapsed = round(time.monotonic() - started_at, 6)
-    if not smoke["valid"]:
-        section_errors = {
-            name: smoke[name]["errors"]
-            for name in ("database", "mfa", "worker", "api")
-            if not smoke[name]["valid"]
-        }
-        raise BackupError(
-            "post_restore_validation_failed",
-            "Restored database failed required recovery smoke validation",
-            exit_code=EXIT_VALIDATION_FAILED,
-            details={
-                "failed_sections": sorted(section_errors),
-                "errors": section_errors,
-                "restore_duration_seconds": restore_duration,
-                "total_elapsed_seconds": total_elapsed,
+        restore_duration = round(time.monotonic() - restore_started, 6)
+        if restore_result.timed_out:
+            raise BackupError(
+                "pg_restore_timeout",
+                "pg_restore exceeded the configured timeout",
+                exit_code=EXIT_RESTORE_FAILED,
+                details={
+                    "tool": "pg_restore",
+                    "timed_out": True,
+                    "restore_duration_seconds": restore_duration,
+                },
+            )
+        if restore_result.returncode != 0:
+            raise BackupError(
+                "pg_restore_failed",
+                "pg_restore failed to restore the backup archive",
+                exit_code=EXIT_RESTORE_FAILED,
+                details={
+                    "tool": "pg_restore",
+                    "returncode": restore_result.returncode,
+                    "restore_duration_seconds": restore_duration,
+                },
+            )
+
+        engine = _build_database_engine(endpoint, connect_timeout_seconds=10)
+        target_session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+        try:
+            smoke = validate_recovery_smoke(
+                target_session_factory,
+                expected_revision=manifest_revision,
+                api_key=api_key,
+                session_token=session_token,
+            )
+        finally:
+            engine.dispose()
+        total_elapsed = round(time.monotonic() - started_at, 6)
+        if not smoke["valid"]:
+            section_errors = {
+                name: smoke[name]["errors"]
+                for name in ("database", "mfa", "worker", "api")
+                if not smoke[name]["valid"]
+            }
+            raise BackupError(
+                "post_restore_validation_failed",
+                "Restored database failed required recovery smoke validation",
+                exit_code=EXIT_VALIDATION_FAILED,
+                details={
+                    "failed_sections": sorted(section_errors),
+                    "errors": section_errors,
+                    "restore_duration_seconds": restore_duration,
+                    "total_elapsed_seconds": total_elapsed,
+                },
+            )
+        return {
+            "status": "restored",
+            "artifact_name": artifact.name,
+            "target_env": target_env,
+            "target_safety": {
+                "mode": mode,
+                "isolated_target_confirmed": True,
+                "local_target": endpoint.is_local,
+                "nonlocal_target_acknowledged": bool(allow_nonlocal_isolated),
+                "neon_isolated_branch_acknowledged": bool(allow_neon_isolated_branch),
+                "empty_target_verified": True,
+                "source_target_identity_collision_check": "passed",
+                "revalidated_before_restore": True,
+                "configured_application_database_check": "passed",
             },
-        )
-    return {
-        "status": "restored",
-        "artifact_name": artifact.name,
-        "target_env": target_env,
-        "target_safety": {
-            "mode": mode,
-            "isolated_target_confirmed": True,
-            "local_target": endpoint.is_local,
-            "nonlocal_target_acknowledged": bool(allow_nonlocal_isolated),
-            "neon_isolated_branch_acknowledged": bool(allow_neon_isolated_branch),
-            "empty_target_verified": True,
-            "source_target_identity_collision_check": "passed",
-            "revalidated_before_restore": True,
-            "configured_application_database_check": "passed",
-        },
-        "schema_compatibility": {
-            "manifest_alembic_revision": manifest_revision,
-            "current_application_head": current_head,
-            "matches_current_application_head": schema_matches,
-            "accepted_mismatch": bool(not schema_matches and accept_schema_mismatch),
-            "migrations_applied": False,
-        },
-        "restore_duration_seconds": restore_duration,
-        "total_elapsed_seconds": total_elapsed,
-        "validation": smoke,
-        "production_recovery_verified": False,
-    }
+            "schema_compatibility": {
+                "manifest_alembic_revision": manifest_revision,
+                "current_application_head": current_head,
+                "matches_current_application_head": schema_matches,
+                "accepted_mismatch": bool(not schema_matches and accept_schema_mismatch),
+                "migrations_applied": False,
+            },
+            "encryption": {
+                "encrypted": encrypted_manifest,
+                "key_id": manifest.get("encryption_key_id") if encrypted_manifest else None,
+            },
+            "restore_duration_seconds": restore_duration,
+            "total_elapsed_seconds": total_elapsed,
+            "validation": smoke,
+            "production_recovery_verified": False,
+        }
+    finally:
+        if decrypt_temp_dir is not None:
+            shutil.rmtree(decrypt_temp_dir, ignore_errors=True)
 
 
 def run_smoke_validation(
@@ -1705,102 +2116,247 @@ def run_smoke_validation(
     }
 
 
+def _manifest_from_bytes(
+    raw: bytes, artifact_name: str
+) -> tuple[dict[str, Any] | None, list[tuple[str, str]]]:
+    try:
+        manifest = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None, [("invalid_manifest_json", "Backup manifest is not valid JSON")]
+    errors = _validate_manifest_dict(manifest)
+    if isinstance(manifest, dict) and manifest.get("artifact_file_name") != artifact_name:
+        errors.append(
+            ("manifest_artifact_mismatch", "Backup manifest does not describe this artifact")
+        )
+    if errors:
+        return None, errors
+    return manifest, []
+
+
+def _append_retention_audit(path: Path, records: list[dict[str, Any]]) -> None:
+    if not records:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if path.parent.is_symlink():
+            raise OSError("state directory symlink")
+        payload = "".join(
+            json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n"
+            for record in records
+        ).encode("utf-8")
+        flags = os.O_CREAT | os.O_APPEND | os.O_WRONLY
+        if hasattr(os, "O_BINARY"):
+            flags |= os.O_BINARY
+        descriptor = os.open(path, flags, 0o600)
+        try:
+            with os.fdopen(descriptor, "ab") as handle:
+                descriptor = -1
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+        finally:
+            if descriptor != -1:
+                os.close(descriptor)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    except OSError:
+        raise BackupError(
+            "retention_audit_failed",
+            "Backup retention deletion audit record could not be written",
+        ) from None
+
+
+def _retention_key_ring(
+    explicit: BackupKeyRing | None, settings: BackupSettings | None
+) -> BackupKeyRing | None:
+    if explicit is not None:
+        return explicit
+    if settings is not None:
+        try:
+            return settings.key_ring
+        except BackupError:
+            return None
+    try:
+        return BackupKeyRing.from_environment()
+    except BackupError:
+        return None
+
+
 def run_retention(
     *,
-    backup_dir: str | Path = "./backups",
+    backup_dir: str | Path | None = None,
     apply: bool = False,
     keep_newest: int = 3,
     min_age_hours: float = 24.0,
     now: datetime | None = None,
+    settings: BackupSettings | None = None,
+    storage: BackupStorage | None = None,
+    key_ring: BackupKeyRing | None = None,
 ) -> dict[str, Any]:
-    """Report or apply conservative local retention for OGNIVAR-generated backup pairs."""
+    """Report or apply conservative retention for OGNIVAR-generated backup pairs."""
     if not isinstance(keep_newest, int) or isinstance(keep_newest, bool) or keep_newest < 1:
         raise BackupError(
             "invalid_retention_policy", "keep_newest must be at least 1 to protect newest backup"
         )
-    if not math.isfinite(min_age_hours) or min_age_hours < 0:
+    if (
+        not isinstance(min_age_hours, (int, float))
+        or isinstance(min_age_hours, bool)
+        or not math.isfinite(min_age_hours)
+        or min_age_hours < 0
+    ):
         raise BackupError("invalid_retention_policy", "min_age_hours must be zero or greater")
-    directory = Path(backup_dir)
-    if directory.is_symlink():
-        raise BackupError(
-            "backup_directory_symlink_rejected", "Backup directory must not be a symlink"
-        )
-    if not directory.exists() or not directory.is_dir():
-        raise BackupError(
-            "backup_directory_unavailable", "Backup directory does not exist or is not a directory"
-        )
-    root = directory.resolve()
+
+    effective_settings = settings
+    if storage is None:
+        if effective_settings is not None:
+            active_storage: BackupStorage = build_backup_storage(effective_settings)
+        else:
+            directory = Path(backup_dir if backup_dir is not None else "./backups")
+            active_storage = LocalBackupStorage(directory)
+    else:
+        active_storage = storage
+    if backup_dir is not None and isinstance(active_storage, LocalBackupStorage):
+        if Path(backup_dir) != active_storage.directory:
+            active_storage = LocalBackupStorage(Path(backup_dir))
+    if isinstance(active_storage, LocalBackupStorage):
+        directory = active_storage.directory
+        if directory.is_symlink():
+            raise BackupError(
+                "backup_directory_symlink_rejected", "Backup directory must not be a symlink"
+            )
+        if not directory.exists() or not directory.is_dir():
+            raise BackupError(
+                "backup_directory_unavailable",
+                "Backup directory does not exist or is not a directory",
+            )
+        target_label = str(directory.resolve())
+    else:
+        if effective_settings is not None and effective_settings.storage_backend == "s3":
+            prefix = effective_settings.s3_prefix.strip("/")
+            target_label = (
+                f"s3://{effective_settings.s3_bucket}/{prefix}"
+                if prefix
+                else f"s3://{effective_settings.s3_bucket}"
+            )
+        else:
+            target_label = f"backend:{active_storage.backend_name}"
     current_time = now or datetime.now(UTC)
     if current_time.tzinfo is None:
         current_time = current_time.replace(tzinfo=UTC)
     else:
         current_time = current_time.astimezone(UTC)
+    effective_ring = _retention_key_ring(key_ring, effective_settings)
     report: dict[str, Any] = {
         "mode": "apply" if apply else "dry_run",
         "applied": False,
         "dry_run": not apply,
-        "backup_directory": str(root),
+        "backup_directory": target_label,
+        "storage_backend": active_storage.backend_name,
         "keep_newest": keep_newest,
         "min_age_hours": min_age_hours,
         "valid_backups": 0,
+        "retained": [],
+        "protected": [],
+        "expired": [],
         "candidates": [],
         "deleted_artifacts": [],
         "deleted_manifests": [],
+        "deletion_records": [],
+        "audit_log_written": False,
         "preserved_recent": 0,
         "preserved_by_count": 0,
         "preserved_invalid": 0,
+        "preserved_key_unavailable": 0,
         "preserved_unrelated": 0,
         "preserved_symlinks": 0,
         "errors": [],
     }
-    artifact_entries: dict[str, Path] = {}
-    manifest_entries: dict[str, Path] = {}
     try:
-        entries = list(os.scandir(root))
-    except OSError:
-        raise BackupError(
-            "backup_directory_unavailable", "Backup directory could not be read"
-        ) from None
+        entries: list[StorageEntry] = active_storage.list_entries()
+    except BackupError:
+        raise
+    artifact_entries: dict[str, StorageEntry] = {}
+    manifest_entries: dict[str, StorageEntry] = {}
     for entry in entries:
-        if entry.is_symlink():
+        if entry.is_symlink:
             report["preserved_symlinks"] += 1
             continue
-        if not entry.is_file():
+        if not entry.is_regular_file:
             report["preserved_unrelated"] += 1
             continue
         if _ARTIFACT_RE.fullmatch(entry.name):
-            artifact_entries[entry.name] = root / entry.name
+            artifact_entries[entry.name] = entry
         elif _MANIFEST_RE.fullmatch(entry.name):
-            manifest_entries[entry.name] = root / entry.name
+            manifest_entries[entry.name] = entry
         else:
             report["preserved_unrelated"] += 1
 
     valid_records: list[dict[str, Any]] = []
-    for artifact_name, artifact_path in sorted(artifact_entries.items()):
+    for artifact_name in sorted(artifact_entries):
         manifest_name = f"{artifact_name}.manifest.json"
-        manifest_path = root / manifest_name
-        if manifest_path.is_symlink() or not manifest_path.is_file():
+        manifest_entry = manifest_entries.get(manifest_name)
+        if manifest_entry is None:
             report["preserved_invalid"] += 1
             continue
-        manifest, manifest_errors = _read_manifest_file(manifest_path, artifact_name)
+        if manifest_entry.byte_size is not None and manifest_entry.byte_size > 65536:
+            report["preserved_invalid"] += 1
+            continue
+        try:
+            manifest_raw = active_storage.read_manifest_bytes(manifest_name)
+        except BackupError as exc:
+            if exc.code in _FATAL_BACKUP_STORAGE_CODES:
+                raise
+            report["preserved_invalid"] += 1
+            continue
+        manifest, manifest_errors = _manifest_from_bytes(manifest_raw, artifact_name)
         if manifest is None or manifest_errors:
             report["preserved_invalid"] += 1
             continue
         try:
-            if artifact_path.is_symlink() or not artifact_path.is_file():
-                report["preserved_invalid"] += 1
-                continue
-            actual_size = artifact_path.stat().st_size
-            actual_hash = _sha256_file(artifact_path)
-        except OSError:
+            metadata = active_storage.artifact_metadata(artifact_name)
+        except BackupError as exc:
+            if exc.code in _FATAL_BACKUP_STORAGE_CODES:
+                raise
             report["preserved_invalid"] += 1
             continue
         if (
-            actual_size != manifest["artifact_byte_size"]
-            or actual_hash != manifest["artifact_sha256"]
+            metadata["byte_size"] != manifest["artifact_byte_size"]
+            or metadata["sha256"] != manifest["artifact_sha256"]
         ):
             report["preserved_invalid"] += 1
             continue
+        encrypted = manifest["manifest_format_version"] == ENCRYPTED_MANIFEST_FORMAT_VERSION
+        if encrypted:
+            local_path = active_storage.local_artifact_path(artifact_name)
+            if local_path is not None:
+                try:
+                    header_metadata = inspect_encrypted_header(local_path)
+                except BackupError:
+                    report["preserved_invalid"] += 1
+                    continue
+                if (
+                    header_metadata["format"] != manifest.get("encryption_format")
+                    or header_metadata["cipher"] != manifest.get("encryption_cipher")
+                    or header_metadata["key_id"] != manifest.get("encryption_key_id")
+                    or header_metadata["plaintext_size"]
+                    != manifest.get("encrypted_plaintext_byte_size")
+                    or header_metadata["plaintext_sha256"]
+                    != manifest.get("encrypted_plaintext_sha256")
+                ):
+                    report["preserved_invalid"] += 1
+                    continue
+            key_id = manifest.get("encryption_key_id")
+            key_available = bool(
+                effective_ring is not None
+                and isinstance(key_id, str)
+                and effective_ring.key_for_id(key_id) is not None
+            )
+            if not key_available:
+                report["preserved_invalid"] += 1
+                report["preserved_key_unavailable"] += 1
+                continue
         try:
             created_at = datetime.fromisoformat(manifest["created_at"].replace("Z", "+00:00"))
         except ValueError:
@@ -1813,52 +2369,173 @@ def run_retention(
             {
                 "artifact_name": artifact_name,
                 "manifest_name": manifest_name,
-                "artifact_path": artifact_path,
-                "manifest_path": manifest_path,
                 "created_at": created_at,
                 "age_hours": age_hours,
+                "artifact_sha256": manifest["artifact_sha256"],
+                "artifact_byte_size": manifest["artifact_byte_size"],
+                "manifest_sha256": hashlib.sha256(manifest_raw).hexdigest(),
+                "encrypted": encrypted,
             }
         )
     valid_records.sort(key=lambda item: (item["created_at"], item["artifact_name"]), reverse=True)
     report["valid_backups"] = len(valid_records)
+    expired_records: list[dict[str, Any]] = []
     for index, record in enumerate(valid_records):
-        if index == 0 or index < keep_newest:
+        if index == 0:
             report["preserved_by_count"] += 1
+            report["retained"].append(record["artifact_name"])
+            report["protected"].append(
+                {"artifact_name": record["artifact_name"], "reason": "newest_valid_backup"}
+            )
+            continue
+        if index < keep_newest:
+            report["preserved_by_count"] += 1
+            report["retained"].append(record["artifact_name"])
+            report["protected"].append(
+                {"artifact_name": record["artifact_name"], "reason": "keep_newest_policy"}
+            )
             continue
         if record["age_hours"] < 0 or record["age_hours"] < min_age_hours:
             report["preserved_recent"] += 1
+            report["retained"].append(record["artifact_name"])
+            report["protected"].append(
+                {"artifact_name": record["artifact_name"], "reason": "minimum_age_policy"}
+            )
             continue
         report["candidates"].append(record["artifact_name"])
-        if not apply:
-            continue
-        artifact_path = record["artifact_path"]
-        manifest_path = record["manifest_path"]
-        if (
-            artifact_path.is_symlink()
-            or manifest_path.is_symlink()
-            or artifact_path.resolve().parent != root
-            or manifest_path.resolve().parent != root
-        ):
-            report["preserved_symlinks"] += 1
-            report["errors"].append(
-                {"code": "retention_path_rejected", "message": "Retention refused an unsafe path"}
+        report["expired"].append(record["artifact_name"])
+        expired_records.append(record)
+
+    audit_path: Path | None = None
+    if effective_settings is not None:
+        if effective_settings.state_dir:
+            state_dir = Path(effective_settings.state_dir)
+        elif isinstance(active_storage, LocalBackupStorage):
+            state_dir = active_storage.directory / ".ognivar-backup-state"
+        else:
+            state_dir = Path(effective_settings.effective_state_dir)
+        audit_path = state_dir / "retention-audit.jsonl"
+
+    if apply:
+        for record in expired_records:
+            artifact_name = record["artifact_name"]
+            manifest_name = record["manifest_name"]
+            try:
+                still_valid = active_storage.verify_published(
+                    artifact_name,
+                    manifest_name,
+                    expected_artifact_sha256=record["artifact_sha256"],
+                    expected_artifact_byte_size=record["artifact_byte_size"],
+                )
+                current_manifest_raw = active_storage.read_manifest_bytes(manifest_name)
+                current_manifest, current_manifest_errors = _manifest_from_bytes(
+                    current_manifest_raw, artifact_name
+                )
+                current_metadata = active_storage.artifact_metadata(artifact_name)
+            except BackupError as exc:
+                report["errors"].append(
+                    {
+                        "code": exc.code,
+                        "message": "Backup could not be revalidated before deletion",
+                        "artifact_name": artifact_name,
+                    }
+                )
+                report["retained"].append(artifact_name)
+                report["protected"].append(
+                    {"artifact_name": artifact_name, "reason": "revalidation_unavailable"}
+                )
+                if exc.code in _FATAL_BACKUP_STORAGE_CODES:
+                    break
+                continue
+            except Exception as exc:  # noqa: BLE001
+                report["errors"].append(
+                    {
+                        "code": "revalidation_unexpected_error",
+                        "message": "Backup could not be revalidated before deletion",
+                        "artifact_name": artifact_name,
+                        "error_type": type(exc).__name__,
+                    }
+                )
+                report["retained"].append(artifact_name)
+                report["protected"].append(
+                    {"artifact_name": artifact_name, "reason": "revalidation_unavailable"}
+                )
+                continue
+            manifest_unchanged = (
+                current_manifest is not None
+                and not current_manifest_errors
+                and hashlib.sha256(current_manifest_raw).hexdigest() == record["manifest_sha256"]
             )
-            continue
-        try:
-            artifact_path.unlink()
-            report["deleted_artifacts"].append(record["artifact_name"])
-        except OSError:
-            report["errors"].append(
-                {"code": "retention_delete_failed", "message": "Could not delete backup artifact"}
+            artifact_unchanged = (
+                current_metadata["byte_size"] == record["artifact_byte_size"]
+                and current_metadata["sha256"] == record["artifact_sha256"]
             )
-            continue
-        try:
-            manifest_path.unlink()
-            report["deleted_manifests"].append(record["manifest_name"])
-        except OSError:
-            report["errors"].append(
-                {"code": "retention_delete_failed", "message": "Could not delete backup manifest"}
-            )
+            if not still_valid.get("valid") or not manifest_unchanged or not artifact_unchanged:
+                report["errors"].append(
+                    {
+                        "code": "retention_object_changed",
+                        "message": "Backup changed before deletion and was preserved",
+                        "artifact_name": artifact_name,
+                    }
+                )
+                report["retained"].append(artifact_name)
+                report["protected"].append(
+                    {"artifact_name": artifact_name, "reason": "changed_before_delete"}
+                )
+                continue
+            deletion_record: dict[str, Any] = {
+                "artifact_name": artifact_name,
+                "manifest_name": manifest_name,
+                "created_at": record["created_at"].isoformat(),
+                "deleted_at": datetime.now(UTC).isoformat(),
+                "artifact_sha256": record["artifact_sha256"],
+                "artifact_byte_size": record["artifact_byte_size"],
+                "storage_backend": active_storage.backend_name,
+                "reason": "expired_by_retention_policy",
+                "outcome": "pending",
+            }
+            try:
+                active_storage.delete_object(artifact_name)
+                report["deleted_artifacts"].append(artifact_name)
+            except BackupError as exc:
+                deletion_record["outcome"] = "failed"
+                deletion_record["error_code"] = exc.code
+                report["errors"].append(
+                    {
+                        "code": exc.code,
+                        "message": "Could not delete backup artifact",
+                        "artifact_name": artifact_name,
+                    }
+                )
+                report["deletion_records"].append(deletion_record)
+                if exc.code == "backup_storage_unavailable":
+                    break
+                continue
+            try:
+                active_storage.delete_object(manifest_name)
+                report["deleted_manifests"].append(manifest_name)
+                deletion_record["outcome"] = "deleted"
+            except BackupError as exc:
+                deletion_record["outcome"] = "partial"
+                deletion_record["error_code"] = exc.code
+                report["errors"].append(
+                    {
+                        "code": exc.code,
+                        "message": "Could not delete backup manifest",
+                        "artifact_name": artifact_name,
+                    }
+                )
+                if exc.code == "backup_storage_unavailable":
+                    report["deletion_records"].append(deletion_record)
+                    break
+            report["deletion_records"].append(deletion_record)
+        if report["deletion_records"] and audit_path is not None:
+            try:
+                _append_retention_audit(audit_path, report["deletion_records"])
+                report["audit_log_written"] = True
+            except BackupError as exc:
+                report["errors"].append({"code": exc.code, "message": exc.message})
+
     report["applied"] = bool(apply and report["deleted_artifacts"])
     if report["errors"]:
         raise BackupError(
@@ -1869,11 +2546,349 @@ def run_retention(
     return report
 
 
+def _select_latest_eligible_backup(
+    storage: BackupStorage, settings: BackupSettings, key_ring: BackupKeyRing | None
+) -> str:
+    entries = storage.list_entries()
+    artifact_names: set[str] = set()
+    manifest_names: set[str] = set()
+    for entry in entries:
+        if not entry.is_regular_file or entry.is_symlink:
+            continue
+        if _ARTIFACT_RE.fullmatch(entry.name):
+            artifact_names.add(entry.name)
+        elif _MANIFEST_RE.fullmatch(entry.name):
+            manifest_names.add(entry.name)
+    candidates: list[tuple[datetime, str]] = []
+    effective_ring = key_ring
+    if effective_ring is None:
+        try:
+            effective_ring = settings.key_ring
+        except BackupError:
+            effective_ring = None
+    fatal_storage_codes = _FATAL_BACKUP_STORAGE_CODES
+    for artifact_name in artifact_names:
+        manifest_name = manifest_name_for(artifact_name)
+        if manifest_name not in manifest_names:
+            continue
+        try:
+            raw = storage.read_manifest_bytes(manifest_name)
+        except BackupError as exc:
+            if exc.code in fatal_storage_codes:
+                raise
+            continue
+        manifest, errors = _manifest_from_bytes(raw, artifact_name)
+        if manifest is None or errors:
+            continue
+        try:
+            metadata = storage.artifact_metadata(artifact_name)
+        except BackupError as exc:
+            if exc.code in fatal_storage_codes:
+                raise
+            continue
+        if (
+            metadata["byte_size"] != manifest["artifact_byte_size"]
+            or metadata["sha256"] != manifest["artifact_sha256"]
+        ):
+            continue
+        if manifest["manifest_format_version"] == ENCRYPTED_MANIFEST_FORMAT_VERSION:
+            key_id = manifest.get("encryption_key_id")
+            if (
+                effective_ring is None
+                or not isinstance(key_id, str)
+                or effective_ring.key_for_id(key_id) is None
+            ):
+                continue
+        try:
+            created_at = datetime.fromisoformat(manifest["created_at"].replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=UTC)
+        else:
+            created_at = created_at.astimezone(UTC)
+        candidates.append((created_at, artifact_name))
+    if not candidates:
+        raise BackupError(
+            "no_eligible_backup",
+            "No eligible verified backup was found in backup storage",
+        )
+    candidates.sort(reverse=True)
+    return candidates[0][1]
+
+
+def _write_report_file(report_path: str | Path, report: dict[str, Any]) -> None:
+    target = Path(report_path)
+    if target.is_symlink():
+        raise BackupError(
+            "rehearsal_report_write_failed", "Rehearsal report path must not be a symlink"
+        )
+    parent = target.parent
+    if parent.is_symlink() or not parent.exists() or not parent.is_dir():
+        raise BackupError(
+            "rehearsal_report_write_failed",
+            "Rehearsal report directory does not exist or is invalid",
+        )
+    payload = (
+        json.dumps(report, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n"
+    ).encode("utf-8")
+    temp = _create_private_temp(parent, target.name)
+    try:
+        with temp.open("wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.chmod(temp, 0o600)
+        except OSError:
+            pass
+        if target.exists() and target.is_dir():
+            raise BackupError(
+                "rehearsal_report_write_failed", "Rehearsal report path is a directory"
+            )
+        os.replace(temp, target)
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
+    except BackupError:
+        _unlink_quietly(temp)
+        raise
+    except OSError:
+        _unlink_quietly(temp)
+        raise BackupError(
+            "rehearsal_report_write_failed", "Rehearsal report could not be written"
+        ) from None
+
+
+def rehearse_backup(
+    *,
+    artifact_path: str | Path | None = None,
+    artifact_name: str | None = None,
+    select_latest: bool = False,
+    report_path: str | Path | None = None,
+    target_env: str | None = None,
+    mode: str | None = None,
+    confirm_isolated_target: bool = False,
+    allow_nonlocal_isolated: bool = False,
+    allow_neon_isolated_branch: bool = False,
+    accept_schema_mismatch: bool = False,
+    timeout_seconds: float = 300.0,
+    pg_restore_path: str | None = None,
+    smoke_api_key_env: str | None = None,
+    smoke_session_token_env: str | None = None,
+    settings: BackupSettings | None = None,
+    storage: BackupStorage | None = None,
+    key_ring: BackupKeyRing | None = None,
+) -> dict[str, Any]:
+    """Run a guarded isolated recovery rehearsal and return a machine-readable readiness report."""
+    started_at = time.monotonic()
+    effective_settings = settings
+    active_storage = storage
+    temp_root: str | None = None
+    selected_artifact: Path | None = None
+    selected_name: str | None = artifact_name
+    if artifact_path is not None:
+        selected_artifact = Path(artifact_path)
+        selected_name = selected_artifact.name
+    report: dict[str, Any] = {
+        "status": "failed",
+        "final_status": "rehearsal_failed",
+        "rehearsal_classification": "isolated_rehearsal_not_production_recovery",
+        "production_recovery_performed": False,
+        "production_recovery_verified": False,
+        "target_scope": None,
+        "backup_identifier": selected_name,
+        "backup_creation_timestamp": None,
+        "verification_result": {"valid": False, "checks": {}, "errors": []},
+        "encryption_verification_result": {"required": None, "valid": False},
+        "restore_result": {"status": "not_attempted"},
+        "database_consistency_result": {"status": "not_attempted"},
+        "app_recovery_checks": {"status": "not_attempted"},
+        "total_recovery_duration_seconds": 0.0,
+        "errors": [],
+        "exit_code": EXIT_ERROR,
+    }
+    try:
+        if effective_settings is not None:
+            validate_backup_settings(effective_settings)
+        effective_ring = _retention_key_ring(key_ring, effective_settings)
+        if selected_artifact is None:
+            if effective_settings is None and active_storage is None:
+                effective_settings = load_backup_settings()
+                validate_backup_settings(effective_settings)
+                effective_ring = _retention_key_ring(key_ring, effective_settings)
+            if active_storage is None:
+                assert effective_settings is not None
+                active_storage = build_backup_storage(effective_settings)
+            if artifact_name is None:
+                if not select_latest:
+                    raise BackupError(
+                        "missing_artifact_argument",
+                        "Rehearsal requires an artifact, artifact name, or latest selection",
+                    )
+                assert effective_settings is not None
+                artifact_name = _select_latest_eligible_backup(
+                    active_storage, effective_settings, effective_ring
+                )
+                selected_name = artifact_name
+                report["backup_identifier"] = artifact_name
+            validate_object_name(artifact_name, manifest_allowed=False)
+            manifest_name = manifest_name_for(artifact_name)
+            local_path = active_storage.local_artifact_path(artifact_name)
+            if local_path is not None and local_path.is_file():
+                selected_artifact = local_path
+            else:
+                temp_root = tempfile.mkdtemp(prefix="ognivar-backup-rehearsal-")
+                materialized = Path(temp_root)
+                active_storage.download_manifest(manifest_name, materialized / manifest_name)
+                active_storage.download_artifact(artifact_name, materialized / artifact_name)
+                selected_artifact = materialized / artifact_name
+            if selected_name is None:
+                selected_name = artifact_name
+        if selected_name is None:
+            selected_name = selected_artifact.name
+            report["backup_identifier"] = selected_name
+        if effective_ring is None and key_ring is None:
+            effective_ring = _retention_key_ring(None, effective_settings)
+        manifest_path = _manifest_path_for(selected_artifact)
+        manifest_preview, _preview_errors = _read_manifest_file(
+            manifest_path, selected_artifact.name
+        )
+        if manifest_preview is not None:
+            report["backup_creation_timestamp"] = manifest_preview.get("created_at")
+
+        verification = verify_backup(
+            selected_artifact,
+            pg_restore_path=pg_restore_path,
+            timeout_seconds=min(timeout_seconds, 120.0),
+            key_ring=effective_ring,
+        )
+        report["verification_result"] = {
+            "valid": verification["valid"],
+            "checks": verification["checks"],
+            "errors": verification["errors"],
+            "metadata": verification.get("metadata"),
+        }
+        verification_metadata = verification.get("metadata") or {}
+        if verification_metadata.get("created_at"):
+            report["backup_creation_timestamp"] = verification_metadata["created_at"]
+        encryption_info = verification.get("encryption") or {}
+        encryption_valid = bool(
+            verification["valid"]
+            and verification["checks"].get("encryption_metadata_valid", False)
+            and verification["checks"].get("encryption_key_available", False)
+            and verification["checks"].get("encryption_authenticated", False)
+            and verification["checks"].get("plaintext_checksum_matches", False)
+        )
+        if not encryption_info.get("required", False):
+            encryption_valid = True
+        report["encryption_verification_result"] = {
+            "required": bool(encryption_info.get("required", False)),
+            "valid": encryption_valid,
+            "key_id": encryption_info.get("key_id"),
+            "key_available": encryption_info.get("key_available"),
+            "authenticated": encryption_info.get("authenticated"),
+            "plaintext_checksum_matches": encryption_info.get("plaintext_checksum_matches"),
+            "error_code": encryption_info.get("error_code"),
+        }
+        if not verification["valid"] or not encryption_valid:
+            report["restore_result"] = {
+                "status": "not_attempted",
+                "reason": "verification_failed",
+            }
+            report["errors"].append(
+                {
+                    "code": "verification_failed",
+                    "message": "Backup verification failed; isolated restore was not attempted",
+                }
+            )
+            report["exit_code"] = EXIT_VERIFY_FAILED
+            return report
+        try:
+            restore = restore_backup(
+                artifact_path=selected_artifact,
+                target_env=target_env,
+                mode=mode,
+                confirm_isolated_target=confirm_isolated_target,
+                allow_nonlocal_isolated=allow_nonlocal_isolated,
+                allow_neon_isolated_branch=allow_neon_isolated_branch,
+                accept_schema_mismatch=accept_schema_mismatch,
+                timeout_seconds=timeout_seconds,
+                pg_restore_path=pg_restore_path,
+                smoke_api_key_env=smoke_api_key_env,
+                smoke_session_token_env=smoke_session_token_env,
+                key_ring=effective_ring,
+            )
+        except BackupError as exc:
+            report["restore_result"] = {
+                "status": "failed",
+                "error": {
+                    "code": exc.code,
+                    "message": exc.message,
+                    "details": exc.details,
+                },
+            }
+            report["errors"].append({"code": exc.code, "message": exc.message})
+            report["exit_code"] = exc.exit_code
+            return report
+        validation = restore["validation"]
+        database_result = dict(validation["database"])
+        database_result["status"] = "passed" if validation["database"]["valid"] else "failed"
+        report["database_consistency_result"] = database_result
+        app_checks = {
+            "valid": all(validation[name]["valid"] for name in ("mfa", "worker", "api"))
+            and validation["valid"],
+            "sections": {name: validation[name] for name in ("mfa", "worker", "api")},
+        }
+        report["app_recovery_checks"] = app_checks
+        report["restore_result"] = {
+            "status": "restored",
+            "target_env": restore["target_env"],
+            "target_safety": restore["target_safety"],
+            "schema_compatibility": restore["schema_compatibility"],
+            "encryption": restore["encryption"],
+            "restore_duration_seconds": restore["restore_duration_seconds"],
+            "total_elapsed_seconds": restore["total_elapsed_seconds"],
+            "validation_valid": validation["valid"],
+        }
+        local_target = bool(restore["target_safety"].get("local_target"))
+        report["target_scope"] = (
+            "local_isolated_target" if local_target else "nonlocal_isolated_target"
+        )
+        report["status"] = "passed" if report["app_recovery_checks"]["valid"] else "failed"
+        report["final_status"] = (
+            "rehearsal_passed" if report["status"] == "passed" else "rehearsal_failed"
+        )
+        if report["status"] == "passed":
+            report["exit_code"] = EXIT_OK
+        else:
+            report["errors"].append(
+                {
+                    "code": "app_recovery_checks_failed",
+                    "message": "App recovery checks did not all pass",
+                }
+            )
+            report["exit_code"] = EXIT_VALIDATION_FAILED
+        return report
+    except BackupError as exc:
+        report["errors"].append({"code": exc.code, "message": exc.message})
+        report["exit_code"] = exc.exit_code
+        return report
+    finally:
+        report["total_recovery_duration_seconds"] = round(time.monotonic() - started_at, 6)
+        if temp_root is not None:
+            shutil.rmtree(temp_root, ignore_errors=True)
+        if report_path is not None:
+            _write_report_file(report_path, report)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m app.backup",
         description=(
-            "OGNIVAR Monitor operator backup, verification, restore, and retention tooling."
+            "OGNIVAR Monitor operator backup, verification, restore, rehearsal, "
+            "and retention tooling."
         ),
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -1883,32 +2898,47 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     create_parser.add_argument(
         "--source-env",
-        default="DATABASE_URL_UNPOOLED",
+        default=None,
         help=(
             "environment variable containing the source PostgreSQL URL "
-            "(default: DATABASE_URL_UNPOOLED)"
+            "(default: OGNIVAR_BACKUP_SOURCE_ENV from backup configuration)"
         ),
     )
     create_parser.add_argument(
         "--output-dir",
-        default="./backups",
-        help="operator-approved backup destination directory (default: ./backups)",
+        default=None,
+        help=(
+            "operator-approved local backup destination directory "
+            "(default: OGNIVAR_BACKUP_DIR from backup configuration or ./backups)"
+        ),
     )
-    create_parser.add_argument("--timeout-seconds", type=float, default=300.0)
+    create_parser.add_argument("--timeout-seconds", type=float, default=None)
     create_parser.add_argument("--pg-dump", default=None)
     create_parser.add_argument("--pg-restore", default=None)
 
     verify_parser = subparsers.add_parser(
-        "verify", help="verify backup artifact integrity and PostgreSQL archive readability"
+        "verify", help="verify backup artifact integrity, encryption, and PostgreSQL readability"
     )
-    verify_parser.add_argument("--artifact", required=True)
+    verify_source = verify_parser.add_mutually_exclusive_group(required=True)
+    verify_source.add_argument("--artifact", default=None)
+    verify_source.add_argument(
+        "--artifact-name",
+        default=None,
+        help="backup object name resolved through configured backup storage",
+    )
     verify_parser.add_argument("--timeout-seconds", type=float, default=60.0)
     verify_parser.add_argument("--pg-restore", default=None)
 
     restore_parser = subparsers.add_parser(
         "restore", help="restore a verified backup into an explicitly isolated target database"
     )
-    restore_parser.add_argument("--artifact", default=None)
+    restore_source = restore_parser.add_mutually_exclusive_group(required=False)
+    restore_source.add_argument("--artifact", default=None)
+    restore_source.add_argument(
+        "--artifact-name",
+        default=None,
+        help="backup object name resolved through configured backup storage",
+    )
     restore_parser.add_argument("--target-env", default=None)
     restore_parser.add_argument("--mode", default=None)
     restore_parser.add_argument("--confirm-isolated-target", action="store_true")
@@ -1919,6 +2949,37 @@ def _build_parser() -> argparse.ArgumentParser:
     restore_parser.add_argument("--pg-restore", default=None)
     restore_parser.add_argument("--smoke-api-key-env", default=None)
     restore_parser.add_argument("--smoke-session-token-env", default=None)
+
+    rehearse_parser = subparsers.add_parser(
+        "rehearse",
+        help=(
+            "run a guarded isolated recovery rehearsal and emit a readiness report "
+            "(never performs production recovery)"
+        ),
+    )
+    rehearse_source = rehearse_parser.add_mutually_exclusive_group(required=False)
+    rehearse_source.add_argument("--artifact", default=None)
+    rehearse_source.add_argument(
+        "--artifact-name",
+        default=None,
+        help="backup object name resolved through configured backup storage",
+    )
+    rehearse_parser.add_argument(
+        "--latest",
+        action="store_true",
+        help="select the newest eligible verified backup from configured storage",
+    )
+    rehearse_parser.add_argument("--report-file", default=None)
+    rehearse_parser.add_argument("--target-env", default=None)
+    rehearse_parser.add_argument("--mode", default=None)
+    rehearse_parser.add_argument("--confirm-isolated-target", action="store_true")
+    rehearse_parser.add_argument("--allow-nonlocal-isolated", action="store_true")
+    rehearse_parser.add_argument("--allow-neon-isolated-branch", action="store_true")
+    rehearse_parser.add_argument("--accept-schema-mismatch", action="store_true")
+    rehearse_parser.add_argument("--timeout-seconds", type=float, default=300.0)
+    rehearse_parser.add_argument("--pg-restore", default=None)
+    rehearse_parser.add_argument("--smoke-api-key-env", default=None)
+    rehearse_parser.add_argument("--smoke-session-token-env", default=None)
 
     smoke_parser = subparsers.add_parser(
         "smoke", help="run recovery smoke validation against an isolated restored database"
@@ -1933,12 +2994,14 @@ def _build_parser() -> argparse.ArgumentParser:
     smoke_parser.add_argument("--smoke-session-token-env", default=None)
 
     retention_parser = subparsers.add_parser(
-        "retention", help="report or apply conservative local backup retention (dry-run default)"
+        "retention", help="report or apply conservative backup retention (dry-run default)"
     )
-    retention_parser.add_argument("--backup-dir", default="./backups")
-    retention_parser.add_argument("--apply", action="store_true")
-    retention_parser.add_argument("--keep-newest", type=int, default=3)
-    retention_parser.add_argument("--min-age-hours", type=float, default=24.0)
+    retention_parser.add_argument("--backup-dir", default=None)
+    retention_mode = retention_parser.add_mutually_exclusive_group(required=False)
+    retention_mode.add_argument("--apply", action="store_true", default=None)
+    retention_mode.add_argument("--dry-run", action="store_true", default=None)
+    retention_parser.add_argument("--keep-newest", type=int, default=None)
+    retention_parser.add_argument("--min-age-hours", type=float, default=None)
     return parser
 
 
@@ -1951,23 +3014,94 @@ def _emit(payload: dict[str, Any], stream: Any | None = None) -> None:
 
 def _run_command(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     if args.command == "create":
+        settings = load_backup_settings()
         return EXIT_OK, create_backup(
-            source_env=args.source_env,
+            source_env=args.source_env or settings.source_env,
             output_dir=args.output_dir,
-            timeout_seconds=args.timeout_seconds,
+            timeout_seconds=(
+                args.timeout_seconds
+                if args.timeout_seconds is not None
+                else settings.create_timeout_seconds
+            ),
             pg_dump_path=args.pg_dump,
             pg_restore_path=args.pg_restore,
+            settings=settings,
         )
     if args.command == "verify":
-        report = verify_backup(
-            args.artifact,
-            pg_restore_path=args.pg_restore,
-            timeout_seconds=args.timeout_seconds,
-        )
-        return (EXIT_OK if report["valid"] else EXIT_VERIFY_FAILED), report
+        settings = load_backup_settings()
+        temp_root: str | None = None
+        try:
+            artifact = Path(args.artifact) if args.artifact else None
+            if artifact is None:
+                storage = build_backup_storage(settings)
+                artifact_name = validate_object_name(args.artifact_name, manifest_allowed=False)
+                local_path = storage.local_artifact_path(artifact_name)
+                if local_path is not None:
+                    artifact = local_path
+                else:
+                    temp_root = tempfile.mkdtemp(prefix="ognivar-backup-verify-")
+                    materialized = Path(temp_root)
+                    manifest_name = manifest_name_for(artifact_name)
+                    storage.download_manifest(manifest_name, materialized / manifest_name)
+                    storage.download_artifact(artifact_name, materialized / artifact_name)
+                    artifact = materialized / artifact_name
+            report = verify_backup(
+                artifact,
+                pg_restore_path=args.pg_restore,
+                timeout_seconds=args.timeout_seconds,
+                key_ring=settings.key_ring,
+            )
+            return (EXIT_OK if report["valid"] else EXIT_VERIFY_FAILED), report
+        finally:
+            if temp_root is not None:
+                shutil.rmtree(temp_root, ignore_errors=True)
     if args.command == "restore":
-        return EXIT_OK, restore_backup(
+        settings = load_backup_settings()
+        temp_root: str | None = None
+        try:
+            if args.artifact:
+                artifact_path: str | Path | None = Path(args.artifact)
+            elif args.artifact_name:
+                storage = build_backup_storage(settings)
+                artifact_name = validate_object_name(args.artifact_name, manifest_allowed=False)
+                local_path = storage.local_artifact_path(artifact_name)
+                if local_path is not None:
+                    artifact_path = local_path
+                else:
+                    temp_root = tempfile.mkdtemp(prefix="ognivar-backup-restore-")
+                    materialized = Path(temp_root)
+                    manifest_name = manifest_name_for(artifact_name)
+                    storage.download_manifest(manifest_name, materialized / manifest_name)
+                    storage.download_artifact(artifact_name, materialized / artifact_name)
+                    artifact_path = materialized / artifact_name
+            else:
+                artifact_path = None
+            return EXIT_OK, restore_backup(
+                artifact_path=artifact_path,
+                target_env=args.target_env,
+                mode=args.mode,
+                confirm_isolated_target=args.confirm_isolated_target,
+                allow_nonlocal_isolated=args.allow_nonlocal_isolated,
+                allow_neon_isolated_branch=args.allow_neon_isolated_branch,
+                accept_schema_mismatch=args.accept_schema_mismatch,
+                timeout_seconds=args.timeout_seconds,
+                pg_restore_path=args.pg_restore,
+                smoke_api_key_env=args.smoke_api_key_env,
+                smoke_session_token_env=args.smoke_session_token_env,
+                key_ring=settings.key_ring,
+            )
+        finally:
+            if temp_root is not None:
+                shutil.rmtree(temp_root, ignore_errors=True)
+    if args.command == "rehearse":
+        settings = load_backup_settings()
+        report = rehearse_backup(
             artifact_path=args.artifact,
+            artifact_name=args.artifact_name,
+            select_latest=bool(
+                args.latest or (args.artifact is None and args.artifact_name is None)
+            ),
+            report_path=args.report_file,
             target_env=args.target_env,
             mode=args.mode,
             confirm_isolated_target=args.confirm_isolated_target,
@@ -1978,7 +3112,10 @@ def _run_command(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             pg_restore_path=args.pg_restore,
             smoke_api_key_env=args.smoke_api_key_env,
             smoke_session_token_env=args.smoke_session_token_env,
+            settings=settings,
+            key_ring=settings.key_ring,
         )
+        return int(report.get("exit_code", EXIT_VALIDATION_FAILED)), report
     if args.command == "smoke":
         return EXIT_OK, run_smoke_validation(
             target_env=args.target_env,
@@ -1991,11 +3128,30 @@ def _run_command(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             smoke_session_token_env=args.smoke_session_token_env,
         )
     if args.command == "retention":
+        settings = load_backup_settings()
+        if args.dry_run:
+            apply = False
+        elif args.apply:
+            apply = True
+        else:
+            apply = settings.retention_apply
+        if args.backup_dir and settings.storage_backend != "local":
+            raise BackupError(
+                "invalid_backup_configuration",
+                "Explicit backup directory is only valid with local backup storage",
+            )
         return EXIT_OK, run_retention(
             backup_dir=args.backup_dir,
-            apply=args.apply,
-            keep_newest=args.keep_newest,
-            min_age_hours=args.min_age_hours,
+            apply=apply,
+            keep_newest=(
+                args.keep_newest if args.keep_newest is not None else settings.retention_keep_newest
+            ),
+            min_age_hours=(
+                args.min_age_hours
+                if args.min_age_hours is not None
+                else settings.retention_min_age_hours
+            ),
+            settings=settings,
         )
     raise BackupError("unknown_command", "Unknown backup command")
 
