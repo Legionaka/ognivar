@@ -275,6 +275,13 @@ class MFACredential(Base):
     __tablename__ = "mfa_credentials"
     __table_args__ = (
         Index("ux_mfa_credentials_user", "user_id", unique=True),
+        Index(
+            "ix_mfa_credentials_pending_updated",
+            "updated_at",
+            "id",
+            sqlite_where=text("confirmed_at IS NULL"),
+            postgresql_where=text("confirmed_at IS NULL"),
+        ),
         CheckConstraint(
             "last_used_totp_counter IS NULL OR last_used_totp_counter >= 0",
             name="ck_mfa_credentials_totp_counter_nonnegative",

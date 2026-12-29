@@ -80,6 +80,9 @@ class Settings:
     ognivar_mfa_encryption_key: str = ""
     ognivar_mfa_encryption_key_previous: str = ""
     mfa_challenge_minutes: int = 5
+    mfa_challenge_retention_hours: int = 24
+    mfa_pending_enrollment_retention_hours: int = 24
+    mfa_maintenance_batch_size: int = 500
     telemetry_retention_days: int = 90
     trusted_proxy_hosts: str = "127.0.0.1,::1"
     metrics_enabled: bool = True
@@ -266,6 +269,15 @@ def get_settings() -> Settings:
         ),
         mfa_challenge_minutes=_bounded_int(
             "OGNIVAR_MFA_CHALLENGE_MINUTES", 5, minimum=1, maximum=30
+        ),
+        mfa_challenge_retention_hours=_bounded_int(
+            "OGNIVAR_MFA_CHALLENGE_RETENTION_HOURS", 24, minimum=1, maximum=720
+        ),
+        mfa_pending_enrollment_retention_hours=_bounded_int(
+            "OGNIVAR_MFA_PENDING_ENROLLMENT_RETENTION_HOURS", 24, minimum=1, maximum=720
+        ),
+        mfa_maintenance_batch_size=_bounded_int(
+            "OGNIVAR_MFA_MAINTENANCE_BATCH_SIZE", 500, minimum=1, maximum=5000
         ),
         telemetry_retention_days=_telemetry_retention_days(),
         trusted_proxy_hosts=_trusted_proxy_hosts(),

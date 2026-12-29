@@ -853,11 +853,31 @@ def test_postgresql_17_mfa_migration_upgrade_downgrade_and_reupgrade(monkeypatch
                 == "0020_identity_lifecycle_security"
             )
 
-        command.upgrade(config, "0021_multi_factor_authentication")
+        command.upgrade(config, "head")
         reupgraded_inspector = inspect(migration_engine)
         for table_name in expected_columns:
             assert reupgraded_inspector.has_table(table_name)
+        lifecycle_indexes = {
+            index["name"]: index for index in reupgraded_inspector.get_indexes("mfa_credentials")
+        }
+        assert set(lifecycle_indexes) == {
+            "ux_mfa_credentials_user",
+            "ix_mfa_credentials_pending_updated",
+        }
+        assert lifecycle_indexes["ix_mfa_credentials_pending_updated"]["column_names"] == [
+            "updated_at",
+            "id",
+        ]
         with migration_engine.connect() as connection:
+            index_definition = connection.execute(
+                text(
+                    "SELECT indexdef FROM pg_indexes "
+                    "WHERE schemaname = :schema_name "
+                    "AND indexname = 'ix_mfa_credentials_pending_updated'"
+                ),
+                {"schema_name": schema_name},
+            ).scalar_one()
+            assert "confirmed_at IS NULL" in index_definition
             assert (
                 connection.execute(
                     text("SELECT COUNT(*) FROM users WHERE id = 'pg-mfa-existing-user'")
@@ -881,7 +901,31 @@ def test_postgresql_17_mfa_migration_upgrade_downgrade_and_reupgrade(monkeypatch
             )
             assert (
                 connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+                == "0022_mfa_lifecycle_maintenance"
+            )
+
+        command.downgrade(config, "0021_multi_factor_authentication")
+        downgraded_lifecycle_inspector = inspect(migration_engine)
+        for table_name in expected_columns:
+            assert downgraded_lifecycle_inspector.has_table(table_name)
+        assert {
+            index["name"] for index in downgraded_lifecycle_inspector.get_indexes("mfa_credentials")
+        } == {"ux_mfa_credentials_user"}
+        with migration_engine.connect() as connection:
+            assert (
+                connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
                 == "0021_multi_factor_authentication"
+            )
+
+        command.upgrade(config, "head")
+        final_inspector = inspect(migration_engine)
+        assert "ix_mfa_credentials_pending_updated" in {
+            index["name"] for index in final_inspector.get_indexes("mfa_credentials")
+        }
+        with migration_engine.connect() as connection:
+            assert (
+                connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+                == "0022_mfa_lifecycle_maintenance"
             )
     finally:
         get_settings.cache_clear()

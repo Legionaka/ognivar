@@ -25,6 +25,10 @@ from app.metrics import (
     start_worker_metrics_server,
     worker_metrics,
 )
+from app.mfa_maintenance import (
+    prune_expired_mfa_challenges,
+    prune_pending_mfa_enrollments,
+)
 from app.models import AuditEvent, CheckJob, Incident, IncidentEvent, Service, ServiceCheck
 from app.monitor import CheckResult, check_url
 from app.notification_worker import process_one_notification
@@ -46,8 +50,53 @@ class WorkerRunSummary:
     processed_email_notifications: int
     processed_escalations: int
     evaluated_slo_alert_policies: int
+    pruned_mfa_challenges: int
+    pruned_mfa_pending_enrollments: int
     elapsed_seconds: float
     time_budget_exhausted: bool
+
+
+def _prune_mfa_maintenance(session_factory: sessionmaker, settings) -> tuple[int, int]:
+    challenge_retention = getattr(settings, "mfa_challenge_retention_hours", 24)
+    pending_retention = getattr(settings, "mfa_pending_enrollment_retention_hours", 24)
+    batch_size = getattr(settings, "mfa_maintenance_batch_size", 500)
+    pruned_challenges = 0
+    pruned_pending = 0
+    try:
+        pruned_challenges = prune_expired_mfa_challenges(
+            session_factory,
+            retention_hours=challenge_retention,
+            batch_size=batch_size,
+        )
+        if pruned_challenges:
+            logger.info("Pruned %s unusable MFA login challenges", pruned_challenges)
+    except Exception as exc:
+        logger.warning(
+            "MFA login challenge cleanup failed",
+            extra={
+                "event": "mfa.maintenance.failed",
+                "task": "challenges",
+                "error_type": type(exc).__name__,
+            },
+        )
+    try:
+        pruned_pending = prune_pending_mfa_enrollments(
+            session_factory,
+            retention_hours=pending_retention,
+            batch_size=batch_size,
+        )
+        if pruned_pending:
+            logger.info("Pruned %s abandoned pending MFA enrollments", pruned_pending)
+    except Exception as exc:
+        logger.warning(
+            "Pending MFA enrollment cleanup failed",
+            extra={
+                "event": "mfa.maintenance.failed",
+                "task": "pending_enrollments",
+                "error_type": type(exc).__name__,
+            },
+        )
+    return pruned_challenges, pruned_pending
 
 
 def _safe_record_job(category: str, outcome: str, count: int = 1) -> None:
@@ -420,6 +469,9 @@ def run_once(
         pruned_rate_limit_buckets = prune_expired_rate_limits(session_factory, batch_size=1000)
         if pruned_rate_limit_buckets:
             logger.info("Pruned %s expired rate-limit buckets", pruned_rate_limit_buckets)
+        pruned_mfa_challenges, pruned_mfa_pending = _prune_mfa_maintenance(
+            session_factory, settings
+        )
         evaluated_slo_alert_policies = evaluate_due_slo_alerts(
             session_factory,
             batch_size=max_slo_alert_policies,
@@ -509,6 +561,8 @@ def run_once(
             processed_email_notifications=processed_email_notifications,
             processed_escalations=processed_escalations,
             evaluated_slo_alert_policies=evaluated_slo_alert_policies,
+            pruned_mfa_challenges=pruned_mfa_challenges,
+            pruned_mfa_pending_enrollments=pruned_mfa_pending,
             elapsed_seconds=elapsed_seconds,
             time_budget_exhausted=elapsed_seconds >= max_runtime_seconds,
         )
@@ -546,6 +600,7 @@ def run_forever(
     logger.info("OGNIVAR Monitor worker started")
     last_telemetry_cleanup = 0.0
     last_rate_limit_cleanup = 0.0
+    last_mfa_cleanup = 0.0
     try:
         while not stop_event.is_set():
             cycle_started = time.monotonic()
@@ -565,6 +620,9 @@ def run_forever(
                     last_rate_limit_cleanup = now_monotonic
                     if pruned_rate_limits:
                         logger.info("Pruned %s expired rate-limit buckets", pruned_rate_limits)
+                if now_monotonic - last_mfa_cleanup >= 300:
+                    last_mfa_cleanup = now_monotonic
+                    _prune_mfa_maintenance(session_factory, settings)
                 scheduled = schedule_due_checks(session_factory, settings.max_check_batch)
                 evaluated = evaluate_due_slo_alerts(
                     session_factory,
@@ -731,6 +789,8 @@ def main() -> None:
             "processed_email_notifications": summary.processed_email_notifications,
             "processed_escalations": summary.processed_escalations,
             "evaluated_slo_alert_policies": summary.evaluated_slo_alert_policies,
+            "pruned_mfa_challenges": summary.pruned_mfa_challenges,
+            "pruned_mfa_pending_enrollments": summary.pruned_mfa_pending_enrollments,
             "elapsed_seconds": round(summary.elapsed_seconds, 3),
             "time_budget_exhausted": summary.time_budget_exhausted,
         },
