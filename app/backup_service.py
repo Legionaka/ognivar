@@ -10,8 +10,9 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -28,6 +29,10 @@ logger = logging.getLogger("ognivar_monitor.worker")
 BACKUP_ADVISORY_LOCK_KEY = 0x4F474E4956415242
 STATE_FORMAT_VERSION = 1
 DEFAULT_LOCK_STALE_SECONDS = 3600
+_CONFIG_FAILURE_BACKOFF_BASE_SECONDS = 60.0
+_CONFIG_FAILURE_BACKOFF_MAX_SECONDS = 3600.0
+_scheduler_backoff_lock = Lock()
+_scheduler_backoff_states: WeakKeyDictionary[WorkerMetrics, dict[str, Any]] = WeakKeyDictionary()
 
 
 def _iso_now(now: datetime) -> str:
@@ -484,6 +489,53 @@ def _record_backup_metrics(
         )
 
 
+def _state_timestamp(state: dict[str, Any], key: str) -> float:
+    parsed = _parse_iso(state.get(key))
+    return parsed.timestamp() if parsed is not None else 0.0
+
+
+def _state_duration(state: dict[str, Any]) -> float:
+    value = state.get("last_duration_seconds")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if value >= 0:
+            return float(value)
+    return 0.0
+
+
+def _state_failure_count(state: dict[str, Any]) -> int:
+    value = state.get("consecutive_failures")
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return 0
+
+
+def _hydrate_backup_metrics(
+    metrics: WorkerMetrics,
+    settings: BackupSettings,
+    state: dict[str, Any],
+    *,
+    event: str | None = None,
+) -> None:
+    """Republish persisted backup state so restarts and skipped cycles stay observable."""
+    _record_backup_metrics(
+        metrics,
+        event=event,
+        enabled=True,
+        interval_seconds=settings.schedule_interval_seconds,
+        last_success_unix=_state_timestamp(state, "last_success_at"),
+        last_attempt_unix=_state_timestamp(state, "last_attempt_at"),
+        last_failure_unix=_state_timestamp(state, "last_failure_at"),
+        consecutive_failures=_state_failure_count(state),
+        last_duration_seconds=_state_duration(state),
+        last_run_success=state.get("status") == "succeeded",
+    )
+
+
+def _reset_scheduler_backoff(metrics: WorkerMetrics) -> None:
+    with _scheduler_backoff_lock:
+        _scheduler_backoff_states.pop(metrics, None)
+
+
 def _mark_alert_if_due(
     state: dict[str, Any],
     *,
@@ -534,6 +586,7 @@ def run_scheduled_backup(
     lock_stale_seconds: float | None = None,
 ) -> dict[str, Any]:
     """Execute one due scheduled backup attempt with locking, persistence and metrics."""
+    caller_supplied_now = now is not None
     effective_settings = settings or load_backup_settings()
     validate_backup_settings(effective_settings)
     if not effective_settings.schedule_enabled and not force:
@@ -583,6 +636,7 @@ def run_scheduled_backup(
             "error_code": exc.code,
             "error_message": exc.message,
         }
+    _hydrate_backup_metrics(active_metrics, effective_settings, state)
     if not _due_for_schedule(effective_settings, state, current_time, stale_seconds=stale_seconds):
         return {"status": "skipped", "executed": False, "due": False}
     if stop_event is not None and stop_event.is_set():
@@ -592,11 +646,8 @@ def run_scheduled_backup(
     try:
         acquired = lock.acquire()
     except BackupError as exc:
-        _record_backup_metrics(
-            active_metrics,
-            event="scheduling_failed",
-            enabled=True,
-            interval_seconds=effective_settings.schedule_interval_seconds,
+        _hydrate_backup_metrics(
+            active_metrics, effective_settings, state, event="scheduling_failed"
         )
         _emit_structured_log(
             logging.ERROR,
@@ -615,6 +666,7 @@ def run_scheduled_backup(
             "error_message": exc.message,
         }
     if not acquired:
+        _hydrate_backup_metrics(active_metrics, effective_settings, state)
         _emit_structured_log(
             logging.INFO,
             "backup_scheduled_skipped_lock_held",
@@ -622,6 +674,8 @@ def run_scheduled_backup(
         )
         return {"status": "locked", "executed": False, "due": True}
 
+    active_storage: BackupStorage | None = None
+    owns_storage = storage is None
     try:
         try:
             state = store.read_state()
@@ -648,6 +702,7 @@ def run_scheduled_backup(
                 "error_code": exc.code,
                 "error_message": exc.message,
             }
+        _hydrate_backup_metrics(active_metrics, effective_settings, state)
         if not force and not _due_for_schedule(
             effective_settings, state, current_time, stale_seconds=stale_seconds
         ):
@@ -704,17 +759,11 @@ def run_scheduled_backup(
                     "backup_ledger_write_failed",
                     {"event": "backup.ledger.write_failed", "error_code": exc.code},
                 )
-            _record_backup_metrics(
+            _hydrate_backup_metrics(
                 active_metrics,
+                effective_settings,
+                interrupted_state,
                 event="scheduling_failed",
-                enabled=True,
-                interval_seconds=effective_settings.schedule_interval_seconds,
-                consecutive_failures=int(interrupted_state["consecutive_failures"]),
-                last_success_unix=(
-                    _parse_iso(state.get("last_success_at")).timestamp()
-                    if _parse_iso(state.get("last_success_at"))
-                    else 0.0
-                ),
             )
             _emit_structured_log(
                 logging.ERROR,
@@ -738,7 +787,9 @@ def run_scheduled_backup(
                 )
             state = interrupted_state
 
-        active_storage = storage or build_backup_storage(effective_settings)
+        active_storage = (
+            storage if storage is not None else build_backup_storage(effective_settings)
+        )
         effective_ring = key_ring
         if effective_ring is None:
             effective_ring = effective_settings.key_ring
@@ -873,8 +924,32 @@ def run_scheduled_backup(
                             "error_message": exc.message,
                         },
                     )
-            completed_iso = _iso_now(current_time)
-            completed_unix = current_time.timestamp()
+                except Exception as exc:  # noqa: BLE001 - retention must not fail the backup
+                    retention_failure = {
+                        "error_code": "retention_unexpected_error",
+                        "error_message": "Backup retention failed unexpectedly",
+                    }
+                    retention_result = {
+                        "status": "failed",
+                        "duration_seconds": round(time.monotonic() - retention_started, 6),
+                        "error_code": "retention_unexpected_error",
+                        "error_message": "Backup retention failed unexpectedly",
+                    }
+                    _record_backup_metrics(active_metrics, event="retention_failed")
+                    _emit_structured_log(
+                        logging.ERROR,
+                        "backup_retention_failed",
+                        {
+                            "event": "backup.retention.failed",
+                            "run_id": run_id,
+                            "error_code": "retention_unexpected_error",
+                            "error_message": "Backup retention failed unexpectedly",
+                            "error_type": type(exc).__name__,
+                        },
+                    )
+            completed_at = current_time if caller_supplied_now else datetime.now(UTC)
+            completed_iso = _iso_now(completed_at)
+            completed_unix = completed_at.timestamp()
             success_state = dict(running_state)
             success_state.update(
                 {
@@ -1002,13 +1077,14 @@ def run_scheduled_backup(
             error_code = exc.code
             error_message = exc.message
             error_type = "BackupError"
+            failure_at = current_time if caller_supplied_now else datetime.now(UTC)
             return _record_schedule_failure(
                 store=store,
                 state=running_state,
                 settings=effective_settings,
                 metrics=active_metrics,
                 run_id=run_id,
-                now=current_time,
+                now=failure_at,
                 duration=duration,
                 error_code=error_code,
                 error_message=error_message,
@@ -1022,13 +1098,14 @@ def run_scheduled_backup(
             )
         except Exception as exc:  # noqa: BLE001 - unexpected backup errors are contained
             duration = round(time.monotonic() - started_monotonic, 6)
+            failure_at = current_time if caller_supplied_now else datetime.now(UTC)
             return _record_schedule_failure(
                 store=store,
                 state=running_state,
                 settings=effective_settings,
                 metrics=active_metrics,
                 run_id=run_id,
-                now=current_time,
+                now=failure_at,
                 duration=duration,
                 error_code="backup_unexpected_error",
                 error_message="Scheduled backup failed unexpectedly",
@@ -1042,12 +1119,13 @@ def run_scheduled_backup(
             )
         except BaseException:
             duration = round(time.monotonic() - started_monotonic, 6)
+            interrupted_at = current_time if caller_supplied_now else datetime.now(UTC)
             interrupted = dict(running_state)
             interrupted.update(
                 {
                     "status": "failed",
-                    "updated_at": _iso_now(current_time),
-                    "last_failure_at": _iso_now(current_time),
+                    "updated_at": _iso_now(interrupted_at),
+                    "last_failure_at": _iso_now(interrupted_at),
                     "consecutive_failures": int(state.get("consecutive_failures") or 0) + 1,
                     "last_error_code": "backup_interrupted",
                     "last_error_message": "Scheduled backup was interrupted",
@@ -1066,8 +1144,8 @@ def run_scheduled_backup(
                 enabled=True,
                 interval_seconds=effective_settings.schedule_interval_seconds,
                 last_success_unix=previous_success_unix,
-                last_attempt_unix=current_time.timestamp(),
-                last_failure_unix=current_time.timestamp(),
+                last_attempt_unix=interrupted_at.timestamp(),
+                last_failure_unix=interrupted_at.timestamp(),
                 consecutive_failures=interrupted["consecutive_failures"],
                 last_duration_seconds=duration,
                 last_run_success=False,
@@ -1094,6 +1172,18 @@ def run_scheduled_backup(
                     "error_type": type(exc).__name__,
                 },
             )
+        if owns_storage and active_storage is not None:
+            try:
+                active_storage.close()
+            except Exception as exc:  # noqa: BLE001
+                _emit_structured_log(
+                    logging.WARNING,
+                    "backup_storage_close_failed",
+                    {
+                        "event": "backup.storage.close_failed",
+                        "error_type": type(exc).__name__,
+                    },
+                )
 
 
 def _record_schedule_failure(
@@ -1238,6 +1328,7 @@ def run_backup_scheduler_cycle(
     active_metrics = metrics or worker_metrics
     try:
         settings = load_backup_settings()
+        _reset_scheduler_backoff(active_metrics)
         if not settings.schedule_enabled:
             _record_backup_metrics(
                 active_metrics,
@@ -1258,21 +1349,64 @@ def run_backup_scheduler_cycle(
             if isinstance(exc, BackupError)
             else "Backup scheduling configuration or initialization failed"
         )
-        _record_backup_metrics(active_metrics, event="scheduling_failed")
-        _emit_structured_log(
-            logging.ERROR,
-            "backup_scheduling_failed",
-            {
-                "event": "backup.scheduling.failed",
-                "error_code": error_code,
-                "error_message": error_message,
-                "error_type": type(exc).__name__,
-            },
-        )
+        now_monotonic = time.monotonic()
+        with _scheduler_backoff_lock:
+            backoff = _scheduler_backoff_states.setdefault(
+                active_metrics,
+                {
+                    "failure_count": 0,
+                    "last_error_code": None,
+                    "next_attempt_monotonic": 0.0,
+                    "suppressed_count": 0,
+                },
+            )
+            if (
+                backoff["failure_count"] > 0
+                and backoff["last_error_code"] == error_code
+                and now_monotonic < backoff["next_attempt_monotonic"]
+            ):
+                backoff["suppressed_count"] += 1
+                suppressed = True
+                failure_count = backoff["failure_count"]
+                retry_after = max(0.0, backoff["next_attempt_monotonic"] - now_monotonic)
+                suppressed_count = backoff["suppressed_count"]
+            else:
+                if backoff["last_error_code"] == error_code:
+                    failure_count = backoff["failure_count"] + 1
+                else:
+                    failure_count = 1
+                backoff["failure_count"] = failure_count
+                backoff["last_error_code"] = error_code
+                backoff["suppressed_count"] = 0
+                delay = min(
+                    _CONFIG_FAILURE_BACKOFF_MAX_SECONDS,
+                    _CONFIG_FAILURE_BACKOFF_BASE_SECONDS * (2 ** min(failure_count - 1, 10)),
+                )
+                backoff["next_attempt_monotonic"] = now_monotonic + delay
+                suppressed = False
+                retry_after = delay
+                suppressed_count = 0
+        if not suppressed:
+            _record_backup_metrics(active_metrics, event="scheduling_failed")
+            _emit_structured_log(
+                logging.ERROR,
+                "backup_scheduling_failed",
+                {
+                    "event": "backup.scheduling.failed",
+                    "error_code": error_code,
+                    "error_message": error_message,
+                    "error_type": type(exc).__name__,
+                    "consecutive_failures": failure_count,
+                    "retry_after_seconds": round(retry_after, 3),
+                },
+            )
         return {
             "status": "failed",
             "executed": False,
             "due": True,
             "error_code": error_code,
             "error_message": error_message,
+            "throttled": suppressed,
+            "config_failure_backoff_seconds": round(retry_after, 3),
+            "suppressed_failure_count": suppressed_count,
         }

@@ -68,6 +68,15 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _VERSION_RE = re.compile(r"^(\d+)(?:\.(\d+))?(?:\.(\d+))?")
 _ARTIFACT_RE = re.compile(r"^ognivar-backup-\d{8}T\d{6}Z-[0-9a-f]{12}\.dump$")
 _MANIFEST_RE = re.compile(r"^(ognivar-backup-\d{8}T\d{6}Z-[0-9a-f]{12}\.dump)\.manifest\.json$")
+_FATAL_BACKUP_STORAGE_CODES = frozenset(
+    {
+        "backup_storage_unavailable",
+        "backup_storage_access_denied",
+        "backup_storage_request_failed",
+        "backup_storage_response_invalid",
+        "backup_storage_transfer_failed",
+    }
+)
 
 _PROHIBITED_TARGET_ENV_ALIASES = frozenset(
     {
@@ -2191,7 +2200,12 @@ def run_retention(
         raise BackupError(
             "invalid_retention_policy", "keep_newest must be at least 1 to protect newest backup"
         )
-    if not math.isfinite(min_age_hours) or min_age_hours < 0:
+    if (
+        not isinstance(min_age_hours, (int, float))
+        or isinstance(min_age_hours, bool)
+        or not math.isfinite(min_age_hours)
+        or min_age_hours < 0
+    ):
         raise BackupError("invalid_retention_policy", "min_age_hours must be zero or greater")
 
     effective_settings = settings
@@ -2292,7 +2306,7 @@ def run_retention(
         try:
             manifest_raw = active_storage.read_manifest_bytes(manifest_name)
         except BackupError as exc:
-            if exc.code in {"backup_storage_unavailable", "backup_storage_access_denied"}:
+            if exc.code in _FATAL_BACKUP_STORAGE_CODES:
                 raise
             report["preserved_invalid"] += 1
             continue
@@ -2303,7 +2317,7 @@ def run_retention(
         try:
             metadata = active_storage.artifact_metadata(artifact_name)
         except BackupError as exc:
-            if exc.code in {"backup_storage_unavailable", "backup_storage_access_denied"}:
+            if exc.code in _FATAL_BACKUP_STORAGE_CODES:
                 raise
             report["preserved_invalid"] += 1
             continue
@@ -2359,6 +2373,7 @@ def run_retention(
                 "age_hours": age_hours,
                 "artifact_sha256": manifest["artifact_sha256"],
                 "artifact_byte_size": manifest["artifact_byte_size"],
+                "manifest_sha256": hashlib.sha256(manifest_raw).hexdigest(),
                 "encrypted": encrypted,
             }
         )
@@ -2412,6 +2427,11 @@ def run_retention(
                     expected_artifact_sha256=record["artifact_sha256"],
                     expected_artifact_byte_size=record["artifact_byte_size"],
                 )
+                current_manifest_raw = active_storage.read_manifest_bytes(manifest_name)
+                current_manifest, current_manifest_errors = _manifest_from_bytes(
+                    current_manifest_raw, artifact_name
+                )
+                current_metadata = active_storage.artifact_metadata(artifact_name)
             except BackupError as exc:
                 report["errors"].append(
                     {
@@ -2424,10 +2444,33 @@ def run_retention(
                 report["protected"].append(
                     {"artifact_name": artifact_name, "reason": "revalidation_unavailable"}
                 )
-                if exc.code == "backup_storage_unavailable":
+                if exc.code in _FATAL_BACKUP_STORAGE_CODES:
                     break
                 continue
-            if not still_valid.get("valid"):
+            except Exception as exc:  # noqa: BLE001
+                report["errors"].append(
+                    {
+                        "code": "revalidation_unexpected_error",
+                        "message": "Backup could not be revalidated before deletion",
+                        "artifact_name": artifact_name,
+                        "error_type": type(exc).__name__,
+                    }
+                )
+                report["retained"].append(artifact_name)
+                report["protected"].append(
+                    {"artifact_name": artifact_name, "reason": "revalidation_unavailable"}
+                )
+                continue
+            manifest_unchanged = (
+                current_manifest is not None
+                and not current_manifest_errors
+                and hashlib.sha256(current_manifest_raw).hexdigest() == record["manifest_sha256"]
+            )
+            artifact_unchanged = (
+                current_metadata["byte_size"] == record["artifact_byte_size"]
+                and current_metadata["sha256"] == record["artifact_sha256"]
+            )
+            if not still_valid.get("valid") or not manifest_unchanged or not artifact_unchanged:
                 report["errors"].append(
                     {
                         "code": "retention_object_changed",
@@ -2516,27 +2559,32 @@ def _select_latest_eligible_backup(
             artifact_names.add(entry.name)
         elif _MANIFEST_RE.fullmatch(entry.name):
             manifest_names.add(entry.name)
-    candidates: list[tuple[str, str]] = []
+    candidates: list[tuple[datetime, str]] = []
     effective_ring = key_ring
     if effective_ring is None:
         try:
             effective_ring = settings.key_ring
         except BackupError:
             effective_ring = None
+    fatal_storage_codes = _FATAL_BACKUP_STORAGE_CODES
     for artifact_name in artifact_names:
         manifest_name = manifest_name_for(artifact_name)
         if manifest_name not in manifest_names:
             continue
         try:
             raw = storage.read_manifest_bytes(manifest_name)
-        except BackupError:
+        except BackupError as exc:
+            if exc.code in fatal_storage_codes:
+                raise
             continue
         manifest, errors = _manifest_from_bytes(raw, artifact_name)
         if manifest is None or errors:
             continue
         try:
             metadata = storage.artifact_metadata(artifact_name)
-        except BackupError:
+        except BackupError as exc:
+            if exc.code in fatal_storage_codes:
+                raise
             continue
         if (
             metadata["byte_size"] != manifest["artifact_byte_size"]
@@ -2551,7 +2599,15 @@ def _select_latest_eligible_backup(
                 or effective_ring.key_for_id(key_id) is None
             ):
                 continue
-        candidates.append((manifest["created_at"], artifact_name))
+        try:
+            created_at = datetime.fromisoformat(manifest["created_at"].replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=UTC)
+        else:
+            created_at = created_at.astimezone(UTC)
+        candidates.append((created_at, artifact_name))
     if not candidates:
         raise BackupError(
             "no_eligible_backup",
@@ -2656,16 +2712,12 @@ def rehearse_backup(
     try:
         if effective_settings is not None:
             validate_backup_settings(effective_settings)
-        effective_ring = key_ring
-        if effective_ring is None and effective_settings is not None:
-            try:
-                effective_ring = effective_settings.key_ring
-            except BackupError:
-                effective_ring = None
+        effective_ring = _retention_key_ring(key_ring, effective_settings)
         if selected_artifact is None:
             if effective_settings is None and active_storage is None:
                 effective_settings = load_backup_settings()
                 validate_backup_settings(effective_settings)
+                effective_ring = _retention_key_ring(key_ring, effective_settings)
             if active_storage is None:
                 assert effective_settings is not None
                 active_storage = build_backup_storage(effective_settings)
@@ -2697,6 +2749,8 @@ def rehearse_backup(
         if selected_name is None:
             selected_name = selected_artifact.name
             report["backup_identifier"] = selected_name
+        if effective_ring is None and key_ring is None:
+            effective_ring = _retention_key_ring(None, effective_settings)
         manifest_path = _manifest_path_for(selected_artifact)
         manifest_preview, _preview_errors = _read_manifest_file(
             manifest_path, selected_artifact.name
@@ -2738,7 +2792,7 @@ def rehearse_backup(
             "plaintext_checksum_matches": encryption_info.get("plaintext_checksum_matches"),
             "error_code": encryption_info.get("error_code"),
         }
-        if not verification["valid"]:
+        if not verification["valid"] or not encryption_valid:
             report["restore_result"] = {
                 "status": "not_attempted",
                 "reason": "verification_failed",

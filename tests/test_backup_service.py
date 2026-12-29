@@ -710,3 +710,242 @@ def test_worker_metrics_expose_bounded_backup_events_and_freshness_without_affec
     assert "ognivar_backup_events_total" in rendered
     assert "ognivar_backup_last_success_timestamp_seconds" in rendered
     assert "ognivar_backup_last_run_success" in rendered
+
+
+def test_retention_unexpected_exception_does_not_fail_successful_backup(tmp_path):
+    settings = _settings(tmp_path, retention_apply=True)
+    storage = LocalBackupStorage(tmp_path / "backups")
+    metrics = WorkerMetrics()
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+
+    def exploding_retention(**kwargs):
+        raise RuntimeError("synthetic-secret-retention-marker")
+
+    result = run_scheduled_backup(
+        settings=settings,
+        storage=storage,
+        metrics=metrics,
+        now=now,
+        backup_runner=lambda **kwargs: _success_result(),
+        retention_runner=exploding_retention,
+    )
+    assert result["status"] == "succeeded"
+    assert result["executed"] is True
+    assert result["retention"]["status"] == "failed"
+    assert result["retention"]["error_code"] == "retention_unexpected_error"
+    assert result["retention"]["error_message"] == "Backup retention failed unexpectedly"
+    assert "synthetic-secret-retention-marker" not in json.dumps(result)
+    state = BackupStateStore(settings).read_state()
+    assert state["status"] == "succeeded"
+    assert state["consecutive_failures"] == 0
+    assert state["last_retention"]["status"] == "failed"
+    assert state["last_retention"]["error_code"] == "retention_unexpected_error"
+    assert metrics.backup_events_total.labels(event="retention_failed")._value.get() == 1.0
+    assert metrics.backup_last_run_success._value.get() == 1.0
+
+
+def test_metrics_hydrate_from_persisted_state_on_restart_and_skipped_cycles(tmp_path):
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    settings = _settings(tmp_path, schedule_interval_seconds=3600)
+    store = BackupStateStore(settings)
+    last_success = now - timedelta(seconds=10)
+    state = store.read_state()
+    state.update(
+        {
+            "status": "succeeded",
+            "last_success_at": last_success.isoformat(),
+            "last_attempt_at": last_success.isoformat(),
+            "last_failure_at": None,
+            "consecutive_failures": 0,
+            "last_duration_seconds": 2.5,
+        }
+    )
+    store.write_state(state)
+    metrics = WorkerMetrics()
+    result = run_scheduled_backup(
+        settings=settings,
+        storage=LocalBackupStorage(tmp_path / "backups"),
+        metrics=metrics,
+        now=now,
+        backup_runner=lambda **kwargs: (_ for _ in ()).throw(AssertionError("not due")),
+    )
+    assert result["status"] == "skipped"
+    assert metrics.backup_enabled._value.get() == 1.0
+    assert metrics.backup_schedule_interval_seconds._value.get() == 3600.0
+    assert metrics.backup_last_success_timestamp_seconds._value.get() == last_success.timestamp()
+    assert metrics.backup_last_attempt_timestamp_seconds._value.get() == last_success.timestamp()
+    assert metrics.backup_last_failure_timestamp_seconds._value.get() == 0.0
+    assert metrics.backup_consecutive_failures._value.get() == 0.0
+    assert metrics.backup_last_duration_seconds._value.get() == 2.5
+    assert metrics.backup_last_run_success._value.get() == 1.0
+
+    failed_settings = _settings(tmp_path / "failed", schedule_interval_seconds=3600)
+    failed_store = BackupStateStore(failed_settings)
+    failed_state = failed_store.read_state()
+    last_failure = now - timedelta(hours=2)
+    failed_state.update(
+        {
+            "status": "failed",
+            "last_success_at": (now - timedelta(days=1)).isoformat(),
+            "last_attempt_at": last_failure.isoformat(),
+            "last_failure_at": last_failure.isoformat(),
+            "consecutive_failures": 2,
+            "last_duration_seconds": 3.5,
+        }
+    )
+    failed_store.write_state(failed_state)
+    external_lock = BackupExecutionLock(failed_settings)
+    assert external_lock.acquire() is True
+    try:
+        failed_metrics = WorkerMetrics()
+        locked = run_scheduled_backup(
+            settings=failed_settings,
+            storage=LocalBackupStorage(tmp_path / "failed" / "backups"),
+            metrics=failed_metrics,
+            now=now,
+            backup_runner=lambda **kwargs: (_ for _ in ()).throw(AssertionError("locked")),
+        )
+    finally:
+        external_lock.release()
+    assert locked["status"] == "locked"
+    assert failed_metrics.backup_enabled._value.get() == 1.0
+    assert (
+        failed_metrics.backup_last_success_timestamp_seconds._value.get()
+        == (now - timedelta(days=1)).timestamp()
+    )
+    assert (
+        failed_metrics.backup_last_failure_timestamp_seconds._value.get()
+        == last_failure.timestamp()
+    )
+    assert failed_metrics.backup_consecutive_failures._value.get() == 2.0
+    assert failed_metrics.backup_last_duration_seconds._value.get() == 3.5
+    assert failed_metrics.backup_last_run_success._value.get() == 0.0
+
+
+def test_production_completion_and_failure_timestamps_reflect_actual_end(tmp_path):
+    settings = _settings(tmp_path, schedule_interval_seconds=1)
+    metrics = WorkerMetrics()
+    started_before = datetime.now(UTC)
+
+    def slow_success(**kwargs):
+        time.sleep(0.05)
+        return _success_result()
+
+    result = run_scheduled_backup(
+        settings=settings,
+        storage=LocalBackupStorage(tmp_path / "backups"),
+        metrics=metrics,
+        backup_runner=slow_success,
+    )
+    assert result["status"] == "succeeded"
+    completed_at = metrics.backup_last_success_timestamp_seconds._value.get()
+    assert completed_at > started_before.timestamp()
+    state = BackupStateStore(settings).read_state()
+    assert datetime.fromisoformat(state["last_success_at"]) > started_before
+
+    failure_settings = _settings(tmp_path / "failure", schedule_interval_seconds=1)
+    failure_metrics = WorkerMetrics()
+    failure_started = datetime.now(UTC)
+
+    def slow_failure(**kwargs):
+        time.sleep(0.05)
+        raise BackupError("pg_dump_failed", "pg_dump failed")
+
+    failed = run_scheduled_backup(
+        settings=failure_settings,
+        storage=LocalBackupStorage(tmp_path / "failure" / "backups"),
+        metrics=failure_metrics,
+        backup_runner=slow_failure,
+    )
+    assert failed["status"] == "failed"
+    assert failure_metrics.backup_last_failure_timestamp_seconds._value.get() > (
+        failure_started.timestamp()
+    )
+    failed_state = BackupStateStore(failure_settings).read_state()
+    assert datetime.fromisoformat(failed_state["last_failure_at"]) > failure_started
+
+
+def test_internally_built_storage_is_closed_and_caller_storage_is_not(tmp_path, monkeypatch):
+    class ClosableStorage(LocalBackupStorage):
+        def __init__(self, directory):
+            super().__init__(directory)
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    created: list[ClosableStorage] = []
+
+    def build(settings):
+        storage = ClosableStorage(settings.effective_state_dir.parent / "backups")
+        created.append(storage)
+        return storage
+
+    monkeypatch.setattr(backup_service, "build_backup_storage", build)
+    settings = _settings(tmp_path, schedule_interval_seconds=1)
+    metrics = WorkerMetrics()
+    success = run_scheduled_backup(
+        settings=settings,
+        metrics=metrics,
+        backup_runner=lambda **kwargs: _success_result(),
+    )
+    assert success["status"] == "succeeded"
+    assert created[-1].closed is True
+
+    failure_settings = _settings(tmp_path / "failure", schedule_interval_seconds=1)
+    failure = run_scheduled_backup(
+        settings=failure_settings,
+        metrics=WorkerMetrics(),
+        backup_runner=lambda **kwargs: (_ for _ in ()).throw(
+            BackupError("pg_dump_failed", "pg_dump failed")
+        ),
+    )
+    assert failure["status"] == "failed"
+    assert created[-1].closed is True
+
+    caller_storage = ClosableStorage(tmp_path / "caller-backups")
+    caller_result = run_scheduled_backup(
+        settings=_settings(tmp_path / "caller", schedule_interval_seconds=1),
+        storage=caller_storage,
+        metrics=WorkerMetrics(),
+        backup_runner=lambda **kwargs: _success_result(),
+    )
+    assert caller_result["status"] == "succeeded"
+    assert caller_storage.closed is False
+
+
+def test_scheduler_config_failure_events_back_off_until_config_changes(monkeypatch):
+    metrics = WorkerMetrics()
+    monkeypatch.setenv("OGNIVAR_BACKUP_STORAGE_BACKEND", "s3")
+    for name in (
+        "OGNIVAR_BACKUP_S3_ENDPOINT",
+        "OGNIVAR_BACKUP_S3_BUCKET",
+        "OGNIVAR_BACKUP_S3_ACCESS_KEY",
+        "OGNIVAR_BACKUP_S3_SECRET_KEY",
+        "OGNIVAR_BACKUP_ENCRYPTION_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    first = run_backup_scheduler_cycle(None, metrics)
+    assert first["status"] == "failed"
+    assert first["error_code"] == "invalid_backup_configuration"
+    assert first["throttled"] is False
+    assert metrics.backup_events_total.labels(event="scheduling_failed")._value.get() == 1.0
+
+    second = run_backup_scheduler_cycle(None, metrics)
+    assert second["status"] == "failed"
+    assert second["error_code"] == "invalid_backup_configuration"
+    assert second["throttled"] is True
+    assert second["suppressed_failure_count"] == 1
+    assert metrics.backup_events_total.labels(event="scheduling_failed")._value.get() == 1.0
+
+    monkeypatch.setenv("OGNIVAR_BACKUP_STORAGE_BACKEND", "local")
+    monkeypatch.setenv("OGNIVAR_BACKUP_SCHEDULE_ENABLED", "false")
+    recovered = run_backup_scheduler_cycle(None, metrics)
+    assert recovered["status"] == "disabled"
+    assert metrics.backup_enabled._value.get() == 0.0
+
+    monkeypatch.setenv("OGNIVAR_BACKUP_STORAGE_BACKEND", "s3")
+    failed_again = run_backup_scheduler_cycle(None, metrics)
+    assert failed_again["status"] == "failed"
+    assert failed_again["throttled"] is False
+    assert metrics.backup_events_total.labels(event="scheduling_failed")._value.get() == 2.0

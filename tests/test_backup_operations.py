@@ -527,6 +527,129 @@ def test_retention_does_not_delete_backups_created_during_the_run(tmp_path):
     assert result["deleted_artifacts"] == ["ognivar-backup-20250101T000000Z-aaaaaaaaaaaa.dump"]
 
 
+def test_retention_preserves_backup_when_manifest_or_content_changes_before_delete(tmp_path):
+    directory = tmp_path / "backups"
+    old, old_manifest = _write_plain_pair(
+        directory,
+        name="ognivar-backup-20250101T000000Z-aaaaaaaaaaaa.dump",
+        created_at="2025-01-01T00:00:00Z",
+    )
+    _write_plain_pair(
+        directory,
+        name="ognivar-backup-20260101T000000Z-bbbbbbbbbbbb.dump",
+        created_at="2026-01-01T00:00:00Z",
+    )
+
+    class ManifestRewritingStorage(LocalBackupStorage):
+        def verify_published(self, *args, **kwargs):
+            original = old_manifest.read_text(encoding="utf-8")
+            old_manifest.write_text(
+                original.replace('"tool_version":"7.8.0"', '"tool_version":"7.8.1"'),
+                encoding="utf-8",
+            )
+            return super().verify_published(*args, **kwargs)
+
+    with pytest.raises(BackupError) as exc_info:
+        run_retention(
+            storage=ManifestRewritingStorage(directory),
+            apply=True,
+            keep_newest=1,
+            min_age_hours=0,
+            now=datetime(2026, 6, 1, tzinfo=UTC),
+        )
+    assert exc_info.value.code == "retention_failed"
+    assert exc_info.value.details["errors"][-1]["code"] == "retention_object_changed"
+    assert exc_info.value.details["protected"][-1] == {
+        "artifact_name": old.name,
+        "reason": "changed_before_delete",
+    }
+    assert old.exists()
+    assert old_manifest.exists()
+
+    content_dir = tmp_path / "content-backups"
+    corruptible, corruptible_manifest = _write_plain_pair(
+        content_dir,
+        name="ognivar-backup-20250101T000000Z-cccccccccccc.dump",
+        created_at="2025-01-01T00:00:00Z",
+    )
+    _write_plain_pair(
+        content_dir,
+        name="ognivar-backup-20260101T000000Z-dddddddddddd.dump",
+        created_at="2026-01-01T00:00:00Z",
+    )
+
+    class ArtifactRewritingStorage(LocalBackupStorage):
+        def verify_published(self, *args, **kwargs):
+            payload = bytearray(corruptible.read_bytes())
+            payload[0] ^= 0xFF
+            corruptible.write_bytes(bytes(payload))
+            return super().verify_published(*args, **kwargs)
+
+    with pytest.raises(BackupError) as exc_info:
+        run_retention(
+            storage=ArtifactRewritingStorage(content_dir),
+            apply=True,
+            keep_newest=1,
+            min_age_hours=0,
+            now=datetime(2026, 6, 1, tzinfo=UTC),
+        )
+    assert exc_info.value.code == "retention_failed"
+    assert exc_info.value.details["errors"][-1]["code"] == "retention_object_changed"
+    assert exc_info.value.details["protected"][-1] == {
+        "artifact_name": corruptible.name,
+        "reason": "changed_before_delete",
+    }
+    assert corruptible.exists()
+    assert corruptible_manifest.exists()
+
+
+def test_backup_selection_propagates_storage_errors_and_sorts_utc_timestamps(tmp_path):
+    directory = tmp_path / "backups"
+    _write_plain_pair(
+        directory,
+        name="ognivar-backup-20260101T010000Z-aaaaaaaaaaaa.dump",
+        created_at="2026-01-01T01:00:00+05:00",
+    )
+    later_utc, _ = _write_plain_pair(
+        directory,
+        name="ognivar-backup-20260101T000000Z-bbbbbbbbbbbb.dump",
+        created_at="2026-01-01T00:00:00Z",
+    )
+    settings = BackupSettings(backup_dir=str(directory))
+    assert (
+        backup._select_latest_eligible_backup(LocalBackupStorage(directory), settings, None)
+        == later_utc.name
+    )
+
+    class FailingStorage(LocalBackupStorage):
+        def __init__(self, path: Path, *, code: str, fail_manifest: bool) -> None:
+            super().__init__(path)
+            self.code = code
+            self.fail_manifest = fail_manifest
+
+        def read_manifest_bytes(self, name):
+            if self.fail_manifest:
+                raise BackupError(self.code, "simulated storage failure")
+            return super().read_manifest_bytes(name)
+
+        def artifact_metadata(self, name):
+            if not self.fail_manifest:
+                raise BackupError(self.code, "simulated storage failure")
+            return super().artifact_metadata(name)
+
+    for code in ("backup_storage_unavailable", "backup_storage_access_denied"):
+        with pytest.raises(BackupError) as exc_info:
+            backup._select_latest_eligible_backup(
+                FailingStorage(directory, code=code, fail_manifest=True), settings, None
+            )
+        assert exc_info.value.code == code
+        with pytest.raises(BackupError) as exc_info:
+            backup._select_latest_eligible_backup(
+                FailingStorage(directory, code=code, fail_manifest=False), settings, None
+            )
+        assert exc_info.value.code == code
+
+
 def test_rehearsal_success_report_fields_and_report_file_are_safe(tmp_path, monkeypatch):
     _fake_tools(monkeypatch)
     directory = tmp_path / "backups"

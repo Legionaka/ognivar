@@ -141,8 +141,16 @@ def _strict_int(
     return value
 
 
+def _is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_integer(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _validate_local_directory(raw_value: str) -> str:
-    if not raw_value or not raw_value.strip():
+    if not isinstance(raw_value, str) or not raw_value.strip():
         raise BackupError("invalid_backup_configuration", "OGNIVAR_BACKUP_DIR must not be empty")
     if any(character in raw_value for character in ("\x00", "\n", "\r")):
         raise BackupError(
@@ -152,7 +160,7 @@ def _validate_local_directory(raw_value: str) -> str:
 
 
 def _validate_s3_endpoint(raw_value: str) -> str:
-    if not raw_value:
+    if not isinstance(raw_value, str) or not raw_value:
         raise BackupError(
             "invalid_backup_configuration",
             "OGNIVAR_BACKUP_S3_ENDPOINT is required for the s3 storage backend",
@@ -191,7 +199,7 @@ def _validate_s3_endpoint(raw_value: str) -> str:
 
 
 def _validate_s3_bucket(raw_value: str) -> str:
-    if not raw_value or not _BUCKET_RE.fullmatch(raw_value):
+    if not isinstance(raw_value, str) or not raw_value or not _BUCKET_RE.fullmatch(raw_value):
         raise BackupError(
             "invalid_backup_configuration",
             "OGNIVAR_BACKUP_S3_BUCKET must be a valid S3-compatible bucket name",
@@ -205,7 +213,7 @@ def _validate_s3_bucket(raw_value: str) -> str:
 
 
 def _validate_s3_region(raw_value: str) -> str:
-    if not raw_value or not _REGION_RE.fullmatch(raw_value):
+    if not isinstance(raw_value, str) or not raw_value or not _REGION_RE.fullmatch(raw_value):
         raise BackupError(
             "invalid_backup_configuration",
             "OGNIVAR_BACKUP_S3_REGION must be a valid region identifier",
@@ -214,6 +222,11 @@ def _validate_s3_region(raw_value: str) -> str:
 
 
 def _validate_s3_prefix(raw_value: str) -> str:
+    if not isinstance(raw_value, str):
+        raise BackupError(
+            "invalid_backup_configuration",
+            "OGNIVAR_BACKUP_S3_PREFIX must be a string",
+        )
     normalized = raw_value.strip().strip("/")
     if not normalized:
         return ""
@@ -228,7 +241,7 @@ def _validate_s3_prefix(raw_value: str) -> str:
 
 
 def _validate_source_env(raw_value: str) -> str:
-    if not raw_value or not _ENV_NAME_RE.fullmatch(raw_value):
+    if not isinstance(raw_value, str) or not raw_value or not _ENV_NAME_RE.fullmatch(raw_value):
         raise BackupError(
             "invalid_backup_configuration",
             "OGNIVAR_BACKUP_SOURCE_ENV must be an environment variable name",
@@ -237,7 +250,9 @@ def _validate_source_env(raw_value: str) -> str:
 
 
 def validate_backup_settings(settings: BackupSettings) -> BackupSettings:
-    if settings.storage_backend not in BACKUP_BACKENDS:
+    if not isinstance(settings.storage_backend, str) or settings.storage_backend not in (
+        BACKUP_BACKENDS
+    ):
         raise BackupError(
             "invalid_backup_configuration",
             "OGNIVAR_BACKUP_STORAGE_BACKEND must be one of: local, s3",
@@ -249,24 +264,33 @@ def validate_backup_settings(settings: BackupSettings) -> BackupSettings:
         _validate_s3_bucket(settings.s3_bucket)
         _validate_s3_region(settings.s3_region)
         _validate_s3_prefix(settings.s3_prefix)
+        credential_values = (
+            settings.s3_access_key,
+            settings.s3_secret_key,
+            settings.s3_session_token,
+        )
+        if not isinstance(settings.s3_access_key, str) or not isinstance(
+            settings.s3_secret_key, str
+        ):
+            raise BackupError(
+                "invalid_backup_configuration",
+                "S3 access key and secret key are required for the s3 storage backend",
+            )
         if not settings.s3_access_key or not settings.s3_secret_key:
             raise BackupError(
                 "invalid_backup_configuration",
                 "S3 access key and secret key are required for the s3 storage backend",
             )
         if any(
-            any(character in value for character in ("\x00", "\n", "\r"))
-            for value in (
-                settings.s3_access_key,
-                settings.s3_secret_key,
-                settings.s3_session_token,
-            )
+            not isinstance(value, str)
+            or any(character in value for character in ("\x00", "\n", "\r"))
+            for value in credential_values
         ):
             raise BackupError(
                 "invalid_backup_configuration",
                 "S3 credentials contain invalid characters",
             )
-        if not settings.encryption_key:
+        if not isinstance(settings.encryption_key, str) or not settings.encryption_key:
             raise BackupError(
                 "backup_encryption_required_for_object_storage",
                 "Backup encryption is required before uploading to object storage",
@@ -277,33 +301,57 @@ def validate_backup_settings(settings: BackupSettings) -> BackupSettings:
             "backup_encryption_key_missing",
             "OGNIVAR_BACKUP_ENCRYPTION_KEY is required when backup encryption is required",
         )
-    if settings.schedule_interval_seconds < 1:
+    if not _is_integer(settings.schedule_interval_seconds) or not (
+        1 <= settings.schedule_interval_seconds <= 604800
+    ):
         raise BackupError(
             "invalid_backup_configuration",
-            "Backup schedule interval must be at least one second",
+            "Backup schedule interval must be between 1 and 604800 seconds",
         )
-    if settings.retention_keep_newest < 1:
+    if not _is_integer(settings.retention_keep_newest) or not (
+        1 <= settings.retention_keep_newest <= 1000
+    ):
         raise BackupError(
             "invalid_backup_configuration",
-            "Backup retention keep_newest must be at least 1",
+            "Backup retention keep_newest must be between 1 and 1000",
         )
-    if not math.isfinite(settings.retention_min_age_hours) or settings.retention_min_age_hours < 0:
+    if (
+        not _is_number(settings.retention_min_age_hours)
+        or not math.isfinite(settings.retention_min_age_hours)
+        or not 0 <= settings.retention_min_age_hours <= 87600
+    ):
         raise BackupError(
             "invalid_backup_configuration",
-            "Backup retention min_age_hours must be zero or greater",
+            "Backup retention min_age_hours must be between 0 and 87600",
         )
-    if not math.isfinite(settings.create_timeout_seconds) or not (
-        0 < settings.create_timeout_seconds <= 3600
+    if (
+        not _is_number(settings.s3_timeout_seconds)
+        or not math.isfinite(settings.s3_timeout_seconds)
+        or not 0 < settings.s3_timeout_seconds <= 600
+    ):
+        raise BackupError(
+            "invalid_backup_configuration",
+            "OGNIVAR_BACKUP_S3_TIMEOUT_SECONDS must be greater than 0 and at most 600",
+        )
+    if (
+        not _is_number(settings.create_timeout_seconds)
+        or not math.isfinite(settings.create_timeout_seconds)
+        or not 0 < settings.create_timeout_seconds <= 3600
     ):
         raise BackupError(
             "invalid_backup_configuration",
             "OGNIVAR_BACKUP_TIMEOUT_SECONDS must be greater than 0 and at most 3600",
         )
-    if settings.alert_cooldown_seconds < 0:
+    if not _is_integer(settings.alert_cooldown_seconds) or not (
+        0 <= settings.alert_cooldown_seconds <= 86400
+    ):
         raise BackupError(
-            "invalid_backup_configuration", "Backup alert cooldown must be zero or greater"
+            "invalid_backup_configuration",
+            "Backup alert cooldown must be between 0 and 86400 seconds",
         )
-    if any(character in settings.state_dir for character in ("\x00", "\n", "\r")):
+    if not isinstance(settings.state_dir, str) or any(
+        character in settings.state_dir for character in ("\x00", "\n", "\r")
+    ):
         raise BackupError(
             "invalid_backup_configuration", "OGNIVAR_BACKUP_STATE_DIR contains invalid characters"
         )

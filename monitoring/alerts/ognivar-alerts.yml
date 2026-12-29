@@ -263,11 +263,11 @@ groups:
           runbook: "docs/operations-runbook.md#backup-retention-failures"
 
       - alert: OgnivarBackupSecurityOrStorageFailures
-        expr: increase(ognivar_backup_events_total{event=~"verification_failed|upload_failed|encryption_failed|decryption_failed|storage_unavailable|recovery_validation_failed"}[15m]) > 0
+        expr: increase(ognivar_backup_events_total{event=~"verification_failed|upload_failed|encryption_failed|decryption_failed|storage_unavailable|recovery_validation_failed|scheduling_failed"}[15m]) > 0
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "OGNIVAR backup event {{ $labels.event }} detected on {{ $labels.instance }}"
-          description: "Worker {{ $labels.instance }} recorded backup event {{ $labels.event }} within the last 15 minutes; inspect sanitized backup logs and verification status."
+          description: "Worker {{ $labels.instance }} recorded backup security, storage, or scheduling event {{ $labels.event }} within the last 15 minutes; inspect sanitized backup logs and verification status."
           runbook: "docs/operations-runbook.md#backup-failures"

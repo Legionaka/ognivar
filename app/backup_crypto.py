@@ -176,6 +176,12 @@ def inspect_encrypted_header(encrypted_path: str | Path) -> dict[str, Any]:
                     "backup_encryption_invalid_format",
                     "Backup encryption header is malformed",
                 )
+            handle.seek(0)
+            header_bytes = handle.read(header_size)
+            if len(header_bytes) != header_size:
+                raise BackupError(
+                    "artifact_unreadable", "Encrypted backup artifact could not be read"
+                )
     except OSError:
         raise BackupError(
             "artifact_unreadable", "Encrypted backup artifact could not be read"
@@ -200,13 +206,8 @@ def inspect_encrypted_header(encrypted_path: str | Path) -> dict[str, Any]:
         "plaintext_size": header["plaintext_size"],
         "plaintext_sha256": header["plaintext_sha256"],
         "header_size": header_size,
-        "header_bytes": handle_header_bytes(encrypted_path, header_size),
+        "header_bytes": header_bytes,
     }
-
-
-def handle_header_bytes(path: str | Path, header_size: int) -> bytes:
-    with Path(path).open("rb") as handle:
-        return handle.read(header_size)
 
 
 def _validate_header(header: dict[str, Any]) -> None:
@@ -269,19 +270,6 @@ def _chunk_aad(header_bytes: bytes, chunk_index: int, *, final: bool) -> bytes:
     return header_bytes + struct.pack(">Q", chunk_index) + (b"\x01" if final else b"\x00")
 
 
-def _fsync_path(path: Path) -> None:
-    try:
-        descriptor = os.open(path, os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(descriptor)
-    except OSError:
-        pass
-    finally:
-        os.close(descriptor)
-
-
 def encrypt_backup_file(
     source_path: str | Path,
     destination_path: str | Path,
@@ -300,7 +288,12 @@ def encrypt_backup_file(
         raise BackupError(
             "artifact_exists", "Refusing to overwrite an existing encrypted staging artifact"
         )
-    plaintext_sha256, plaintext_size = _sha256_and_size(source)
+    try:
+        plaintext_sha256, plaintext_size = _sha256_and_size(source)
+    except OSError:
+        raise BackupError(
+            "backup_staging_unreadable", "Backup staging artifact could not be read"
+        ) from None
     chunk_count = max(1, (plaintext_size + chunk_size - 1) // chunk_size)
     header = {
         "format": ENCRYPTION_FORMAT,
@@ -346,6 +339,15 @@ def encrypt_backup_file(
             output_handle.flush()
             os.fsync(output_handle.fileno())
         os.chmod(destination, 0o600)
+    except OSError:
+        try:
+            if destination.exists() or destination.is_symlink():
+                destination.unlink()
+        except OSError:
+            pass
+        raise BackupError(
+            "backup_staging_unreadable", "Backup staging artifact could not be read"
+        ) from None
     except BaseException:
         try:
             if destination.exists() or destination.is_symlink():
@@ -353,7 +355,17 @@ def encrypt_backup_file(
         except OSError:
             pass
         raise
-    encrypted_sha256, encrypted_size = _sha256_and_size(destination)
+    try:
+        encrypted_sha256, encrypted_size = _sha256_and_size(destination)
+    except OSError:
+        try:
+            if destination.exists() or destination.is_symlink():
+                destination.unlink()
+        except OSError:
+            pass
+        raise BackupError(
+            "backup_encryption_failed", "Encrypted staging artifact could not be verified"
+        ) from None
     return {
         "encryption_format": ENCRYPTION_FORMAT,
         "encryption_cipher": ENCRYPTION_CIPHER,
@@ -471,6 +483,17 @@ def decrypt_backup_file(
             output_handle.flush()
             os.fsync(output_handle.fileno())
         os.chmod(destination, 0o600)
+    except OSError:
+        try:
+            if destination.exists() or destination.is_symlink():
+                destination.unlink()
+        except OSError:
+            pass
+        raise BackupError(
+            "artifact_unreadable",
+            "Encrypted backup artifact could not be read",
+            exit_code=EXIT_VERIFY_FAILED,
+        ) from None
     except BaseException:
         try:
             if destination.exists() or destination.is_symlink():

@@ -349,11 +349,35 @@ tests:
               event: verification_failed
             exp_annotations:
               summary: "OGNIVAR backup event verification_failed detected on worker:9101"
-              description: "Worker worker:9101 recorded backup event verification_failed within the last 15 minutes; inspect sanitized backup logs and verification status."
+              description: "Worker worker:9101 recorded backup security, storage, or scheduling event verification_failed within the last 15 minutes; inspect sanitized backup logs and verification status."
               runbook: "docs/operations-runbook.md#backup-failures"
       - eval_time: 25m
         alertname: OgnivarBackupRetentionFailures
         exp_alerts: []
+      - eval_time: 25m
+        alertname: OgnivarBackupSecurityOrStorageFailures
+        exp_alerts: []
+
+  # 9. Backup scheduling/configuration failure events alert after the 5m window.
+  - interval: 1m
+    input_series:
+      - series: 'ognivar_backup_events_total{instance="worker-config:9101",event="scheduling_failed"}'
+        values: '0x2 1x25'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: OgnivarBackupSecurityOrStorageFailures
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: OgnivarBackupSecurityOrStorageFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: worker-config:9101
+              event: scheduling_failed
+            exp_annotations:
+              summary: "OGNIVAR backup event scheduling_failed detected on worker-config:9101"
+              description: "Worker worker-config:9101 recorded backup security, storage, or scheduling event scheduling_failed within the last 15 minutes; inspect sanitized backup logs and verification status."
+              runbook: "docs/operations-runbook.md#backup-failures"
       - eval_time: 25m
         alertname: OgnivarBackupSecurityOrStorageFailures
         exp_alerts: []

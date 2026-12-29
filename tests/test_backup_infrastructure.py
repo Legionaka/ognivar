@@ -367,6 +367,20 @@ def test_backup_settings_validation_rejects_unsafe_or_incomplete_configuration(
             "invalid_backup_configuration",
         ),
         (BackupSettings(source_env="BAD-NAME"), "invalid_backup_configuration"),
+        (BackupSettings(schedule_interval_seconds=604801), "invalid_backup_configuration"),
+        (BackupSettings(retention_keep_newest=1001), "invalid_backup_configuration"),
+        (BackupSettings(retention_min_age_hours=87601), "invalid_backup_configuration"),
+        (BackupSettings(retention_min_age_hours=float("nan")), "invalid_backup_configuration"),
+        (BackupSettings(create_timeout_seconds=3601), "invalid_backup_configuration"),
+        (BackupSettings(s3_timeout_seconds=0), "invalid_backup_configuration"),
+        (BackupSettings(s3_timeout_seconds=601), "invalid_backup_configuration"),
+        (BackupSettings(s3_timeout_seconds=float("inf")), "invalid_backup_configuration"),
+        (BackupSettings(alert_cooldown_seconds=-1), "invalid_backup_configuration"),
+        (BackupSettings(alert_cooldown_seconds=86401), "invalid_backup_configuration"),
+        (BackupSettings(schedule_interval_seconds=True), "invalid_backup_configuration"),
+        (BackupSettings(retention_keep_newest="3"), "invalid_backup_configuration"),
+        (BackupSettings(backup_dir=None), "invalid_backup_configuration"),
+        (BackupSettings(state_dir=None), "invalid_backup_configuration"),
     ]
     for settings, expected_code in cases:
         if expected_code is None:
@@ -491,6 +505,43 @@ def test_local_storage_publish_rollback_overwrite_and_symlink_protection(tmp_pat
     assert target.exists()
 
 
+def test_local_storage_rejects_symlinked_backup_root_for_all_operations(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("Symlinks are not available in this environment.")
+    name = "ognivar-backup-20260101T000000Z-abcdabcdabcd.dump"
+    manifest_name = manifest_name_for(name)
+    (real / name).write_bytes(b"payload")
+    (real / manifest_name).write_bytes(b'{"manifest":true}')
+    storage = LocalBackupStorage(link)
+    operations = (
+        lambda: storage.target_exists(name, manifest_name),
+        lambda: storage.read_manifest_bytes(manifest_name),
+        lambda: storage.artifact_metadata(name),
+        lambda: storage.local_artifact_path(name),
+        lambda: storage.download_artifact(name, tmp_path / "copy.dump"),
+        lambda: storage.download_manifest(manifest_name, tmp_path / "copy.manifest.json"),
+        lambda: storage.delete_object(name),
+        lambda: storage.verify_published(
+            name,
+            manifest_name,
+            expected_artifact_sha256=hashlib.sha256(b"payload").hexdigest(),
+            expected_artifact_byte_size=7,
+        ),
+    )
+    for operation in operations:
+        with pytest.raises(BackupError) as exc_info:
+            operation()
+        assert exc_info.value.code == "backup_directory_symlink_rejected"
+    assert (real / name).exists()
+    assert not (tmp_path / "copy.dump").exists()
+    assert not (tmp_path / "copy.manifest.json").exists()
+
+
 class FakeS3:
     def __init__(self, *, page_size: int = 1000) -> None:
         self.objects: dict[str, bytes] = {}
@@ -503,6 +554,7 @@ class FakeS3:
         self.put_calls = 0
         self.page_size = page_size
         self.corrupt_etag = False
+        self.etag_override: str | None = None
         self.omit_headers: set[str] = set()
 
     @staticmethod
@@ -529,7 +581,11 @@ class FakeS3:
             data = self.objects[path]
             response_headers = {
                 "content-length": str(len(data)),
-                "etag": '"' + ("0" * 32 if self.corrupt_etag else self._md5(data)) + '"',
+                "etag": (
+                    self.etag_override
+                    if self.etag_override is not None
+                    else '"' + ("0" * 32 if self.corrupt_etag else self._md5(data)) + '"'
+                ),
                 "x-amz-checksum-sha256": base64.b64encode(hashlib.sha256(data).digest()).decode(),
             }
             return 200, response_headers, b""
@@ -539,7 +595,11 @@ class FakeS3:
             data = self.objects[path]
             response_headers = {
                 "content-length": str(len(data)),
-                "etag": '"' + ("0" * 32 if self.corrupt_etag else self._md5(data)) + '"',
+                "etag": (
+                    self.etag_override
+                    if self.etag_override is not None
+                    else '"' + ("0" * 32 if self.corrupt_etag else self._md5(data)) + '"'
+                ),
                 "x-amz-checksum-sha256": base64.b64encode(hashlib.sha256(data).digest()).decode(),
             }
             for name in self.omit_headers:
@@ -754,6 +814,100 @@ def test_s3_compatible_storage_sanitizes_errors_and_validates_manifest_size(tmp_
             "ognivar-backup-20260101T000000Z-aaaaaaaaaaaa.dump.manifest.json"
         )
     assert exc_info.value.code == "manifest_too_large"
+
+
+def test_s3_verification_fails_closed_and_reads_back_for_opaque_etags(tmp_path):
+    settings = _s3_settings()
+    fake = FakeS3()
+    storage = S3CompatibleStorage(settings, transport=fake)
+    artifact = tmp_path / "artifact.dump"
+    manifest = tmp_path / "artifact.manifest.json"
+    artifact.write_bytes(b"encrypted synthetic backup bytes" * 10)
+    manifest.write_bytes(b'{"manifest":true}')
+    name = "ognivar-backup-20260101T000001Z-aaaaaaaaaaaa.dump"
+    manifest_name = manifest_name_for(name)
+    artifact_sha = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    artifact_md5 = hashlib.md5(artifact.read_bytes(), usedforsecurity=False).hexdigest()
+    manifest_md5 = hashlib.md5(manifest.read_bytes(), usedforsecurity=False).hexdigest()
+    storage.publish_pair(
+        artifact,
+        manifest,
+        name,
+        manifest_name,
+        expected_artifact_sha256=artifact_sha,
+        expected_artifact_byte_size=artifact.stat().st_size,
+    )
+    fake.etag_override = '"0123456789abcdef-2"'
+    fake.omit_headers = {"x-amz-checksum-sha256"}
+    readback = storage.verify_published(
+        name,
+        manifest_name,
+        expected_artifact_sha256=artifact_sha,
+        expected_artifact_byte_size=artifact.stat().st_size,
+        expected_manifest_byte_size=manifest.stat().st_size,
+        expected_manifest_md5=manifest_md5,
+        expected_artifact_md5=artifact_md5,
+    )
+    assert readback["valid"] is True
+    assert readback["artifact_sha256_verified"] is True
+    assert readback["checksum_verified"] is True
+    assert readback["method"] == "head_object_metadata_with_readback"
+
+    retention_check = storage.verify_published(
+        name,
+        manifest_name,
+        expected_artifact_sha256=artifact_sha,
+        expected_artifact_byte_size=artifact.stat().st_size,
+    )
+    assert retention_check["valid"] is True
+    assert retention_check["artifact_sha256_verified"] is True
+
+    object_path = f"/ognivar-test-bucket/ognivar/{name}"
+    original_bytes = fake.objects[object_path]
+    corrupted = bytearray(original_bytes)
+    corrupted[0] ^= 0xFF
+    fake.objects[object_path] = bytes(corrupted)
+    changed = storage.verify_published(
+        name,
+        manifest_name,
+        expected_artifact_sha256=artifact_sha,
+        expected_artifact_byte_size=artifact.stat().st_size,
+    )
+    assert changed["valid"] is False
+    assert changed["artifact_sha256_verified"] is False
+    assert changed["checksum_verified"] is False
+    fake.objects[object_path] = original_bytes
+
+    manifest_path = f"/ognivar-test-bucket/ognivar/{manifest_name}"
+    fake.objects[manifest_path] = b'{"manifest":false}'
+    changed_manifest = storage.verify_published(
+        name,
+        manifest_name,
+        expected_artifact_sha256=artifact_sha,
+        expected_artifact_byte_size=artifact.stat().st_size,
+        expected_manifest_byte_size=manifest.stat().st_size,
+        expected_manifest_md5=manifest_md5,
+        expected_artifact_md5=artifact_md5,
+    )
+    assert changed_manifest["valid"] is False
+    assert changed_manifest["manifest_checksum_ok"] is False
+    fake.objects[manifest_path] = manifest.read_bytes()
+
+    fake.omit_headers = set()
+    fake.etag_override = None
+    wrong_sha = "0" * 64
+    mismatch = storage.verify_published(
+        name,
+        manifest_name,
+        expected_artifact_sha256=wrong_sha,
+        expected_artifact_byte_size=artifact.stat().st_size,
+        expected_manifest_byte_size=manifest.stat().st_size,
+        expected_manifest_md5=manifest_md5,
+        expected_artifact_md5=artifact_md5,
+    )
+    assert mismatch["valid"] is False
+    assert mismatch["artifact_sha256_verified"] is False
+    assert mismatch["checksum_verified"] is False
 
 
 def test_s3_build_storage_requires_configuration_and_local_is_default(tmp_path):

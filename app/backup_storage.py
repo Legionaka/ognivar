@@ -233,6 +233,10 @@ class LocalBackupStorage(BackupStorage):
 
     def _safe_path(self, name: str, *, manifest_allowed: bool = True) -> Path:
         validated = validate_object_name(name, manifest_allowed=manifest_allowed)
+        if self.directory.is_symlink():
+            raise BackupError(
+                "backup_directory_symlink_rejected", "Backup directory must not be a symlink"
+            )
         root = self.directory.resolve()
         candidate = (root / validated).resolve(strict=False)
         if candidate.parent != root or candidate.name != validated:
@@ -843,6 +847,11 @@ class S3CompatibleStorage(BackupStorage):
             raise BackupError(
                 "temp_file_unavailable", "Could not write downloaded backup manifest"
             ) from None
+        except BaseException:
+            if descriptor is not None:
+                os.close(descriptor)
+            _unlink_quietly(destination_path)
+            raise
 
     def list_entries(self) -> list[StorageEntry]:
         entries: list[StorageEntry] = []
@@ -951,34 +960,86 @@ class S3CompatibleStorage(BackupStorage):
             if expected_manifest_byte_size is not None
             else manifest_size is not None and manifest_size > 0
         )
+        expected_artifact_sha = (
+            expected_artifact_sha256.strip().lower()
+            if isinstance(expected_artifact_sha256, str)
+            else ""
+        )
+        expected_artifact_md5_normalized = (
+            expected_artifact_md5.strip().lower()
+            if isinstance(expected_artifact_md5, str) and expected_artifact_md5
+            else ""
+        )
+        expected_manifest_md5_normalized = (
+            expected_manifest_md5.strip().lower()
+            if isinstance(expected_manifest_md5, str) and expected_manifest_md5
+            else ""
+        )
+        method = "head_object_metadata"
         checksum_verified = False
+        artifact_sha256_verified = False
+        artifact_content_verified = False
+        content_mismatch = False
         artifact_etag = artifact_headers.get("etag", "").strip('"').lower()
-        if expected_artifact_md5 and re.fullmatch(r"[0-9a-f]{32}", artifact_etag):
-            checksum_verified = hmac.compare_digest(artifact_etag, expected_artifact_md5)
-        manifest_checksum_ok = True
         manifest_etag = manifest_headers.get("etag", "").strip('"').lower()
-        if expected_manifest_md5 and re.fullmatch(r"[0-9a-f]{32}", manifest_etag):
-            manifest_checksum_ok = hmac.compare_digest(manifest_etag, expected_manifest_md5)
         checksum_header_artifact = artifact_headers.get("x-amz-checksum-sha256")
-        if checksum_header_artifact:
-            try:
-                digest_b64 = base64.b64encode(bytes.fromhex(expected_artifact_sha256)).decode(
+        if checksum_header_artifact is not None:
+            expected_b64 = ""
+            if re.fullmatch(r"[0-9a-f]{64}", expected_artifact_sha):
+                expected_b64 = base64.b64encode(bytes.fromhex(expected_artifact_sha)).decode(
                     "ascii"
                 )
-            except ValueError:
-                digest_b64 = ""
-            if digest_b64:
-                checksum_verified = checksum_verified or hmac.compare_digest(
-                    checksum_header_artifact.strip(), digest_b64
+            if expected_b64 and hmac.compare_digest(checksum_header_artifact.strip(), expected_b64):
+                checksum_verified = True
+                artifact_sha256_verified = True
+                artifact_content_verified = True
+            else:
+                content_mismatch = True
+        if expected_artifact_md5_normalized:
+            if re.fullmatch(r"[0-9a-f]{32}", artifact_etag):
+                if hmac.compare_digest(artifact_etag, expected_artifact_md5_normalized):
+                    checksum_verified = True
+                    artifact_content_verified = True
+                else:
+                    content_mismatch = True
+        manifest_checksum_ok = True
+        if expected_manifest_md5_normalized:
+            if re.fullmatch(r"[0-9a-f]{32}", manifest_etag):
+                manifest_checksum_ok = hmac.compare_digest(
+                    manifest_etag, expected_manifest_md5_normalized
                 )
+            else:
+                manifest_body = self.read_manifest_bytes(manifest_name)
+                actual_manifest_md5 = hashlib.md5(manifest_body, usedforsecurity=False).hexdigest()
+                manifest_checksum_ok = hmac.compare_digest(
+                    actual_manifest_md5, expected_manifest_md5_normalized
+                )
+                method = "head_object_metadata_with_readback"
+        if artifact_size_ok and not artifact_content_verified and not content_mismatch:
+            metadata = self.artifact_metadata(artifact_name)
+            readback_size_ok = metadata["byte_size"] == expected_artifact_byte_size
+            readback_sha_ok = bool(expected_artifact_sha) and hmac.compare_digest(
+                metadata["sha256"], expected_artifact_sha
+            )
+            readback_md5_ok = (
+                hmac.compare_digest(metadata["md5"], expected_artifact_md5_normalized)
+                if expected_artifact_md5_normalized
+                else True
+            )
+            method = "head_object_metadata_with_readback"
+            if readback_size_ok and readback_sha_ok and readback_md5_ok:
+                checksum_verified = True
+                artifact_sha256_verified = True
+                artifact_content_verified = True
+            else:
+                content_mismatch = True
+            artifact_size_ok = artifact_size_ok and readback_size_ok
         return {
             "backend": self.backend_name,
-            # HEAD can verify object size and provider checksum/ETag when returned;
-            # the SHA-256 digest is verified during staged upload and manifest checks.
-            "method": "head_object_metadata",
+            "method": method,
             "artifact_size_verified": artifact_size_ok,
-            "artifact_sha256_verified": bool(checksum_verified),
-            "checksum_verified": checksum_verified,
+            "artifact_sha256_verified": bool(artifact_sha256_verified and not content_mismatch),
+            "checksum_verified": bool(checksum_verified and not content_mismatch),
             "manifest_size_verified": manifest_size_ok,
             "manifest_present": True,
             "manifest_checksum_ok": manifest_checksum_ok,
@@ -986,7 +1047,8 @@ class S3CompatibleStorage(BackupStorage):
                 artifact_size_ok
                 and manifest_size_ok
                 and manifest_checksum_ok
-                and (checksum_verified or not expected_artifact_md5 or "-" in artifact_etag)
+                and artifact_content_verified
+                and not content_mismatch
             ),
         }
 
