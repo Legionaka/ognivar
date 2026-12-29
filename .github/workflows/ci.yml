@@ -68,6 +68,94 @@ jobs:
           uv run python -m app.backup rehearse --help >/dev/null
           uv run python -m app.backup smoke --help >/dev/null
           uv run python -m app.backup retention --help >/dev/null
+      - name: Validate deployment CLI interfaces
+        run: |
+          uv run python -m app.runtime_config --help >/dev/null
+          uv run python -m app.migrations --help >/dev/null
+          uv run python -m app.release_tooling --help >/dev/null
+          uv run python -m app.smoke --help >/dev/null
+      - name: Validate migration preflight and offline SQL on CI PostgreSQL
+        run: |
+          set +e
+          DATABASE_URL="$OGNIVAR_TEST_POSTGRES_URL" \
+          DATABASE_URL_UNPOOLED="$OGNIVAR_TEST_POSTGRES_URL" \
+          APP_ENV=test \
+            uv run python -m app.migrations preflight --json > /tmp/ognivar-preflight.json
+          preflight_code=$?
+          set -e
+          test "$preflight_code" -eq 10
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          report = json.loads(Path("/tmp/ognivar-preflight.json").read_text())
+          assert report["status"] == "fresh_database"
+          assert report["upgrade_required"] is True
+          assert report["repository_heads"] == ["0022_mfa_lifecycle_maintenance"]
+          PY
+          DATABASE_URL="$OGNIVAR_TEST_POSTGRES_URL" \
+          DATABASE_URL_UNPOOLED="$OGNIVAR_TEST_POSTGRES_URL" \
+          APP_ENV=test \
+            uv run python -m app.migrations offline > /tmp/ognivar-offline.sql
+          test -s /tmp/ognivar-offline.sql
+          grep -q "0022_mfa_lifecycle_maintenance" /tmp/ognivar-offline.sql
+      - name: Validate deployment documentation consistency
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from urllib.parse import urlsplit
+
+          required_docs = [
+              "docs/operations/README.md",
+              "docs/operations/production-deployment.md",
+              "docs/operations/production-configuration.md",
+              "docs/operations/health-and-readiness.md",
+              "docs/operations/release-management.md",
+              "docs/operations/rollback-and-forward-recovery.md",
+              "docs/operations/deployment-troubleshooting.md",
+              "docs/operations/release-acceptance-checklist.md",
+              "docs/verification.md",
+          ]
+          for path in required_docs:
+              text = Path(path).read_text(encoding="utf-8")
+              assert text.strip(), f"{path} is empty"
+              for line in text.splitlines():
+                  if "](../" not in line and "](./" not in line:
+                      continue
+                  start = line.find("](")
+                  while start != -1:
+                      end = line.find(")", start + 2)
+                      if end == -1:
+                          break
+                      target = line[start + 2 : end].split("#", 1)[0]
+                      start = line.find("](", end)
+                      if not target or urlsplit(target).scheme:
+                          continue
+                      resolved = (Path(path).parent / target).resolve()
+                      assert resolved.exists(), f"{path} links to missing {target}"
+
+          env_example = Path(".env.example").read_text(encoding="utf-8")
+          for name in (
+              "OGNIVAR_LOG_LEVEL",
+              "OGNIVAR_SHUTDOWN_GRACE_SECONDS",
+              "OGNIVAR_READINESS_TIMEOUT_SECONDS",
+              "OGNIVAR_SCHEMA_COMPATIBILITY_CHECK",
+              "OGNIVAR_APP_VERSION",
+              "OGNIVAR_APP_REVISION",
+              "OGNIVAR_BUILD_TIMESTAMP",
+              "OGNIVAR_RELEASE_ID",
+          ):
+              assert f"{name}=" in env_example, f"{name} missing from .env.example"
+
+          alerts = Path("monitoring/alerts/ognivar-alerts.yml").read_text(encoding="utf-8")
+          for alert in (
+              "OgnivarApiNotReady",
+              "OgnivarApiStartupFailed",
+              "OgnivarApiSchemaIncompatible",
+              "OgnivarWorkerNotReady",
+              "OgnivarWorkerStartupFailed",
+          ):
+              assert f"alert: {alert}" in alerts, f"{alert} missing from alert rules"
+          PY
       - run: uv run pytest --cov=app --cov-report=term-missing
       - name: Validate Prometheus config and alert rules
         run: |
@@ -133,10 +221,20 @@ jobs:
           assert "127.0.0.1:8000/ready" in services["api"]["healthcheck"]["test"][-1]
           PY
       - name: Build runtime image
-        run: docker build --tag ognivar-monitor:ci .
-      - name: Smoke-test runtime imports and backup tools
         run: |
-          docker run --rm --entrypoint python ognivar-monitor:ci -c "import argon2, email_validator; from app.api import app; assert app is not None"
+          build_timestamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "CI_BUILD_TIMESTAMP=$build_timestamp" >> "$GITHUB_ENV"
+          docker build --tag ognivar-monitor:ci \
+            --build-arg APP_REVISION="${{ github.sha }}" \
+            --build-arg BUILD_TIMESTAMP="$build_timestamp" \
+            --build-arg RELEASE_ID="ci-${{ github.sha }}" .
+      - name: Smoke-test runtime imports, release metadata and backup tools
+        run: |
+          docker run --rm --entrypoint python ognivar-monitor:ci -c "import argon2, email_validator; from app.api import app; from app.release import load_release_metadata; metadata = load_release_metadata(); assert app is not None; assert metadata.git_revision == '${{ github.sha }}'; assert metadata.release_id == 'ci-${{ github.sha }}'; assert metadata.build_timestamp != 'unavailable'; from pathlib import Path; assert not Path('/app/.git').exists()"
+          test "$(docker run --rm --entrypoint id ognivar-monitor:ci -u)" = "10001"
+          test "$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' ognivar-monitor:ci)" = "${{ github.sha }}"
+          test "$(docker inspect --format '{{ index .Config.Labels "com.ognivar.release.id" }}' ognivar-monitor:ci)" = "ci-${{ github.sha }}"
+          test "$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.created" }}' ognivar-monitor:ci)" = "$CI_BUILD_TIMESTAMP"
           docker run --rm --entrypoint pg_dump ognivar-monitor:ci --version
           docker run --rm --entrypoint pg_restore ognivar-monitor:ci --version
       - name: Validate authenticated monitoring profile runtime topology
@@ -199,12 +297,12 @@ jobs:
           else:
               raise AssertionError(f"Prometheus targets did not become up: {by_job}")
 
-          # 4. Verify all 4 rule groups and 20 rules are loaded cleanly
+          # 4. Verify all 4 rule groups and 25 rules are loaded cleanly
           with urllib.request.urlopen("http://127.0.0.1:9090/api/v1/rules", timeout=3) as r:
               groups = json.loads(r.read().decode("utf-8"))["data"]["groups"]
           total_rules = sum(len(g["rules"]) for g in groups)
           assert len(groups) == 4, f"Expected 4 rule groups, got {len(groups)}"
-          assert total_rules == 20, f"Expected 20 rules, got {total_rules}"
+          assert total_rules == 25, f"Expected 25 rules, got {total_rules}"
           PY
           # 5. Verify token enforcement (401 missing, 403 invalid, 200 valid) from allowed loopback
           docker compose exec -T api python - <<'PY'

@@ -1,4 +1,5 @@
 from collections.abc import Generator
+from threading import RLock
 
 from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
@@ -45,8 +46,48 @@ def build_engine(database_url: str | None = None):
     return create_engine(url, **engine_options)
 
 
-engine = build_engine()
-SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+_engine_lock = RLock()
+_engine = None
+_session_factory: sessionmaker | None = None
+
+
+def get_engine():
+    global _engine
+    with _engine_lock:
+        if _engine is None:
+            _engine = build_engine()
+        return _engine
+
+
+def get_session_factory() -> sessionmaker:
+    global _session_factory
+    with _engine_lock:
+        if _session_factory is None:
+            _session_factory = sessionmaker(
+                bind=get_engine(), autoflush=False, expire_on_commit=False
+            )
+        return _session_factory
+
+
+class _LazySessionFactory:
+    """Create sessions from the lazily initialized engine without connecting at import time."""
+
+    def __call__(self, *args, **kwargs) -> Session:
+        return get_session_factory()(*args, **kwargs)
+
+
+SessionLocal = _LazySessionFactory()
+
+
+def dispose_engine() -> None:
+    """Release pooled connections and allow a subsequent runtime to initialize a fresh engine."""
+    global _engine, _session_factory
+    with _engine_lock:
+        engine = _engine
+        _engine = None
+        _session_factory = None
+    if engine is not None:
+        engine.dispose()
 
 
 def get_session() -> Generator[Session, None, None]:

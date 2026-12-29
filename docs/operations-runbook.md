@@ -26,27 +26,33 @@ The repository Compose files are development and deployment building blocks, not
 
 ## Routine health checks
 
+Production deployment, configuration, health contracts, release tooling, rollback and acceptance details are in [operations documentation](operations/README.md).
+
 - GET /health: process liveness only. A 200 response does not prove database connectivity or worker progress.
-- GET /ready: API readiness and a database SELECT 1. A 503 indicates the API cannot use its database. The Neon Compose API health check uses this endpoint.
-- Worker: confirm the container is running, has not entered a restart loop and is processing due work. A running process alone does not prove queue progress.
+- GET /ready: API lifecycle readiness plus bounded database SELECT 1 and, when enabled, exact Alembic-head schema compatibility. A 503 indicates the API cannot safely serve traffic; the Neon Compose API health check uses this endpoint.
+- GET /status: sanitized diagnostics (release metadata, lifecycle/component states, uptime). No secrets, credentials, tenant IDs or stack traces; restrict at ingress if required.
+- Worker: confirm the container is running, has not entered a restart loop and is processing due work. Check `ognivar_worker_ready`, lifecycle logs and worker metrics. A running process alone does not prove queue progress.
 - Public status read model: query `/api/v1/public/status-pages/{slug}?window=24h` for an enabled page and verify disabled pages return 404.
 
 Do not expose internal exception text, connection strings, secrets or raw database diagnostics through public health endpoints.
 
 ## Deploy a release
 
+Use the explicit sequence and tooling in [production deployment](operations/production-deployment.md) and [release management](operations/release-management.md). Summary:
+
 1. Review the pull request, migration and release notes. Confirm CI is green on the exact merge commit.
-2. Review configuration and secret changes. Confirm the target environment uses secret-manager values rather than example placeholders, and that API processes serving MFA routes have the current `OGNIVAR_MFA_ENCRYPTION_KEY` (with `OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS` only during a planned rotation) backed up separately from database backups.
+2. Review configuration and secret changes. Validate each role with `python -m app.runtime_config --role <role> --environment production --summary --json`; confirm secret-manager values rather than placeholders, and that API processes serving MFA routes have the current `OGNIVAR_MFA_ENCRYPTION_KEY` (with `OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS` only during a planned rotation) backed up separately from database backups.
 3. Take a provider snapshot/backup and verify completion before a schema change.
 4. Confirm the migration job has the direct database URL and API/worker have only the pooled runtime URL.
-5. Deploy the image by immutable commit/tag digest. Do not rely on a mutable latest tag for rollback.
-6. Run Alembic migrations once as a controlled release step; inspect the resulting revision, including `0021_multi_factor_authentication` and `0022_mfa_lifecycle_maintenance` when rolling out Milestones 7.5/7.6.
-7. Start or roll out API and worker instances. Confirm /health, /ready, logs and worker progress.
-8. Run a small synthetic service check against an approved public test endpoint and verify the expected result and incident lifecycle.
-9. Verify webhook delivery with a controlled receiver and validate signature and idempotency behaviour.
-10. Verify the public status JSON endpoint exposes only the intended service summaries.
-11. When enabling MFA, verify the migration revision, API key configuration, separate key backup and controlled enrollment/login/recovery-code/disable checks in an approved environment before user rollout.
-12. Record release SHA, migration revision, backup reference, operator and verification results.
+5. Deploy the image by immutable commit/tag digest. Do not rely on a mutable latest tag for rollback. Verify release metadata via `/status` and `python -m app.release_tooling verify-runtime`.
+6. Run `python -m app.migrations preflight --json` as a controlled read-only step, then execute `python -m app.migrations apply --json` once from the dedicated migration job/operator under its advisory lock; inspect resulting revision (`0022_mfa_lifecycle_maintenance` is current head; no migration was added in Milestone 7.9). API/worker never migrate automatically.
+7. Start or roll out API and worker instances only after migration completion. Confirm `/health`, `/ready`, `/status`, logs and worker progress (`ognivar_worker_ready`).
+8. Run `python -m app.smoke --base-url <explicit-origin> --check-metrics --json` against the deployment (non-mutating; loopback HTTP requires `--allow-local-http`; never disable TLS verification).
+9. Run a small synthetic service check against an approved public test endpoint and verify the expected result and incident lifecycle.
+10. Verify webhook delivery with a controlled receiver and validate signature and idempotency behaviour.
+11. Verify the public status JSON endpoint exposes only the intended service summaries.
+12. Verify monitoring targets/alerts and release evidence; record release SHA, migration revision, backup reference, operator and verification results.
+13. For MFA rollout/rotation, keep the separate key backup and controlled enrollment/login/recovery-code/disable checks in an approved environment before user rollout.
 
 Do not use this runbook to deploy now; the production launch gate in production-readiness.md must be satisfied first.
 
@@ -295,12 +301,15 @@ Escalation steps are logical events, not delivery guarantees. The webhook outbox
 
 ## Rollback
 
-- Prefer rolling back the application image to the previous immutable digest when the database schema remains backward-compatible.
-- Check migration compatibility before rolling back application code.
-- Do not run alembic downgrade as an automatic rollback. A migration may have removed or transformed data.
+See [rollback and forward recovery](operations/rollback-and-forward-recovery.md) for the full decision matrix. Summary:
+
+- Prefer rolling back the application image to the previous immutable digest only when the database schema/data remains compatible and configuration/secrets remain valid.
+- Check migration compatibility before rolling back application code; exact compatibility must be demonstrated for the migration pair (no general rolling-safety guarantee is claimed).
+- Do not run alembic downgrade as an automatic rollback. A migration may have removed or transformed data. `python -m app.migrations apply` never downgrades.
+- Prefer forward-fix when schema/data changes are not backward-compatible; prepare and validate the corrective migration/release on an isolated copy first.
 - For Milestone 7.5/7.6 specifically, downgrading revision `0022_mfa_lifecycle_maintenance` drops only the pending-enrollment partial index while preserving MFA data, and downgrading `0021_multi_factor_authentication` drops only the MFA tables. Rolling API code back to a pre-7.5 release while MFA-enabled users exist removes MFA enforcement because the older code ignores MFA tables and issues password-only sessions. Treat such a rollback as a security-impacting change with explicit review; do not use it as an MFA bypass.
-- If the schema change is not backward-compatible, use the migration-specific recovery plan and a verified backup/PITR restore to a new database. When restoring a database containing MFA data, restore matching MFA encryption key material separately from its secret-manager backup; otherwise key-dependent MFA operations fail closed with HTTP 503.
-- Record old/new image digests, schema revisions, restore point and operator.
+- Backup restore is a separate disaster-recovery procedure with data-loss and external side-effect implications, not routine app rollback. For schema-incompatible recovery, follow the migration-specific plan and a verified backup/PITR restore to a new isolated database; when restoring MFA data, restore matching MFA encryption key material separately from its secret-manager backup or MFA operations fail closed with HTTP 503.
+- Record old/new image digests, schema revisions, restore point, operator and verification evidence.
 
 ## Monitoring and alert ownership
 
@@ -318,7 +327,11 @@ The API exposes a Prometheus-compatible `GET /metrics` endpoint with `Cache-Cont
 | `ognivar_queue_oldest_pending_age_seconds` | Gauge | `category` | Shared DB age of oldest pending item (`0` when empty) |
 | `ognivar_queue_expired_leases` | Gauge | `category` | Shared DB count of expired leases (`check_job`, `webhook_notification`, `email_notification`); includes identity email leases |
 | `ognivar_notification_deliveries_dead` | Gauge | `channel` | Shared DB count of dead deliveries (`webhook`, `email`); includes identity email deliveries |
-| `ognivar_worker_cycles_total` | Counter | `mode`, `outcome` | Process-local per worker (`OGNIVAR_WORKER_METRICS_PORT` if enabled) |
+| `ognivar_worker_cycles_total` | Counter | `mode`, `outcome` | Process-local per worker (`OGNIVAR_WORKER_METRICS_PORT` if enabled); interrupted cycles use `cancelled` |
+| `ognivar_worker_lifecycle_state` | Gauge | `state` | One-hot process lifecycle state (`starting`, `ready`, `draining`, `stopped`, `failed`) |
+| `ognivar_worker_ready` | Gauge | — | `1` only after worker initialization succeeds and before shutdown/draining; `0` otherwise |
+| `ognivar_worker_startup_total` | Counter | `outcome` | Worker startup attempts (`success`, `failure`) |
+| `ognivar_worker_uptime_seconds` | Gauge | — | Seconds since worker process started |
 | `ognivar_worker_cycle_duration_seconds` | Histogram | `mode`, `outcome` | Process-local worker cycle duration in seconds |
 | `ognivar_worker_jobs_total` | Counter | `category`, `outcome` | Process-local job outcomes (`success`, `retryable_failure`, `permanent_failure`, `cancelled`, `stale`) |
 | `ognivar_worker_last_success_timestamp_seconds` | Gauge | — | Unix timestamp of last successful worker cycle (`0` if none) |
@@ -329,6 +342,12 @@ The API exposes a Prometheus-compatible `GET /metrics` endpoint with `Cache-Cont
 | `ognivar_worker_healthy` | Gauge | — | `1` on recent successful/idle cycles with `< 5` consecutive job failures (overall and per category); `0` otherwise |
 | `ognivar_database_ready` | Gauge | — | `1` when the latest `/ready` check succeeded, `0` when it failed (emitted once `/ready` is probed) |
 | `ognivar_database_ready_last_checked_timestamp_seconds` | Gauge | — | Unix timestamp of the latest `/ready` probe (used to detect stale/missing readiness checks) |
+| `ognivar_database_schema_compatible` | Gauge | — | `1` when schema matches the single Alembic head or check is disabled (`not_checked`), `0` on incompatible/unknown schema/failed inspection |
+| `ognivar_api_lifecycle_state` | Gauge | `state` | One-hot API lifecycle state (`starting`, `ready`, `draining`, `stopped`, `failed`) |
+| `ognivar_api_ready` | Gauge | — | `1` while API lifecycle is `ready`; `0` during startup/draining/stopped/failed |
+| `ognivar_api_startup_total` | Counter | `outcome` | API startup attempts (`success`, `failure`) |
+| `ognivar_api_startup_duration_seconds` | Histogram | `outcome` | API startup duration in seconds |
+| `ognivar_api_uptime_seconds` | Gauge | — | Seconds since API process started |
 | `ognivar_backup_events_total` | Counter | `event` | Process-local worker backup lifecycle events (bounded event values; initialized for all allowed events) |
 | `ognivar_backup_enabled` | Gauge | — | `1` when scheduled backups are enabled in this worker, `0` otherwise |
 | `ognivar_backup_schedule_interval_seconds` | Gauge | — | Configured scheduled backup interval in seconds |
@@ -398,9 +417,9 @@ Operational limitations:
 Configure alerts in the hosting/observability platform for:
 
 - `ognivar_queue_diagnostics_available == 0` (database diagnostic query failures).
-- API liveness/readiness failures and elevated 5xx/429 rates (`rate(ognivar_http_requests_total{status_class="5xx"}[5m])`).
+- API liveness/readiness failures (`ognivar_api_ready == 0`, `ognivar_api_startup_total{outcome="failure"}`, `ognivar_database_schema_compatible == 0`) and elevated 5xx/429 rates (`rate(ognivar_http_requests_total{status_class="5xx"}[5m])`).
 - TLS certificate expiry and ingress upstream failures.
-- API/worker container restarts, crash loops, `ognivar_worker_healthy == 0` or `ognivar_worker_consecutive_failures > 0`.
+- API/worker container restarts, crash loops, `ognivar_worker_ready == 0`, `ognivar_worker_startup_total{outcome="failure"}` or `ognivar_worker_healthy == 0` or `ognivar_worker_consecutive_failures > 0`.
 - Database availability, connection saturation, storage pressure and backup/PITR failures.
 - Scheduled backup health: `ognivar_backup_consecutive_failures > 0`, stale `ognivar_backup_last_success_timestamp_seconds` relative to `ognivar_backup_schedule_interval_seconds`, `ognivar_backup_events_total` verification/upload/encryption/decryption/storage/recovery-validation/scheduling/retention failures, and provider backup/PITR failures. Repository rules cover `OgnivarBackupConsecutiveFailures`, `OgnivarBackupStale`, `OgnivarBackupRetentionFailures` and `OgnivarBackupSecurityOrStorageFailures` (the last includes `scheduling_failed`).
 - `ognivar_queue_oldest_pending_age_seconds`, `ognivar_queue_expired_leases > 0` and `ognivar_notification_deliveries_dead`.
@@ -411,7 +430,7 @@ Assign an owner, severity, notification route and response target to every alert
 
 ### Version-controlled alert rules and local Prometheus
 
-Alert rules live in `monitoring/alerts/ognivar-alerts.yml` and are scraped by `monitoring/prometheus.yml` (using `prom/prometheus:v3.2.1`).
+Alert rules live in `monitoring/alerts/ognivar-alerts.yml` and are scraped by `monitoring/prometheus.yml` (using `prom/prometheus:v3.2.1`). The repository currently defines 4 rule groups / 25 rules, including lifecycle/startup/schema alerts (`OgnivarApiNotReady`, `OgnivarApiStartupFailed`, `OgnivarApiSchemaIncompatible`, `OgnivarWorkerNotReady`, `OgnivarWorkerStartupFailed`). Synthetic rule tests prove evaluation only; alert routing/delivery must be configured and verified externally.
 
 Start the optional local monitoring stack (Prometheus is gated behind the `monitoring` Compose profile, binds only to `127.0.0.1:9090`, and uses static IP `172.30.10.10` on the `monitoring` bridge network `172.30.10.0/24`):
 
@@ -446,6 +465,21 @@ Severity definitions:
 - `warning`: Degraded performance or backlog needing timely investigation before customer impact escalates.
 
 ### Alert runbooks
+
+#### API not ready
+- **Alerts:** `OgnivarApiNotReady`, `OgnivarApiStartupFailed`, `OgnivarApiReadinessFailing`.
+- **Checks:** Inspect `/health` (process liveness), `/ready` (503 generic detail), `/status` (`lifecycle.state`, `components.database`, `components.schema`, `release`), and sanitized startup/readiness logs (`api.startup.failed`, `api.startup.completed`, `api.readiness.failed`). Check `ognivar_api_ready`, `ognivar_api_startup_total`, `ognivar_api_lifecycle_state`, `ognivar_database_ready`, `ognivar_database_schema_compatible`, target scrape `up`. A draining instance intentionally serves 503 during shutdown; coordinate LB deregistration and stop grace (`OGNIVAR_SHUTDOWN_GRACE_SECONDS` vs Compose `stop_grace_period` 45s).
+- **Recovery:** If startup failed for `configuration_invalid`, fix injected settings (never disable production validation); for `database_unavailable`, restore DB/network/TLS/pool capacity; for schema mismatch, run migration preflight and controlled apply, then restart; for a wedged or draining instance beyond grace, restart/rollback the image only after checking schema compatibility.
+
+#### Schema incompatible
+- **Alerts:** `OgnivarApiSchemaIncompatible`, `OgnivarWorkerStartupFailed`/`OgnivarWorkerNotReady` where applicable, migration preflight failure codes.
+- **Checks:** Run `python -m app.migrations preflight --json` and inspect `current_revision`, `repository_head`, classification and exit code (`0` current, `10` upgrade required (including an empty fresh database reported as `fresh_database`), `11` multiple heads, `12` unknown/unversioned non-empty revision, `13` connection failure, `14` config/Alembic failure). Confirm the deployed image/schema pair and `OGNIVAR_SCHEMA_COMPATIBILITY_CHECK`; production validation rejects disabled schema checks. Do not bypass readiness fail-closed behavior or run implicit table creation in API replicas.
+- **Recovery:** Take/verify the agreed backup, complete `python -m app.migrations apply` once from the dedicated migration job/operator (advisory lock; no downgrades), verify head `0022_mfa_lifecycle_maintenance` (or the release's documented head), restart API/worker and re-run `/ready` plus smoke. If an incompatible application rollback is needed, use the rollback/forward-fix procedure; never downgrade blindly or restore backups as routine rollback.
+
+#### Worker not ready
+- **Alerts:** `OgnivarWorkerNotReady`, `OgnivarWorkerStartupFailed`, `OgnivarWorkerTargetMissing`, `OgnivarWorkerHeartbeatStale`.
+- **Checks:** Inspect sanitized `worker.startup.failed`, `worker.cycle.failed`, `worker.shutdown.*` logs; verify `/status` is API-only so use worker metrics/logs for worker state. Check `ognivar_worker_ready`, `ognivar_worker_lifecycle_state`, `ognivar_worker_startup_total`, `ognivar_worker_healthy`, scraped `up{job="ognivar-worker"}`, database reachability/schema compatibility, config validity for the worker role, and whether the worker is exiting/restarting due to failed startup.
+- **Recovery:** Fix worker configuration/database/schema/network issue, apply migration before starting workers, restart cleanly with adequate stop grace so cancellation completes session cleanup/lock release and interrupted cycles are recorded as `cancelled`; confirm only the intended scheduler owns scheduled backup work and `ognivar_worker_ready == 1`.
 
 #### Worker unavailable
 - **Alerts:** `OgnivarWorkerTargetMissing`, `OgnivarWorkerHeartbeatStale`, `OgnivarWorkerCycleFailures`, `OgnivarQueueExpiredLeases`.

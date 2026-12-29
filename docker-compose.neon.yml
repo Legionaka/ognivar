@@ -2,20 +2,51 @@ name: ognivar-monitor-neon
 
 services:
   migrate:
-    build: .
+    build:
+      context: .
+      args:
+        APP_VERSION: ${OGNIVAR_APP_VERSION:-0.3.0}
+        APP_REVISION: ${OGNIVAR_APP_REVISION:-}
+        BUILD_TIMESTAMP: ${OGNIVAR_BUILD_TIMESTAMP:-}
+        RELEASE_ID: ${OGNIVAR_RELEASE_ID:-}
     environment:
       DATABASE_URL: ${DATABASE_URL_UNPOOLED:?Set DATABASE_URL_UNPOOLED in .env.neon to Neon's direct URL}
       DATABASE_URL_UNPOOLED: ${DATABASE_URL_UNPOOLED:?Set DATABASE_URL_UNPOOLED in .env.neon to Neon's direct URL}
-    command: ["alembic", "upgrade", "head"]
+    command: ["python", "-m", "app.migrations", "apply"]
+    init: true
+    healthcheck:
+      disable: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     restart: "no"
+    stop_grace_period: 120s
 
   api:
-    build: .
+    build:
+      context: .
+      args:
+        APP_VERSION: ${OGNIVAR_APP_VERSION:-0.3.0}
+        APP_REVISION: ${OGNIVAR_APP_REVISION:-}
+        BUILD_TIMESTAMP: ${OGNIVAR_BUILD_TIMESTAMP:-}
+        RELEASE_ID: ${OGNIVAR_RELEASE_ID:-}
     env_file: .env.neon
     environment:
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env.neon to Neon's pooled URL}
       DATABASE_URL_UNPOOLED: ""
     command: ["uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     ports:
       - "127.0.0.1:${OGNIVAR_API_PUBLISHED_PORT:-8000}:8000"
     healthcheck:
@@ -23,9 +54,9 @@ services:
         - CMD
         - python
         - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3)"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=8)"
       interval: 30s
-      timeout: 5s
+      timeout: 10s
       retries: 3
       start_period: 15s
     depends_on:
@@ -35,7 +66,13 @@ services:
     stop_grace_period: 45s
 
   worker:
-    build: .
+    build:
+      context: .
+      args:
+        APP_VERSION: ${OGNIVAR_APP_VERSION:-0.3.0}
+        APP_REVISION: ${OGNIVAR_APP_REVISION:-}
+        BUILD_TIMESTAMP: ${OGNIVAR_BUILD_TIMESTAMP:-}
+        RELEASE_ID: ${OGNIVAR_RELEASE_ID:-}
     env_file: .env.neon
     environment:
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env.neon to Neon's pooled URL}
@@ -45,6 +82,16 @@ services:
       OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS: ""
       OGNIVAR_BACKUP_DIR: /var/lib/ognivar/backups
     command: ["python", "-m", "app.worker"]
+    init: true
+    healthcheck:
+      disable: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     volumes:
       - ognivar_backups:/var/lib/ognivar/backups
     depends_on:
