@@ -12,6 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       OGNIVAR_TEST_POSTGRES_URL: postgresql+psycopg://ognivar:ognivar_test_password@localhost:5432/ognivar_test
+      OGNIVAR_PG_DUMP: /usr/lib/postgresql/17/bin/pg_dump
+      OGNIVAR_PG_RESTORE: /usr/lib/postgresql/17/bin/pg_restore
     services:
       postgres:
         image: postgres:17
@@ -35,10 +37,36 @@ jobs:
         with:
           version: "0.10.0"
           enable-cache: true
+      - name: Install PostgreSQL 17 client tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl ca-certificates
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl --fail --silent --show-error --location \
+            --output /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          sudo sh -c 'echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-17
+          /usr/lib/postgresql/17/bin/pg_dump --version
+          /usr/lib/postgresql/17/bin/pg_restore --version
       - name: Install locked project and development dependencies
         run: uv sync --locked --all-groups
       - run: uv run ruff check app tests alembic
       - run: uv run ruff format --check app tests alembic
+      - name: Verify single Alembic head
+        run: |
+          heads="$(uv run alembic heads)"
+          printf '%s\n' "$heads"
+          test "$(printf '%s\n' "$heads" | grep -c .)" -eq 1
+      - name: Validate backup and recovery CLI interfaces
+        run: |
+          uv run python -m app.backup --help >/dev/null
+          uv run python -m app.backup create --help >/dev/null
+          uv run python -m app.backup verify --help >/dev/null
+          uv run python -m app.backup restore --help >/dev/null
+          uv run python -m app.backup smoke --help >/dev/null
+          uv run python -m app.backup retention --help >/dev/null
       - run: uv run pytest --cov=app --cov-report=term-missing
       - name: Validate Prometheus config and alert rules
         run: |
