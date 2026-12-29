@@ -569,6 +569,7 @@ def validate_worker_recovery(
         "processed_email_notifications": 0,
         "processed_escalations": 0,
         "evaluated_slo_alert_policies": 0,
+        "scheduled_backups": 0,
         "pruned_mfa_challenges": 0,
         "pruned_mfa_pending_enrollments": 0,
         "elapsed_seconds": 0.0,
@@ -590,6 +591,7 @@ def validate_worker_recovery(
             max_slo_alert_policies=0,
             max_runtime_seconds=max_runtime_seconds,
             checker=forbidden_checker,
+            enable_backup_scheduling=False,
         )
         report.update(
             {
@@ -599,6 +601,7 @@ def validate_worker_recovery(
                 "processed_email_notifications": summary.processed_email_notifications,
                 "processed_escalations": summary.processed_escalations,
                 "evaluated_slo_alert_policies": summary.evaluated_slo_alert_policies,
+                "scheduled_backups": summary.scheduled_backups,
                 "pruned_mfa_challenges": summary.pruned_mfa_challenges,
                 "pruned_mfa_pending_enrollments": summary.pruned_mfa_pending_enrollments,
                 "elapsed_seconds": round(float(summary.elapsed_seconds), 6),
