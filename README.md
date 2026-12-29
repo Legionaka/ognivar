@@ -52,6 +52,7 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 - Resolve permissions from live membership records on every authenticated request.
 - Apply shared PostgreSQL-backed fixed-window throttles to login, bootstrap, invitation acceptance, email verification, password recovery and MFA routes (including account-scoped MFA buckets), returning HTTP 429 with retry guidance, failing closed with 503 when the limiter is unavailable, and failing closed for key-dependent MFA operations when MFA encryption configuration is unavailable.
 - Rotate MFA secret envelopes from the previous key to the current key with an explicit operator command (`python -m app.mfa_key_rotation --dry-run`, `--apply`, `--verify-retirement`) that preserves TOTP secrets, replay counters, confirmation state and timestamps, outputs only aggregate counts, is concurrency-safe and never runs automatically at startup. Worker maintenance also prunes unusable login challenges and abandoned unconfirmed enrollments in bounded batches without touching confirmed credentials.
+- Create verified PostgreSQL custom-format logical backups with non-secret SHA-256 manifests, independently verify artifact/archive integrity, restore fail-closed into an explicitly isolated empty target with database/MFA/worker/API recovery smoke validation, and apply dry-run-by-default conservative local backup retention through the operator-only `python -m app.backup` CLI. Never restores automatically on startup or production; see [docs/disaster-recovery.md](docs/disaster-recovery.md).
 - Issue organisation-scoped API keys with `monitor:read`, `monitor:write` and `keys:manage` scopes.
 - Store only API-key hashes and prefixes; return plaintext tokens only once at issuance.
 - Record identity, membership, invitation and API-key security events in organisation-scoped audit history.
@@ -362,6 +363,20 @@ The one-shot mode remains available as `python -m app.worker --once` inside a ru
 
 If the source has changed and the deployment uses a locally built image, add `--build` before `-d` when bringing up the API and worker.
 
+## Backup and recovery
+
+Operator backup, verification, isolated restoration, smoke validation and conservative local retention are available through the guarded CLI (no public backup/restore API endpoint, no automatic restore or migration at startup):
+
+```bash
+uv run python -m app.backup --help
+uv run python -m app.backup create --source-env DATABASE_URL_UNPOOLED --output-dir ./backups
+uv run python -m app.backup verify --artifact ./backups/ognivar-backup-<timestamp>-<hex>.dump
+```
+
+Restores require a disposable empty target, explicit `--mode isolated-rehearsal` and `--confirm-isolated-target` acknowledgements, and matching MFA key material kept separately from database backups. Use PostgreSQL 17-compatible client tools (`OGNIVAR_PG_DUMP` / `OGNIVAR_PG_RESTORE` may pin their paths). See [docs/disaster-recovery.md](docs/disaster-recovery.md) and [docs/operations-runbook.md](docs/operations-runbook.md) for procedures, safety boundaries, retention, Neon compatibility and production prerequisites. Local backups do not protect against host loss; copy verified backups to encrypted, access-controlled off-host storage and verify provider PITR/snapshots separately.
+
+For a disposable local rehearsal, verify the artifact and run `uv run python -m app.backup restore --artifact <archive> --target-env OGNIVAR_RESTORE_DATABASE_URL --mode isolated-rehearsal --confirm-isolated-target` after loading the disposable target URL into that environment variable. Never point it at production.
+
 ## Run tests locally
 
 ```bash
@@ -371,7 +386,7 @@ uv run ruff format --check app tests alembic
 uv run pytest --cov=app --cov-report=term-missing
 ```
 
-Most API tests use isolated SQLite databases. Migration coverage also generates PostgreSQL offline SQL and runs the full online upgrade/downgrade cycle in an isolated schema on PostgreSQL 17 CI. Production and Compose use PostgreSQL. MFA PostgreSQL-only concurrency and migration tests in `tests/test_mfa_postgres.py` and `tests/test_mfa_lifecycle_postgres.py` are gated on `OGNIVAR_TEST_POSTGRES_URL`, require a localhost test database whose name ends in `_test`, and skip when that variable is unset; the SQLite MFA migration tests run without PostgreSQL. Rotation and cleanup behaviour is covered by `tests/test_mfa_key_rotation.py` and `tests/test_mfa_maintenance.py`.
+Most API tests use isolated SQLite databases. Migration coverage also generates PostgreSQL offline SQL and runs the full online upgrade/downgrade cycle in an isolated schema on PostgreSQL 17 CI. Production and Compose use PostgreSQL. MFA PostgreSQL-only concurrency and migration tests in `tests/test_mfa_postgres.py` and `tests/test_mfa_lifecycle_postgres.py` are gated on `OGNIVAR_TEST_POSTGRES_URL`, require a localhost test database whose name ends in `_test`, and skip when that variable is unset; the SQLite MFA migration tests run without PostgreSQL. Rotation and cleanup behaviour is covered by `tests/test_mfa_key_rotation.py` and `tests/test_mfa_maintenance.py`. Disaster recovery PostgreSQL tests in `tests/test_disaster_recovery_postgres.py` use the same gating, require PostgreSQL 17 server and compatible client tools, create/drop uniquely named disposable `_test` databases, and exercise backup, verification, corruption, restore guards, failure paths, synthetic MFA matching/wrong/missing keys and worker/API smoke validation. `tests/test_backup_unit.py` covers the CLI and safety guards without PostgreSQL.
 
 ## Repository layout
 
@@ -379,7 +394,7 @@ Most API tests use isolated SQLite databases. Migration coverage also generates 
 app/                 FastAPI app, identity, target validation, database and worker
 alembic/             Database migrations
 tests/               API, identity, tenant isolation, migration, worker and SSRF tests
-docs/                Brand guide, architecture, reliability API and verification records
+docs/                Brand guide, architecture, disaster recovery, reliability API and verification records
 .github/workflows/   CI
 Dockerfile
 docker-compose.yml
@@ -404,6 +419,7 @@ The API ships no first-party browser UI and does not issue cookie-based browser 
 9. Milestone 7.4 identity lifecycle security: email verification and password recovery (implemented). Production readiness and deployment controls are tracked in [docs/production-readiness.md](docs/production-readiness.md) and [docs/operations-runbook.md](docs/operations-runbook.md).
 10. Milestone 7.5 multi-factor authentication: password-first TOTP enrollment, login challenges, single-use recovery codes and MFA management (backend implemented in revision `0021_multi_factor_authentication`; no browser frontend). See [docs/multi-factor-authentication.md](docs/multi-factor-authentication.md) for contracts, key management and known limitations.
 11. Milestone 7.6 MFA recovery and encryption key lifecycle hardening: operator key-rotation command with dry-run/apply/retirement verification, bounded worker cleanup of unusable challenges and abandoned pending enrollments, recovery/security review and PostgreSQL migration support (revision `0022_mfa_lifecycle_maintenance`). See [docs/multi-factor-authentication.md](docs/multi-factor-authentication.md) and [docs/operations-runbook.md](docs/operations-runbook.md).
+12. Milestone 7.7 backup, restore and production recovery validation: operator logical backup/verification CLI, non-secret manifests, fail-closed isolated restore guards, recovery smoke validation, conservative local retention and PostgreSQL 17 round-trip/failure tests (no schema migration). See [docs/disaster-recovery.md](docs/disaster-recovery.md).
 
 
 ### Webhook notifications
