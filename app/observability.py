@@ -40,6 +40,9 @@ class JsonLogFormatter(logging.Formatter):
             "elapsed_seconds",
             "time_budget_exhausted",
             "error_type",
+            "task",
+            "pruned_mfa_challenges",
+            "pruned_mfa_pending_enrollments",
         ):
             value = getattr(record, key, None)
             if value is not None:

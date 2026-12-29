@@ -1,11 +1,13 @@
 # Multi-factor authentication
 
-**Status:** Backend implementation for Milestone 7.5, Alembic revision
-`0021_multi_factor_authentication`. MFA uses password-first login followed by a
+**Status:** Backend implementation through Milestone 7.6 (MFA recovery and
+encryption key lifecycle hardening), Alembic revision
+`0022_mfa_lifecycle_maintenance`. MFA uses password-first login followed by a
 TOTP authenticator code or a one-time recovery code. It is implemented as API
 endpoints; no browser frontend is included. This document describes the
-implemented contracts and operational considerations. It does not claim live
-PostgreSQL 17, Docker, authenticator-app or Resend verification.
+implemented contracts and operational considerations. PostgreSQL 17 migration
+and concurrency tests are gated behind `OGNIVAR_TEST_POSTGRES_URL` and run in
+CI; live authenticator-app and Resend validation is not claimed here.
 
 Related documents:
 
@@ -31,11 +33,16 @@ Implemented:
   MFA cryptography behaviour, and audit events without secrets.
 - MFA enforcement for existing MFA-enabled users on owner bootstrap and
   invitation acceptance, and MFA challenge revocation on password reset.
+- Operator-driven AES-256-GCM encryption-key rotation with dry-run, apply and
+  retirement-verification modes, and bounded worker maintenance cleanup of
+  unusable login challenges and abandoned unconfirmed enrollments.
 
 Not implemented in this milestone: browser UI or QR rendering, passkeys/WebAuthn,
 SMS, push or hardware tokens, OAuth/social login, external identity provider
-migration, trusted-device remember-me, administrative MFA reset/support recovery,
-and automated secret re-encryption or key-management service integration.
+migration, trusted-device remember-me, administrative/support MFA reset or any
+exceptional account recovery flow that bypasses both factors, an HTTP key
+rotation endpoint, a key-management service integration, and automatic key
+rotation at application startup or deployment.
 
 ## Login flow and password-only behaviour
 
@@ -181,10 +188,76 @@ mfa1:<key_id>:<base64url(nonce + ciphertext + tag)>
   `OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS` when present and matching the envelope
   key ID. A current key is always required for MFA cryptographic operations; a
   previous key alone is not sufficient.
-- There is **no automatic re-encryption on use and no re-encryption maintenance
-  command** in this milestone. Existing ciphertexts remain encrypted under their
-  original key until the user re-enrolls. Support for a previous key is limited
-  to one key during a rotation window.
+- There is no automatic re-encryption on use, startup or deployment. Existing
+  ciphertexts remain encrypted under their original key until an operator runs
+  the rotation command described below. Only one previous key is supported at a
+  time.
+- Key rotation is performed with the operator command
+  `python -m app.mfa_key_rotation`. There is no HTTP rotation endpoint. The
+  command never prints key material, derived keys, TOTP plaintext secrets,
+  ciphertexts, recovery codes, session/challenge tokens, database URLs, user IDs,
+  email addresses or raw database exceptions; its output is aggregate JSON
+  counts.
+- Encrypting secrets under a new key does not restore secrecy after key
+  compromise. If a key is believed compromised, treat the affected TOTP secrets
+  as disclosed: rotate keys, run incident response, and require affected users
+  to re-enroll their authenticator (which replaces the credential secret and
+  existing recovery codes) rather than relying on re-encryption alone.
+
+### Operator key rotation command
+
+The rotation command re-encrypts `mfa_credentials.secret_ciphertext` envelopes
+from the configured previous key to the configured current key. It preserves
+the authenticator secret, TOTP replay counter, confirmed/pending state, user
+ownership, recovery codes, sessions, login challenges, audit records and
+`updated_at`. Pending (unconfirmed) enrollments are included in scans and apply.
+
+Both `OGNIVAR_MFA_ENCRYPTION_KEY` (current) and
+`OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS` (previous) must be configured with valid,
+distinct key IDs for rotation modes. Missing, malformed, identical or mismatched
+key configuration fails closed with a nonzero exit; no secret material is
+printed.
+
+Modes:
+
+```bash
+# Strictly read-only scan (also the default when no mode flag is supplied).
+python -m app.mfa_key_rotation --dry-run
+
+# Explicitly re-encrypt previous-key envelopes in bounded batches.
+python -m app.mfa_key_rotation --apply --batch-size 100
+
+# Fail unless no previous-key, unknown-key, malformed or undecryptable
+# envelopes remain (including pending enrollments).
+python -m app.mfa_key_rotation --verify-retirement
+```
+
+- `--dry-run` performs read-only queries only and never modifies ciphertexts or
+  timestamps. It reports aggregate counts, including `eligible` rows encrypted
+  under the previous key, and `complete` is true only when no unknown-key,
+  malformed or undecryptable envelopes exist (previous-key rows may still exist
+  until `--apply`).
+- `--apply` scans in deterministic keyset order using short read transactions and
+  migrates each credential in its own short transaction. On PostgreSQL it uses
+  `FOR UPDATE SKIP LOCKED`; a conditional update checks the original ciphertext
+  before writing, so concurrent changes cannot be overwritten. A bounded number
+  of retry passes handles rows skipped because they were locked; skipped rows
+  remain counted. The command is safely repeatable and restartable, and an
+  already-current row is never rewritten. `--apply` exits nonzero if the run is
+  incomplete, has conflicts/errors, or malformed/unknown/undecryptable rows
+  remain.
+- `--verify-retirement` is read-only and fails (nonzero exit) if any
+  previous-key, unknown-key, malformed or undecryptable envelope remains,
+  including a pending enrollment. Remove `OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS`
+  from the API environment only after this succeeds; keep historical backups
+  and the secret manager rotation record according to policy.
+- Rotation is intentionally not part of API startup or worker startup. API
+  processes need the current key and (during a rotation window) the previous
+  key. The background worker does not need MFA encryption keys and the Compose
+  configurations explicitly blank both key variables for the worker.
+- Use the copy-paste-safe procedure in the
+  [Operations runbook](operations-runbook.md), which includes backup and secret
+  manager steps and placeholders rather than real secrets.
 
 Plaintext TOTP secrets are returned only by the enrollment-start response (and
 via its `otpauth_uri`) with `Cache-Control: no-store`. Secrets are never stored
@@ -221,6 +294,20 @@ and incident handling.
   codes).
 - `GET /api/v1/auth/mfa/status` exposes only `enabled`, `enabled_at`,
   `pending_enrollment` and `recovery_codes_remaining`.
+
+### Recovery limits
+
+There is no administrative, support or tenant-admin MFA reset and no
+password-only bypass once MFA is confirmed. Password reset revokes challenges
+and sessions but keeps MFA enabled. If a user loses both their authenticator and
+all recovery codes, the supported remediation is an operator-controlled
+credential recovery or disable process outside the application (for example
+verified account recovery plus audited manual database remediation), not an
+application bypass endpoint. Because the database intentionally stores only
+hashes of recovery codes and encrypted TOTP secrets, neither operators nor the
+application can reconstruct lost codes or secrets for the user. Keep audit
+records and follow your incident/identity-proofing policy before any manual
+credential removal.
 
 ## MFA management API
 
@@ -317,9 +404,50 @@ without modifying existing user, membership, session or API-key rows:
   expiry.
 
 Downgrade drops only the three MFA tables and their indexes; existing users,
-memberships, sessions and other data are preserved. There is no dedicated
-scheduled cleanup job for expired or consumed MFA challenge rows in this
-milestone.
+memberships, sessions and other data are preserved.
+
+## Persistence and migration 0022
+
+Alembic revision `0022_mfa_lifecycle_maintenance` has down revision
+`0021_multi_factor_authentication` and is implemented in
+`alembic/versions/0022_mfa_lifecycle_maintenance.py`. It adds the partial index
+`ix_mfa_credentials_pending_updated` on `mfa_credentials (updated_at, id)`
+where `confirmed_at IS NULL`, supporting bounded abandoned pending-enrollment
+cleanup without indexing confirmed credentials. It does not modify existing
+rows or column definitions. Downgrade drops only this index and preserves all
+MFA tables and data. Existing challenge indexes (including expiry) are
+sufficient for bounded challenge cleanup, so no other schema change is needed.
+
+## Retention maintenance
+
+The existing background worker (`python -m app.worker`, `run_forever` and
+`run_once`) performs bounded cleanup at most every 300 seconds in continuous
+mode and once per one-shot cycle. Each cleanup is isolated so a failure in one
+category is logged with a structured event (`mfa.maintenance.failed`, task and
+exception type only) and does not stop monitoring work or the other cleanup.
+
+- **Unusable login challenges** (`prune_expired_mfa_challenges`): deletes
+  challenges that expired, were consumed, or were revoked at least
+  `OGNIVAR_MFA_CHALLENGE_RETENTION_HOURS` (default 24, range 1–720) ago, up to
+  `OGNIVAR_MFA_MAINTENANCE_BATCH_SIZE` rows per pass. Active, unexpired,
+  unconsumed, unrevoked challenges are never deleted, nor are terminal
+  challenges within the retention window.
+- **Abandoned pending enrollments** (`prune_pending_mfa_enrollments`): deletes
+  unconfirmed `mfa_credentials` rows whose `updated_at` is older than
+  `OGNIVAR_MFA_PENDING_ENROLLMENT_RETENTION_HOURS` (default 24, range 1–720) and
+  any attached recovery codes, up to the configured batch size. Confirmed
+  credentials are never deleted. Deletion rechecks `confirmed_at IS NULL` and
+  the retention cutoff in the same statement, and on PostgreSQL selects rows
+  with `FOR UPDATE SKIP LOCKED`; a concurrent confirmation therefore results in
+  the credential and its recovery codes surviving. A stale-snapshot replacement
+  or confirmation cannot be deleted. Deleting an abandoned pending credential
+  does not make an MFA-enabled user password-only because confirmed credentials
+  are untouched.
+
+Both cleanup functions are bounded, idempotent, safe to repeat and safe to run
+concurrently with enrollment, confirmation, rotation and account deletion. They
+return only integer counts; worker logs contain counts and error types, never
+secrets, tokens, ciphertexts or user identifiers.
 
 ## Concurrency and failure behaviour
 
@@ -336,6 +464,14 @@ milestone.
   Concurrent verify and disable must not deadlock or return an unhandled 500.
 - Failed second-factor attempts do not consume recovery codes, do not create
   sessions, and do not advance the accepted TOTP counter on failure.
+- Key rotation uses per-credential conditional updates against the originally
+  read ciphertext and original `updated_at`, so concurrent verification,
+  confirmation, enrollment replacement, disable or another rotation worker
+  cannot lose a newer ciphertext or overwrite newer state. Locked rows are
+  skipped and retried in later passes; incomplete/conflicted runs exit nonzero.
+- Retention cleanup uses conditional deletes and bounded keyset selection.
+  Pending-enrollment deletion rechecks eligibility and leaves concurrent
+  confirmations and their recovery codes intact.
 - Transaction errors roll back partial state; cryptographic/configuration errors
   leave MFA state unchanged and return the fail-closed 503.
 
@@ -344,16 +480,21 @@ milestone.
 | Variable | Default | Validation and use |
 | --- | --- | --- |
 | `OGNIVAR_MFA_ENCRYPTION_KEY` | empty | Required current key for MFA operations on API processes serving MFA routes. When set, must be at least 32 characters and contain no whitespace; invalid values fail settings loading. An empty value is accepted at startup so non-MFA authentication can run, but MFA login for enabled users, login verification, enrollment/confirmation, regeneration and MFA disable fail closed with 503 until a current key is configured. |
-| `OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS` | empty | Optional old key for decrypting envelopes during a rotation window. Same validation as the current key. Only usable alongside a non-empty current key; does not by itself satisfy the current-key requirement. Only one previous key is supported. |
+| `OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS` | empty | Optional old key for decrypting envelopes during a rotation window. Same validation as the current key. Only usable alongside a non-empty current key; does not by itself satisfy the current-key requirement. Only one previous key is supported. Remove only after `python -m app.mfa_key_rotation --verify-retirement` succeeds. |
 | `OGNIVAR_MFA_CHALLENGE_MINUTES` | `5` | Bounded integer from 1 to 30 controlling login challenge lifetime. |
+| `OGNIVAR_MFA_CHALLENGE_RETENTION_HOURS` | `24` | Bounded integer from 1 to 720; retention after a login challenge becomes unusable before worker cleanup deletes it. |
+| `OGNIVAR_MFA_PENDING_ENROLLMENT_RETENTION_HOURS` | `24` | Bounded integer from 1 to 720; retention after an unconfirmed pending enrollment was last updated before worker cleanup deletes it. |
+| `OGNIVAR_MFA_MAINTENANCE_BATCH_SIZE` | `500` | Bounded integer from 1 to 5000; maximum rows processed per cleanup category per pass. |
 
 Generate keys as random values of at least 32 characters with no whitespace (for
 example `openssl rand -hex 32`), store them in the secret manager and never commit
-real values. `OGNIVAR_MFA_CHALLENGE_MINUTES` is not secret. The API process (and
-any other process serving MFA endpoints) needs the encryption key; the background
-worker does not perform MFA encryption/decryption and does not require it. In the
-Compose deployments, `env_file` may still pass the variable to the worker even
-though it is not used there.
+real values. `OGNIVAR_MFA_CHALLENGE_MINUTES` and the retention/batch settings
+are not secret. The API process (and any other process serving MFA endpoints or
+running `python -m app.mfa_key_rotation`) needs the encryption key; the
+background worker does not perform MFA encryption/decryption and does not
+require either key variable. In the Compose deployments both encryption key
+variables are explicitly empty for the worker even though an `env_file` may
+define them for the API.
 
 See [`.env.example`](../.env.example), [`.env.neon.example`](../.env.neon.example),
 [Operations runbook](operations-runbook.md) and
@@ -372,10 +513,24 @@ Repository test modules added with the implementation:
   checks, downgrade preserving legacy data, and re-upgrade behaviour. These tests
   do not require PostgreSQL.
 - `tests/test_mfa_postgres.py`: PostgreSQL-only concurrency and PostgreSQL 17
-  migration tests. They skip unless `OGNIVAR_TEST_POSTGRES_URL` is set, require a
-  localhost test database whose name ends in `_test`, and skip unless the server
-  reports major version 17. The repository CI workflow configures a PostgreSQL 17
-  service and sets `OGNIVAR_TEST_POSTGRES_URL`.
+  migration tests, including revision 0022 upgrade/downgrade/re-upgrade. They
+  skip unless `OGNIVAR_TEST_POSTGRES_URL` is set, require a localhost test
+  database whose name ends in `_test`, and skip unless the server reports major
+  version 17. The repository CI workflow configures a PostgreSQL 17 service and
+  sets `OGNIVAR_TEST_POSTGRES_URL`.
+- `tests/test_mfa_key_rotation.py`: envelope helpers, dry-run read-only
+  guarantees, apply state/timestamp preservation for confirmed and pending
+  credentials, repeat/restart/batch behaviour, malformed/unknown/undecryptable
+  blocking, conflict handling, operator CLI modes/exit codes/output redaction
+  and configuration failures.
+- `tests/test_mfa_maintenance.py`: challenge and pending-enrollment cleanup
+  retention/batching/idempotence, stale-confirmation safety, worker one-shot and
+  continuous integration, failure isolation, structured-log redaction and
+  new configuration bounds.
+- `tests/test_mfa_lifecycle_postgres.py`: PostgreSQL 17 concurrency tests for
+  competing rotation workers, rotation with TOTP login/recovery-code use,
+  confirmation, enrollment replacement, disable and interrupted resume, plus
+  cleanup races with challenge use, confirmation and rotation.
 
 No live PostgreSQL 17, Docker, authenticator-app or Resend validation is claimed
 by this document; the repository's local test results and CI workflow status

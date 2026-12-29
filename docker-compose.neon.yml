@@ -41,6 +41,8 @@ services:
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env.neon to Neon's pooled URL}
       DATABASE_URL_UNPOOLED: ""
       OGNIVAR_BOOTSTRAP_KEY: ""
+      OGNIVAR_MFA_ENCRYPTION_KEY: ""
+      OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS: ""
     command: ["python", "-m", "app.worker"]
     depends_on:
       migrate:

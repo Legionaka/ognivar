@@ -679,6 +679,8 @@ def test_worker_modes_idle_stale_and_persistent_job_failure_semantics(session_fa
                         "processed_email_notifications": 0,
                         "processed_escalations": 0,
                         "evaluated_slo_alert_policies": 0,
+                        "pruned_mfa_challenges": 0,
+                        "pruned_mfa_pending_enrollments": 0,
                         "elapsed_seconds": 0.01,
                         "time_budget_exhausted": False,
                     },

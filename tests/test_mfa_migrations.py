@@ -121,9 +121,16 @@ def test_mfa_migration_preserves_existing_data_and_rolls_back_cleanly(tmp_path, 
         credential_indexes = {
             index["name"]: index for index in inspector.get_indexes("mfa_credentials")
         }
-        assert set(credential_indexes) == {"ux_mfa_credentials_user"}
+        assert set(credential_indexes) == {
+            "ux_mfa_credentials_user",
+            "ix_mfa_credentials_pending_updated",
+        }
         assert credential_indexes["ux_mfa_credentials_user"]["unique"] == 1
         assert credential_indexes["ux_mfa_credentials_user"]["column_names"] == ["user_id"]
+        assert credential_indexes["ix_mfa_credentials_pending_updated"]["column_names"] == [
+            "updated_at",
+            "id",
+        ]
 
         recovery_indexes = {
             index["name"]: index for index in inspector.get_indexes("mfa_recovery_codes")
@@ -455,7 +462,7 @@ def test_mfa_migration_applies_to_fresh_database(tmp_path, monkeypatch):
             revision = connection.execute(
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
-        assert revision == "0021_multi_factor_authentication"
+        assert revision == "0022_mfa_lifecycle_maintenance"
 
         command.downgrade(config, "0020_identity_lifecycle_security")
         inspector = inspect(engine)
@@ -466,3 +473,171 @@ def test_mfa_migration_applies_to_fresh_database(tmp_path, monkeypatch):
         if engine is not None:
             engine.dispose()
         get_settings.cache_clear()
+
+
+def test_mfa_lifecycle_maintenance_migration_upgrades_downgrades_and_realigns(
+    tmp_path, monkeypatch
+):
+    database_path = tmp_path / "mfa-lifecycle-migration.sqlite"
+    database_url = f"sqlite:///{database_path}"
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setenv("DATABASE_URL_UNPOOLED", database_url)
+
+    from app.config import get_settings
+
+    get_settings.cache_clear()
+    config = _migration_config()
+    engine = None
+
+    try:
+        command.upgrade(config, "0021_multi_factor_authentication")
+        engine = create_engine(database_url)
+        with engine.begin() as connection:
+            organization_id = connection.execute(
+                text("SELECT id FROM organizations WHERE slug = 'default'")
+            ).scalar_one()
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO users (
+                        id, email, display_name, password_hash, created_at, disabled_at
+                    ) VALUES (
+                        'pending-migration-user', 'pending-migration@example.com',
+                        'Pending Migration User', '$argon2id$legacy',
+                        '2026-12-23 00:00:00', NULL
+                    )
+                    """
+                )
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO mfa_credentials (
+                        id, user_id, secret_ciphertext, created_at, updated_at,
+                        confirmed_at, last_used_at, last_used_totp_counter
+                    ) VALUES (
+                        'pending-migration-credential', 'pending-migration-user',
+                        'mfa1:keyid:payload', '2026-12-23 00:00:00',
+                        '2026-12-23 00:00:00', NULL, NULL, NULL
+                    )
+                    """
+                )
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO mfa_recovery_codes (
+                        id, credential_id, code_hash, created_at, consumed_at
+                    ) VALUES (
+                        'pending-migration-recovery', 'pending-migration-credential',
+                        :code_hash, '2026-12-23 00:00:00', NULL
+                    )
+                    """
+                ),
+                {"code_hash": "2" * 64},
+            )
+            assert organization_id
+
+        command.upgrade(config, "0022_mfa_lifecycle_maintenance")
+        inspector = inspect(engine)
+        indexes = {index["name"]: index for index in inspector.get_indexes("mfa_credentials")}
+        assert set(indexes) == {
+            "ux_mfa_credentials_user",
+            "ix_mfa_credentials_pending_updated",
+        }
+        assert indexes["ix_mfa_credentials_pending_updated"]["column_names"] == [
+            "updated_at",
+            "id",
+        ]
+        with engine.connect() as connection:
+            index_sql = connection.execute(
+                text(
+                    "SELECT sql FROM sqlite_master "
+                    "WHERE type = 'index' AND name = 'ix_mfa_credentials_pending_updated'"
+                )
+            ).scalar_one()
+            assert "confirmed_at IS NULL" in index_sql
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT COUNT(*) FROM mfa_credentials "
+                        "WHERE id = 'pending-migration-credential'"
+                    )
+                ).scalar_one()
+                == 1
+            )
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT COUNT(*) FROM mfa_recovery_codes "
+                        "WHERE id = 'pending-migration-recovery'"
+                    )
+                ).scalar_one()
+                == 1
+            )
+            assert (
+                connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+                == "0022_mfa_lifecycle_maintenance"
+            )
+
+        command.downgrade(config, "0021_multi_factor_authentication")
+        inspector = inspect(engine)
+        assert set(index["name"] for index in inspector.get_indexes("mfa_credentials")) == {
+            "ux_mfa_credentials_user"
+        }
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT COUNT(*) FROM mfa_credentials "
+                        "WHERE id = 'pending-migration-credential'"
+                    )
+                ).scalar_one()
+                == 1
+            )
+            assert (
+                connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+                == "0021_multi_factor_authentication"
+            )
+
+        command.upgrade(config, "head")
+        inspector = inspect(engine)
+        assert "ix_mfa_credentials_pending_updated" in {
+            index["name"] for index in inspector.get_indexes("mfa_credentials")
+        }
+        with engine.connect() as connection:
+            assert (
+                connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+                == "0022_mfa_lifecycle_maintenance"
+            )
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT COUNT(*) FROM mfa_credentials "
+                        "WHERE id = 'pending-migration-credential'"
+                    )
+                ).scalar_one()
+                == 1
+            )
+    finally:
+        if engine is not None:
+            engine.dispose()
+        get_settings.cache_clear()
+
+
+def test_models_match_migration_head_indexes_for_mfa_tables():
+    from app.models import MFACredential, MFALoginChallenge, MFARecoveryCode
+
+    assert {index.name for index in MFACredential.__table__.indexes} == {
+        "ux_mfa_credentials_user",
+        "ix_mfa_credentials_pending_updated",
+    }
+    assert {index.name for index in MFARecoveryCode.__table__.indexes} == {
+        "ix_mfa_recovery_codes_credential_consumed",
+        "ux_mfa_recovery_codes_code_hash",
+    }
+    assert {index.name for index in MFALoginChallenge.__table__.indexes} == {
+        "ix_mfa_login_challenges_expires",
+        "ix_mfa_login_challenges_user_expires",
+        "ux_mfa_login_challenges_token_hash",
+    }

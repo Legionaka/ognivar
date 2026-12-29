@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import secrets
 import struct
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from urllib.parse import quote, urlencode
 
@@ -30,6 +31,12 @@ class MFAConfigurationError(RuntimeError):
 
 class MFAInvalidCiphertextError(RuntimeError):
     """Raised when an encrypted TOTP secret cannot be parsed or decrypted."""
+
+
+@dataclass(frozen=True)
+class MFAKeyIdentifiers:
+    current_key_id: str
+    previous_key_id: str | None
 
 
 def _derive_key(key_string: str) -> bytes:
@@ -65,6 +72,16 @@ def encrypt_totp_secret(secret: str, *, user_id: str) -> str:
     return f"{_ENVELOPE_VERSION}:{_key_id(key_bytes)}:{payload}"
 
 
+def _parse_envelope_structure(ciphertext: str) -> tuple[str, str]:
+    if not isinstance(ciphertext, str):
+        raise MFAInvalidCiphertextError("MFA secret ciphertext envelope is malformed")
+    parts = ciphertext.split(":")
+    if len(parts) != 3 or parts[0] != _ENVELOPE_VERSION or not parts[1]:
+        raise MFAInvalidCiphertextError("MFA secret ciphertext envelope is malformed")
+    _, envelope_key_id, payload = parts
+    return envelope_key_id, payload
+
+
 def _decode_payload(payload: str) -> bytes:
     padding = "=" * (-len(payload) % 4)
     try:
@@ -73,12 +90,38 @@ def _decode_payload(payload: str) -> bytes:
         raise MFAInvalidCiphertextError("MFA secret ciphertext payload is malformed") from exc
 
 
+def configured_mfa_key_identifiers() -> MFAKeyIdentifiers:
+    """Return key identifiers for configured MFA encryption keys, failing closed."""
+    settings = get_settings()
+    current_key = settings.ognivar_mfa_encryption_key
+    if not current_key:
+        raise MFAConfigurationError(
+            "OGNIVAR_MFA_ENCRYPTION_KEY must be configured to use MFA encryption"
+        )
+    previous_key = settings.ognivar_mfa_encryption_key_previous or None
+    return MFAKeyIdentifiers(
+        current_key_id=_key_id(_derive_key(current_key)),
+        previous_key_id=_key_id(_derive_key(previous_key)) if previous_key else None,
+    )
+
+
+def parse_totp_envelope(ciphertext: str) -> tuple[str, bytes]:
+    """Validate envelope structure and return its key id and raw payload bytes."""
+    envelope_key_id, payload = _parse_envelope_structure(ciphertext)
+    raw_payload = _decode_payload(payload)
+    if len(raw_payload) <= _NONCE_BYTES:
+        raise MFAInvalidCiphertextError("MFA secret ciphertext payload is truncated")
+    return envelope_key_id, raw_payload
+
+
+def totp_envelope_key_id(ciphertext: str) -> str:
+    """Return the key identifier from a structurally valid envelope."""
+    return _parse_envelope_structure(ciphertext)[0]
+
+
 def decrypt_totp_secret(ciphertext: str, *, user_id: str) -> str:
     """Decrypt a TOTP secret using the current or previous configured key."""
-    parts = ciphertext.split(":")
-    if len(parts) != 3 or parts[0] != _ENVELOPE_VERSION or not parts[1]:
-        raise MFAInvalidCiphertextError("MFA secret ciphertext envelope is malformed")
-    _, envelope_key_id, payload = parts
+    envelope_key_id, payload = _parse_envelope_structure(ciphertext)
 
     settings = get_settings()
     current_key = settings.ognivar_mfa_encryption_key
@@ -117,6 +160,12 @@ def decrypt_totp_secret(ciphertext: str, *, user_id: str) -> str:
         except UnicodeDecodeError as exc:
             raise MFAInvalidCiphertextError("MFA secret plaintext is not valid UTF-8") from exc
     raise MFAInvalidCiphertextError("MFA secret ciphertext could not be decrypted")
+
+
+def reencrypt_totp_secret(ciphertext: str, *, user_id: str) -> str:
+    """Decrypt an authenticated envelope and re-encrypt the same secret with the current key."""
+    secret = decrypt_totp_secret(ciphertext, user_id=user_id)
+    return encrypt_totp_secret(secret, user_id=user_id)
 
 
 def generate_totp_secret() -> str:
