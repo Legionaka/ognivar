@@ -43,9 +43,15 @@ services:
       OGNIVAR_BOOTSTRAP_KEY: ""
       OGNIVAR_MFA_ENCRYPTION_KEY: ""
       OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS: ""
+      OGNIVAR_BACKUP_DIR: /var/lib/ognivar/backups
     command: ["python", "-m", "app.worker"]
+    volumes:
+      - ognivar_backups:/var/lib/ognivar/backups
     depends_on:
       migrate:
         condition: service_completed_successfully
     restart: unless-stopped
     stop_grace_period: 45s
+
+volumes:
+  ognivar_backups:

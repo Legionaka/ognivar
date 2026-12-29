@@ -70,7 +70,12 @@ services:
       OGNIVAR_METRICS_TOKEN: ${OGNIVAR_METRICS_TOKEN:-}
       OGNIVAR_WORKER_METRICS_HOST: ${OGNIVAR_WORKER_METRICS_HOST:-127.0.0.1}
       OGNIVAR_WORKER_METRICS_PORT: ${OGNIVAR_WORKER_METRICS_PORT:-0}
+      # The local Compose worker uses the direct local PostgreSQL service for backups.
+      OGNIVAR_BACKUP_SOURCE_ENV: DATABASE_URL
+      OGNIVAR_BACKUP_DIR: /var/lib/ognivar/backups
     command: ["python", "-m", "app.worker"]
+    volumes:
+      - ognivar_backups:/var/lib/ognivar/backups
     networks:
       default:
       monitoring:
@@ -112,3 +117,4 @@ networks:
 volumes:
   ognivar_postgres_data:
   ognivar_prometheus_data:
+  ognivar_backups:
