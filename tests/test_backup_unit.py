@@ -208,7 +208,7 @@ def test_verify_valid_manifest_and_all_failure_cases(tmp_path, monkeypatch):
     unsupported_artifact, _ = _write_manifest_pair(
         tmp_path / "version",
         name="ognivar-backup-20260101T000005Z-abcdef123456.dump",
-        manifest_overrides={"manifest_format_version": 2},
+        manifest_overrides={"manifest_format_version": 99},
     )
     unsupported = verify_backup(unsupported_artifact)
     assert unsupported["valid"] is False
