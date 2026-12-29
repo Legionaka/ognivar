@@ -51,30 +51,49 @@ Do not use this runbook to deploy now; the production launch gate in production-
 
 ## Database backup and restore
 
-Use provider-managed point-in-time recovery/snapshots as the primary recovery mechanism where available. Add encrypted logical backups for portability and independent recovery. Keep backups outside the database account/project and restrict access.
+Use provider-managed point-in-time recovery/snapshots as the primary recovery mechanism where available. Add encrypted logical backups for portability and independent recovery. Keep backups outside the database account/project and restrict access. See [disaster recovery](disaster-recovery.md) for the full architecture, manifest format, retention rules, Neon workflow, recovery objectives and evidence requirements.
 
-Example logical backup using the direct connection string supplied through the protected environment:
+Operator backup commands require PostgreSQL 17-compatible client tools and read the direct source connection URL from a protected environment variable without putting credentials in command arguments:
 
-    pg_dump --format=custom --no-owner --no-acl \
-      --file="ognivar-$(date -u +%Y%m%dT%H%M%SZ).dump" \
-      "$DATABASE_URL_UNPOOLED"
+    export OGNIVAR_PG_DUMP=/path/to/postgresql/17/bin/pg_dump
+    export OGNIVAR_PG_RESTORE=/path/to/postgresql/17/bin/pg_restore
+    uv run python -m app.backup create \
+      --source-env DATABASE_URL_UNPOOLED \
+      --output-dir ./backups
 
-Protect the output with encryption at rest and in transit, verify the dump exit code, record its size and checksum, and upload it to an access-controlled backup location. Do not print the connection string or put it in shell history.
+This creates a custom-format archive with a non-secret JSON manifest, restrictive file permissions, atomic publication and built-in integrity verification. Verify an artifact before copying, retaining or restoring it:
 
-MFA data changes backup handling. Database backups contain encrypted TOTP secrets (`mfa_credentials`), SHA-256 recovery-code hashes (`mfa_recovery_codes`) and SHA-256 login-challenge hashes (`mfa_login_challenges`); protect backups accordingly. Back up `OGNIVAR_MFA_ENCRYPTION_KEY` and any active `OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS` separately in the secret manager, never in the same backup bundle or repository. Restoring a database requires matching key material for the stored envelope key IDs; without it, key-dependent MFA operations fail closed with HTTP 503, and lost key material cannot decrypt existing TOTP secrets. Include an MFA-enabled account's enrollment and login verification (or a documented equivalent check) when rehearsing restores with MFA data.
+    uv run python -m app.backup verify --artifact ./backups/ognivar-backup-<timestamp>-<hex>.dump
 
-Restore drills must use a new isolated database, never the live production database:
+`verify` proves artifact/manifest integrity and PostgreSQL archive readability relative to the manifest; it does not prove restoration or authenticity against a malicious actor. Upload verified backups to an encrypted, access-controlled off-host location. Do not print connection strings or put credentials in shell history. Record the manifest creation time and monitor backup age against the 24-hour RPO engineering target (not a service-level guarantee).
 
-    createdb ognivar_restore_drill
-    pg_restore --no-owner --no-acl \
-      --dbname="$RESTORE_DATABASE_URL" \
-      ognivar-backup.dump
+MFA data changes backup handling. Database backups contain encrypted TOTP secrets (`mfa_credentials`), SHA-256 recovery-code hashes (`mfa_recovery_codes`) and SHA-256 login-challenge hashes (`mfa_login_challenges`); protect backups accordingly. Back up `OGNIVAR_MFA_ENCRYPTION_KEY` and any active `OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS` separately in the secret manager, never in the same backup bundle or repository. Restoring a database requires matching key material for the stored envelope key IDs; without it, key-dependent MFA operations fail closed with HTTP 503, and lost key material cannot decrypt existing TOTP secrets. Coordinate MFA key retirement with backup retention so retained backups that contain old envelope key IDs remain recoverable.
 
-After restore, verify the Alembic revision, key table counts, tenant ownership relationships, recent service checks, incidents, SLOs, telemetry retention, webhook delivery history and MFA credential/recovery-code/challenge counts. Confirm the restored API uses matching MFA encryption key material and verify MFA login in the isolated environment when MFA is active. Run read-only API smoke tests against the restored environment. Record backup timestamp, restore duration, observed data-loss window, errors and operator. Drop the isolated drill database only after evidence is retained.
+Restore drills must target a new, isolated, empty disposable database, never the live production database. Create the target explicitly (for example `CREATE DATABASE ognivar_restore_rehearsal_<date> TEMPLATE template0`), put its URL in `OGNIVAR_RESTORE_DATABASE_URL` in the protected environment, and restore with explicit isolation acknowledgement:
 
-For provider PITR, restore to a new branch/database first. Validate it before any controlled cutover. Never test restore procedures by overwriting production.
+    uv run python -m app.backup restore \
+      --artifact ./backups/ognivar-backup-<timestamp>-<hex>.dump \
+      --target-env OGNIVAR_RESTORE_DATABASE_URL \
+      --mode isolated-rehearsal \
+      --confirm-isolated-target
 
-See [security and operations hardening](security-operations-hardening.md) for login timing protection, account throttling, trusted-proxy configuration and executable logical backup/restore-drill scripts. See [runtime hardening](runtime-hardening.md) for startup validation, database pool settings, health checks and graceful shutdown.
+The command verifies the artifact first, rejects same-database/configured-production/Neon-production targets by default, requires an empty target, refuses schema revision mismatches unless `--accept-schema-mismatch` is explicitly supplied (it never runs migrations), restores with `--exit-on-error --single-transaction`, and runs database, MFA, worker and in-process API recovery smoke checks. Optionally pass `--smoke-api-key-env OGNIVAR_SMOKE_API_KEY` and `--smoke-session-token-env OGNIVAR_SMOKE_SESSION_TOKEN` using synthetic/disposable-target credentials only. Record backup timestamp, restore and total duration, Alembic revision, validation results, observed data-loss window, operator and errors; never record key material, passwords or tokens. Drop the isolated drill database only after evidence is retained. Run a restore rehearsal at least monthly and after significant persistence/authentication changes; the 60-minute small-dataset RTO is an engineering rehearsal target, not a guarantee.
+
+For a failed or timed-out restore (`pg_restore` exit 4) or post-validation failure (exit 5), do not reuse the target for production; preserve sanitized diagnostics, fix the cause, and discard/recreate the disposable target. If smoke reports missing MFA key material, retrieve the matching key version from the separate secret backup; do not delete MFA rows or disable MFA to force validation. For provider PITR, restore to a new branch/database first and validate before any controlled cutover. Never test restore procedures by overwriting production.
+
+Routine restoration rehearsal is not disaster response. In an actual disaster (data corruption, database loss or failed migration), declare an incident, stop writes/traffic, preserve evidence, select the most recent verified backup/provider recovery point, restore into a fresh isolated target, validate with matching MFA keys, and perform a controlled cutover only after approval. Use the full [disaster recovery procedure](disaster-recovery.md) and record the outcome in the operator record below.
+
+Local backup retention is conservative and dry-run by default:
+
+    uv run python -m app.backup retention --backup-dir ./backups --keep-newest 3 --min-age-hours 24
+    # Review the candidates, then apply explicitly:
+    uv run python -m app.backup retention --backup-dir ./backups --keep-newest 3 --min-age-hours 24 --apply
+
+Retention preserves the newest valid backup, unrelated files, invalid pairs and symlinks, and rechecks path resolution and symlinks before deletion. Local backups do not protect against host loss; retain encrypted off-host copies and restrict access.
+
+The wrappers `scripts/backup-postgres.sh` and `scripts/restore-drill.sh` delegate to this CLI without putting URLs in process arguments; `scripts/restore-drill.sh` requires `CONFIRM_ISOLATED_RESTORE=yes` and does not auto-confirm nonlocal/Neon targets.
+
+See [security and operations hardening](security-operations-hardening.md) for login timing protection, account throttling and trusted-proxy configuration. See [runtime hardening](runtime-hardening.md) for startup validation, database pool settings, health checks and graceful shutdown.
 
 ## Incident response
 
