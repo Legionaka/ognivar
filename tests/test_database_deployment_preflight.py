@@ -261,7 +261,8 @@ def test_connectivity_preflight_against_isolated_postgres_does_not_mutate_schema
         settings, role="api", environment="test", timeout_seconds=5.0, check_schema=True
     )
     checks = {check["id"]: check for check in report["checks"]}
-    assert checks["database.connection"]["status"] == "PASS"
+    assert checks["database.connectivity"]["status"] == "PASS"
+    assert report["connection"]["status"] == "PASS"
     assert report["connection"]["latency_ms"] is not None
     assert report["mutations_performed"] is False
     engine = create_engine(url)

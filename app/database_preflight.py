@@ -427,16 +427,16 @@ def connectivity_preflight(
     if not schema_ok:
         exit_code = schema_exit
     checks = list(config_report["checks"])
+    checks.append(
+        {
+            "id": "database.connectivity",
+            "status": "PASS",
+            "severity": "info",
+            "reason": "read-only database connection succeeded",
+            "remediation": "",
+        }
+    )
     if schema_ok:
-        checks.append(
-            {
-                "id": "database.connectivity",
-                "status": "PASS",
-                "severity": "info",
-                "reason": "read-only database connection succeeded",
-                "remediation": "",
-            }
-        )
         if check_schema:
             checks.append(
                 {
