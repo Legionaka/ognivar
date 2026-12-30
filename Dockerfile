@@ -12,7 +12,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     OGNIVAR_BUILD_TIMESTAMP=${BUILD_TIMESTAMP} \
     OGNIVAR_RELEASE_ID=${RELEASE_ID}
 
-LABEL org.opencontainers.image.title="OGNIVAR Monitor API" \
+LABEL org.opencontainers.image.title="ognivar-monitor" \
       org.opencontainers.image.version="${APP_VERSION}" \
       org.opencontainers.image.revision="${APP_REVISION}" \
       org.opencontainers.image.created="${BUILD_TIMESTAMP}" \

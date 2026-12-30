@@ -71,9 +71,41 @@ jobs:
       - name: Validate deployment CLI interfaces
         run: |
           uv run python -m app.runtime_config --help >/dev/null
+          uv run python -m app.environment_inventory --help >/dev/null
+          uv run python -m app.secret_contract --help >/dev/null
+          uv run python -m app.database_preflight --help >/dev/null
           uv run python -m app.migrations --help >/dev/null
           uv run python -m app.release_tooling --help >/dev/null
           uv run python -m app.smoke --help >/dev/null
+          uv run python -m app.deployment_manifest --help >/dev/null
+          uv run python -m app.deployment_preflight --help >/dev/null
+          uv run python -m app.launch_readiness --help >/dev/null
+          uv run python -m app.backup_readiness --help >/dev/null
+          uv run python -m app.release_artifacts --help >/dev/null
+      - name: Validate production contracts without external infrastructure
+        run: |
+          uv run python -m app.deployment_manifest --environment production --role api --json > /tmp/ognivar-manifest.json
+          uv run python -m app.deployment_manifest --validate /tmp/ognivar-manifest.json --json >/dev/null
+          uv run python -m app.launch_readiness --template --environment production --role api --json > /tmp/ognivar-launch-template.json
+          uv run python - <<'PY'
+          import json
+          from pathlib import Path
+
+          payload = json.loads(Path("/tmp/ognivar-manifest.json").read_text())
+          assert payload["valid"] is True
+          manifest = payload["manifest"]
+          assert manifest["schema_version"]
+          assert manifest["release"]
+          assert manifest["required_checks"]
+          assert manifest["schema"]["single_head"] is True
+
+          template = json.loads(Path("/tmp/ognivar-launch-template.json").read_text())
+          assert len(template["categories"]) == 15
+          assert all(
+              entry["status"] == "NOT_VERIFIED" for entry in template["categories"].values()
+          )
+          assert "PRODUCTION_READY" not in json.dumps(template)
+          PY
       - name: Validate migration preflight and offline SQL on CI PostgreSQL
         run: |
           set +e
@@ -106,13 +138,23 @@ jobs:
 
           required_docs = [
               "docs/operations/README.md",
+              "docs/operations/production-environment.md",
               "docs/operations/production-deployment.md",
               "docs/operations/production-configuration.md",
+              "docs/operations/production-secrets.md",
+              "docs/operations/production-database.md",
+              "docs/operations/production-networking.md",
+              "docs/operations/production-monitoring.md",
+              "docs/operations/production-backups.md",
+              "docs/operations/production-rollback.md",
+              "docs/operations/controlled-launch.md",
               "docs/operations/health-and-readiness.md",
               "docs/operations/release-management.md",
               "docs/operations/rollback-and-forward-recovery.md",
               "docs/operations/deployment-troubleshooting.md",
               "docs/operations/release-acceptance-checklist.md",
+              "docs/operations/production-acceptance-checklist.md",
+              "docs/operations/release-evidence.md",
               "docs/verification.md",
           ]
           for path in required_docs:
@@ -220,6 +262,85 @@ jobs:
           assert services["api"]["healthcheck"]["test"][0] == "CMD"
           assert "127.0.0.1:8000/ready" in services["api"]["healthcheck"]["test"][-1]
           PY
+      - name: Validate production Compose topology with synthetic external config
+        run: |
+          cat > /tmp/ognivar-production.env <<'EOF'
+          APP_ENV=production
+          DATABASE_URL=postgresql+psycopg://api_user:synthetic-api-pass@db.example.invalid:5432/ognivar?sslmode=verify-full
+          DATABASE_URL_UNPOOLED=postgresql+psycopg://migration_user:synthetic-mig-pass@db.example.invalid:5432/ognivar?sslmode=verify-full
+          OGNIVAR_BOOTSTRAP_ENABLED=false
+          OGNIVAR_SCHEMA_COMPATIBILITY_CHECK=true
+          OGNIVAR_PUBLIC_ACTION_BASE_URL=https://monitor.example.invalid
+          OGNIVAR_MFA_ENCRYPTION_KEY=synthetic-mfa-key-0123456789abcdef
+          OGNIVAR_METRICS_TOKEN=synthetic-metrics-token
+          OGNIVAR_BACKUP_ENCRYPTION_KEY=c3ludGhldGljLWJhY2t1cC1rZXktMzItYnl0ZXMhISE=
+          OGNIVAR_BACKUP_ENCRYPTION_REQUIRED=true
+          OGNIVAR_BACKUP_SCHEDULE_ENABLED=false
+          OGNIVAR_APP_VERSION=0.3.0
+          OGNIVAR_APP_REVISION=${{ github.sha }}
+          OGNIVAR_BUILD_TIMESTAMP=2026-12-30T00:00:00Z
+          OGNIVAR_RELEASE_ID=ci-${{ github.sha }}
+          EOF
+          export OGNIVAR_ENV_FILE=/tmp/ognivar-production.env
+          export OGNIVAR_IMAGE="registry.example.invalid/ognivar-monitor@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          docker compose --env-file "$OGNIVAR_ENV_FILE" -f docker-compose.production.yml --profile backup config --format json > /tmp/ognivar-production-compose.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          config = json.loads(Path("/tmp/ognivar-production-compose.json").read_text())
+          services = config["services"]
+          assert sorted(services) == ["api", "backup", "migrate", "worker"]
+          assert "build" not in json.dumps(config)
+          for name in ("api", "backup", "migrate", "worker"):
+              service = services[name]
+              assert service["read_only"] is True
+              assert service["init"] is True
+              assert service["cap_drop"] == ["ALL"]
+              assert service["security_opt"] == ["no-new-privileges:true"]
+              assert service["image"].startswith(
+                  "registry.example.invalid/ognivar-monitor@sha256:"
+              )
+              assert "OGNIVAR_ENV_FILE" not in service["environment"]
+          assert services["api"]["ports"][0]["host_ip"] == "127.0.0.1"
+          for name in ("worker", "migrate", "backup"):
+              assert "ports" not in services[name]
+          assert services["backup"]["profiles"] == ["backup"]
+          for name in ("worker", "migrate", "backup"):
+              assert services[name]["healthcheck"]["disable"] is True
+          assert services["migrate"]["command"] == ["python", "-m", "app.migrations", "apply"]
+          assert services["api"]["command"] == [
+              "uvicorn",
+              "app.api:app",
+              "--host",
+              "0.0.0.0",
+              "--port",
+              "8000",
+          ]
+          assert services["worker"]["command"] == ["python", "-m", "app.worker"]
+          assert services["backup"]["command"] == ["python", "-m", "app.backup", "create"]
+          assert services["migrate"]["restart"] == "no"
+          assert services["backup"]["restart"] == "no"
+          for name in ("api", "worker"):
+              assert (
+                  services[name]["depends_on"]["migrate"]["condition"]
+                  == "service_completed_successfully"
+              )
+          assert services["api"]["environment"]["DATABASE_URL_UNPOOLED"] == ""
+          assert services["worker"]["environment"]["DATABASE_URL_UNPOOLED"] == ""
+          assert (
+              services["migrate"]["environment"]["DATABASE_URL"]
+              == services["migrate"]["environment"]["DATABASE_URL_UNPOOLED"]
+          )
+          assert (
+              services["backup"]["environment"]["DATABASE_URL"]
+              == services["backup"]["environment"]["DATABASE_URL_UNPOOLED"]
+          )
+          for name in ("migrate", "worker", "backup"):
+              assert services[name]["environment"]["OGNIVAR_MFA_ENCRYPTION_KEY"] == ""
+              assert services[name]["environment"]["OGNIVAR_BOOTSTRAP_KEY"] == ""
+          PY
+          rm -f /tmp/ognivar-production.env
       - name: Build runtime image
         run: |
           build_timestamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -232,6 +353,7 @@ jobs:
         run: |
           docker run --rm --entrypoint python ognivar-monitor:ci -c "import argon2, email_validator; from app.api import app; from app.release import load_release_metadata; metadata = load_release_metadata(); assert app is not None; assert metadata.git_revision == '${{ github.sha }}'; assert metadata.release_id == 'ci-${{ github.sha }}'; assert metadata.build_timestamp != 'unavailable'; from pathlib import Path; assert not Path('/app/.git').exists()"
           test "$(docker run --rm --entrypoint id ognivar-monitor:ci -u)" = "10001"
+          test "$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.title" }}' ognivar-monitor:ci)" = "ognivar-monitor"
           test "$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' ognivar-monitor:ci)" = "${{ github.sha }}"
           test "$(docker inspect --format '{{ index .Config.Labels "com.ognivar.release.id" }}' ognivar-monitor:ci)" = "ci-${{ github.sha }}"
           test "$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.created" }}' ognivar-monitor:ci)" = "$CI_BUILD_TIMESTAMP"

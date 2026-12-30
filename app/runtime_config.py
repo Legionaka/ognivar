@@ -15,6 +15,7 @@ from app.backup_config import BackupSettings, load_backup_settings
 from app.config import Settings, get_settings
 from app.release import UNAVAILABLE, ReleaseMetadata
 
+RUNTIME_CONFIG_CONTRACT_VERSION = "1.0"
 VALID_ROLES = ("api", "worker", "migration", "backup", "operations")
 ENVIRONMENTS = {"development", "test", "staging", "production", "prod"}
 PRODUCTION_ENVIRONMENTS = {"production", "prod"}
@@ -88,6 +89,11 @@ def _issue(
 def _has_placeholder(value: str) -> bool:
     lower = value.strip().lower()
     return any(marker in lower for marker in PLACEHOLDER_MARKERS)
+
+
+def is_placeholder_value(value: str) -> bool:
+    """Return whether a configured value looks like an example/placeholder secret."""
+    return _has_placeholder(value)
 
 
 def _database_url_issues(
@@ -305,8 +311,9 @@ def validate_runtime_configuration(
         )
         normalized_env = raw_environment.strip().lower() or "unknown"
     production = normalized_env in PRODUCTION_ENVIRONMENTS
+    strict = production or normalized_env == "staging"
 
-    if production:
+    if strict:
         database_setting = (
             "DATABASE_URL_UNPOOLED"
             if normalized_role in {"migration", "backup"}
@@ -325,6 +332,22 @@ def validate_runtime_configuration(
                 production=True,
                 direct_required=normalized_role == "migration",
                 issues=errors,
+            )
+        if production and settings.log_level == "DEBUG":
+            _issue(
+                errors,
+                "error",
+                "debug_logging_in_production",
+                "OGNIVAR_LOG_LEVEL",
+                "must not be DEBUG in production",
+            )
+        if production and settings.bootstrap_enabled:
+            _issue(
+                warnings,
+                "warning",
+                "bootstrap_enabled_in_production",
+                "OGNIVAR_BOOTSTRAP_ENABLED",
+                "bootstrap provisioning should be disabled outside a controlled window",
             )
         if settings.bootstrap_enabled and not settings.ognivar_bootstrap_key.strip():
             _issue(
@@ -403,7 +426,7 @@ def validate_runtime_configuration(
     ):
         _validate_backup_configuration(
             role=normalized_role,
-            production=production,
+            production=strict,
             issues=errors,
             warnings=warnings,
             provided=backup_settings,

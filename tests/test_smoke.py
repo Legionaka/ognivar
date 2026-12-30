@@ -303,3 +303,134 @@ def test_smoke_cli_exit_codes_and_sanitized_json(monkeypatch, capsys):
     monkeypatch.setattr("app.smoke.run_smoke", real_run_smoke)
     assert smoke_main(["--base-url", "http://monitor.example.com", "--json"]) == 2
     assert "smoke:" in capsys.readouterr().err
+
+
+def test_expected_identity_and_environment_mismatches_fail_diagnostics():
+    report = run_smoke(
+        "https://monitor.example.com",
+        expected_version="9.9.9",
+        client=_client(_healthy_routes()),
+    )
+    by_name = {check["name"]: check for check in report["checks"]}
+    assert report["passed"] is False
+    assert by_name["diagnostics"]["detail"] == "release identity mismatch"
+
+    report = run_smoke(
+        "https://monitor.example.com",
+        expected_environment="staging",
+        client=_client(_healthy_routes()),
+    )
+    by_name = {check["name"]: check for check in report["checks"]}
+    assert by_name["diagnostics"]["detail"] == "environment mismatch"
+
+    report = run_smoke(
+        "https://monitor.example.com",
+        expected_version="0.3.0",
+        expected_revision="abc1234",
+        expected_release_id="0.3.0+abc1234",
+        expected_environment="production",
+        client=_client(_healthy_routes()),
+    )
+    assert report["passed"] is True
+
+
+def test_authenticated_metrics_and_api_checks_use_env_tokens_without_exposure(monkeypatch):
+    seen_headers: list[tuple[str, dict[str, str]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_headers.append((request.url.path, dict(request.headers)))
+        if request.url.path == "/health":
+            return httpx.Response(200, json=_health())
+        if request.url.path == "/ready":
+            return httpx.Response(200, json=_ready())
+        if request.url.path == "/status":
+            return httpx.Response(200, json=_status())
+        if request.url.path == "/metrics":
+            if request.headers.get("authorization"):
+                return httpx.Response(200, text="ognivar_http_requests_total 1")
+            return httpx.Response(401, json={"detail": "unauthorized"})
+        if request.url.path == "/api/v1/services":
+            if request.headers.get("x-api-key"):
+                return httpx.Response(200, json=[])
+            return httpx.Response(401, json={"detail": "unauthorized"})
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False)
+    metrics_secret = "synthetic-metrics-token-0123456789"
+    api_secret = "synthetic-api-key-0123456789"
+    monkeypatch.setenv("SYNTHETIC_METRICS_TOKEN", metrics_secret)
+    monkeypatch.setenv("SYNTHETIC_API_KEY", api_secret)
+    report = run_smoke(
+        "https://monitor.example.com",
+        metrics_token_env="SYNTHETIC_METRICS_TOKEN",
+        api_key_env="SYNTHETIC_API_KEY",
+        client=client,
+    )
+    assert report["passed"] is True
+    by_name = {check["name"]: check for check in report["checks"]}
+    assert by_name["metrics_protection"]["status"] == "passed"
+    assert by_name["metrics_authenticated"]["status"] == "passed"
+    assert by_name["metrics_authenticated"]["required"] is False
+    assert by_name["authenticated_api"]["status"] == "passed"
+    assert by_name["authenticated_api"]["required"] is False
+    metrics_headers = [
+        headers
+        for path, headers in seen_headers
+        if path == "/metrics" and "authorization" in headers
+    ]
+    assert metrics_headers and metrics_headers[0]["authorization"] == f"Bearer {metrics_secret}"
+    api_headers = [
+        headers
+        for path, headers in seen_headers
+        if path == "/api/v1/services" and "x-api-key" in headers
+    ]
+    assert api_headers and api_headers[0]["x-api-key"] == api_secret
+    serialized = json.dumps(report)
+    assert metrics_secret not in serialized
+    assert api_secret not in serialized
+
+
+def test_authenticated_checks_fail_when_env_empty_or_status_unexpected(monkeypatch):
+    monkeypatch.delenv("SYNTHETIC_METRICS_TOKEN", raising=False)
+    monkeypatch.delenv("SYNTHETIC_API_KEY", raising=False)
+    report = run_smoke(
+        "https://monitor.example.com",
+        metrics_token_env="SYNTHETIC_METRICS_TOKEN",
+        api_key_env="SYNTHETIC_API_KEY",
+        client=_client(_healthy_routes()),
+    )
+    assert report["passed"] is False
+    assert "metrics_authenticated" in report["optional_failures"]
+    assert "authenticated_api" in report["optional_failures"]
+
+    monkeypatch.setenv("SYNTHETIC_METRICS_TOKEN", "synthetic-token")
+    monkeypatch.setenv("SYNTHETIC_API_KEY", "synthetic-key")
+    routes = _healthy_routes()
+    routes["/metrics"] = httpx.Response(200, text="metrics")
+    routes["/api/v1/services"] = httpx.Response(503, json={"detail": "unavailable"})
+    report = run_smoke(
+        "https://monitor.example.com",
+        metrics_token_env="SYNTHETIC_METRICS_TOKEN",
+        api_key_env="SYNTHETIC_API_KEY",
+        client=_client(routes),
+    )
+    assert report["passed"] is False
+    by_name = {check["name"]: check for check in report["checks"]}
+    assert by_name["metrics_authenticated"]["status"] == "passed"
+    assert by_name["authenticated_api"]["status"] == "failed"
+
+
+@pytest.mark.parametrize("flag", ["--metrics-token-env", "--api-key-env"])
+def test_smoke_cli_rejects_invalid_env_var_names(monkeypatch, capsys, flag):
+    assert (
+        smoke_main(
+            [
+                "--base-url",
+                "https://monitor.example.com",
+                flag,
+                "lowercase_or_bad",
+            ]
+        )
+        == 2
+    )
+    assert "uppercase environment variable name" in capsys.readouterr().err
