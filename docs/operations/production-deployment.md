@@ -6,7 +6,8 @@
 
 The repository supports these patterns as building blocks; infrastructure provisioning and network policy remain operator responsibilities:
 
-1. **Single-host Docker Compose with external secrets:** `docker-compose.yml` or `docker-compose.neon.yml` on a hardened host. API binds to host loopback by default; put a reverse proxy in front of it. PostgreSQL is not published by default in local Compose; Neon Compose has no local database.
+0. **Single-host production Compose with immutable image (`docker-compose.production.yml`):** builds nothing and embeds no credentials/database/monitoring stack. It requires `OGNIVAR_IMAGE` (prefer an immutable `registry/repository@sha256:<digest>` digest) and an external non-committed `OGNIVAR_ENV_FILE`, runs `migrate` once before API/worker, publishes API only on host loopback and exposes no public worker/migrate/backup ports. It is a single-host baseline, not a high-availability deployment.
+1. **Single-host Docker Compose with external secrets (development/Neon):** `docker-compose.yml` or `docker-compose.neon.yml` on a hardened host. API binds to host loopback by default; put a reverse proxy in front of it. PostgreSQL is not published by default in local Compose; Neon Compose has no local database. Local Compose is for development/rehearsal; Neon Compose remains a supported managed-PostgreSQL pattern.
 2. **Managed PostgreSQL:** provide a direct migration URL only to the migration job and a pooled/runtime URL to API/worker, with TLS and least-privilege roles. The local Compose `db` service is for development and rehearsal only.
 3. **Neon:** `docker-compose.neon.yml` uses the pooled runtime URL for API/worker and the direct URL only for the migration container. Set `.env.neon` from `.env.neon.example`, replace all placeholders and inject secrets externally.
 4. **Separated API and worker:** run API replicas behind a proxy/LB and at least one worker process; both start only after the migration job completes successfully. Workers have no public listener and optional worker metrics port should stay private.
@@ -38,7 +39,31 @@ Use an immutable image digest or tag built from the exact reviewed commit. Recor
 - Images run as non-root UID 10001, install locked runtime dependencies, include PostgreSQL client tools for backup/restore, and use exec-form commands with `STOPSIGNAL SIGTERM`.
 - Compose API/worker/migrate services use `init: true`, read-only root filesystems with `/tmp` tmpfs, dropped capabilities, `no-new-privileges`, loopback-only API publication and 45s/120s stop grace periods aligned with shutdown behavior.
 - `depends_on: service_completed_successfully` on `migrate` controls startup order only; application readiness still verifies database/schema compatibility. Worker does not depend on API health.
+- `docker-compose.production.yml` is the production-oriented single-host baseline: external immutable image/config, no build/db/monitoring services, non-root read-only containers, `init`, `/tmp` tmpfs, dropped capabilities, `no-new-privileges`, disabled healthchecks for one-shot/non-HTTP roles, explicit migration ordering, loopback-only API publication and no public worker ports. It is not Compose high availability; external ingress, database, storage, monitoring and secret injection remain operator-managed.
 - Compose files are deployment building blocks, not a complete hardened production perimeter. Off-host backups, secret injection, TLS ingress, private networks, monitoring and host patching remain external.
+
+## Process topology and operator responsibilities
+
+| Process / workload | Responsibilities | Startup / failure boundary |
+|---|---|---|
+| `migrate` (one-shot) | Validate migration config, preflight state, acquire PostgreSQL advisory lock, apply to head, post-verify revision. | Runs once per release before API/worker (`depends_on: service_completed_successfully`); exits nonzero on lock/failure/verify error and does not restart (`restart: "no"`). Never runs on API/worker startup. |
+| `api` | HTTP API, auth/MFA, readiness/lifecycle, metrics; fail-closed config/schema checks. | Starts only after successful migration; `/health` stays live while `/ready` returns 503 on DB/schema/lifecycle failure. Can scale behind external ingress/LB only after external session/rate-limit/DB-pool sizing; Compose defines one instance and is not HA. |
+| `worker` | Durable check/notification/email/escalation jobs, MFA maintenance, retention, optional backup scheduler. | Starts after migration success; no public listener; durable jobs remain queued if down. Keep one active scheduler/backup worker per state/lock scope: there is no distributed scheduling/leader election, so do not run multiple scheduler replicas against unsynchronized volumes. |
+| `backup` (one-shot profile) | Operator-initiated encrypted logical backup/verify/recovery CLI; local volume or live-validated S3-compatible storage. | Not started by default (`--profile backup`), no public ports, `restart: "no"`; external storage/key validation and retention/restore approval are operator responsibilities. |
+| Monitoring (external) | Prometheus/agent scraping API/worker over private network with token auth, alert evaluation, routing/delivery/acknowledgement. | Not embedded in production Compose. Local `monitoring` profile is rehearsal/CI topology only; production collection/delivery/acknowledgement remain external and unverified by the repository. |
+
+Production Compose invocation uses shell/exported path variables plus the external env file for interpolation; never commit the env file or rendered config with values:
+
+```bash
+export OGNIVAR_ENV_FILE=/etc/ognivar/production.env
+export OGNIVAR_IMAGE=registry.example/ognivar-monitor@sha256:<digest>
+docker compose --env-file "$OGNIVAR_ENV_FILE" -f docker-compose.production.yml config --quiet
+docker compose --env-file "$OGNIVAR_ENV_FILE" -f docker-compose.production.yml up -d migrate
+docker compose --env-file "$OGNIVAR_ENV_FILE" -f docker-compose.production.yml up -d api
+docker compose --env-file "$OGNIVAR_ENV_FILE" -f docker-compose.production.yml up -d worker
+```
+
+The env file supplies the role secrets/configuration; Compose overrides role-specific database URLs and blanks non-applicable secrets (migration/backup use direct `DATABASE_URL_UNPOOLED`; API/worker blank `DATABASE_URL_UNPOOLED`). Run one-shot backups only after verifying configuration/keys and authorization: `docker compose --env-file "$OGNIVAR_ENV_FILE" -f docker-compose.production.yml --profile backup run --rm backup` (equivalent to `python -m app.backup create`); see [production backups](production-backups.md).
 
 ## Failure matrix
 
@@ -57,9 +82,18 @@ Use an immutable image digest or tag built from the exact reviewed commit. Recor
 
 ## Related documents
 
+- [Controlled launch](controlled-launch.md)
+- [Production environment](production-environment.md)
 - [Production configuration](production-configuration.md)
+- [Production secrets](production-secrets.md)
+- [Production database](production-database.md)
+- [Production networking](production-networking.md)
+- [Production monitoring](production-monitoring.md)
+- [Production backups](production-backups.md)
 - [Release management](release-management.md)
-- [Rollback and forward recovery](rollback-and-forward-recovery.md)
+- [Production rollback](production-rollback.md)
 - [Deployment troubleshooting](deployment-troubleshooting.md)
 - [Release acceptance checklist](release-acceptance-checklist.md)
+- [Production acceptance checklist](production-acceptance-checklist.md)
+- [Release evidence](release-evidence.md)
 - [Disaster recovery](../disaster-recovery.md)

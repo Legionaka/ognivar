@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import sys
 from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
@@ -12,6 +14,7 @@ import httpx
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
+_ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
 
 @dataclass(frozen=True)
@@ -74,12 +77,47 @@ def _client_for(timeout_seconds: float) -> httpx.Client:
     )
 
 
+def _request_status(
+    client: httpx.Client,
+    *,
+    url: str,
+    headers: dict[str, str] | None = None,
+) -> tuple[int | None, str | None]:
+    try:
+        response = client.get(url, headers=headers)
+    except httpx.TimeoutException:
+        return None, "request timed out"
+    except httpx.ConnectError as exc:
+        message = str(exc).lower()
+        if any(marker in message for marker in ("certificate", "ssl", "tls")):
+            return None, "TLS connection failed"
+        return None, "connection failed"
+    except httpx.HTTPError as exc:
+        name = type(exc).__name__.lower()
+        if "ssl" in name or "certificate" in name:
+            return None, "TLS verification failed"
+        if "timeout" in name:
+            return None, "request timed out"
+        return None, "request failed"
+    if response.status_code in REDIRECT_STATUS_CODES:
+        return response.status_code, "unexpected redirect response"
+    return response.status_code, None
+
+
+def _validate_env_name(env_name: str, *, flag: str) -> str:
+    name = env_name.strip()
+    if not _ENV_NAME_RE.fullmatch(name):
+        raise ValueError(f"{flag} must be an uppercase environment variable name")
+    return name
+
+
 def _request_json(
     client: httpx.Client,
     *,
     url: str,
     headers: dict[str, str] | None = None,
-) -> tuple[int | None, dict[str, object] | None, str | None]:
+    allow_list: bool = False,
+) -> tuple[int | None, dict[str, object] | list[object] | None, str | None]:
     try:
         response = client.get(url, headers=headers)
     except httpx.TimeoutException:
@@ -103,7 +141,7 @@ def _request_json(
         parsed = response.json()
     except ValueError:
         return status_code, None, "invalid JSON response"
-    if not isinstance(parsed, dict):
+    if not isinstance(parsed, dict) and not (allow_list and isinstance(parsed, list)):
         return status_code, None, "invalid response shape"
     return status_code, parsed, None
 
@@ -114,12 +152,27 @@ def run_smoke(
     timeout_seconds: float = 5.0,
     allow_local_http: bool = False,
     check_metrics: bool = False,
+    expected_version: str | None = None,
+    expected_revision: str | None = None,
+    expected_release_id: str | None = None,
+    expected_environment: str | None = None,
+    metrics_token_env: str | None = None,
+    api_key_env: str | None = None,
     client: httpx.Client | None = None,
 ) -> dict[str, object]:
     """Run non-mutating smoke checks against an explicitly provided API origin."""
     if not 0.1 <= timeout_seconds <= 30.0:
         raise ValueError("timeout must be between 0.1 and 30 seconds")
     origin, _host = validate_target(base_url, allow_local_http=allow_local_http)
+    metrics_env = (
+        _validate_env_name(metrics_token_env, flag="--metrics-token-env")
+        if metrics_token_env
+        else None
+    )
+    api_key_env_name = (
+        _validate_env_name(api_key_env, flag="--api-key-env") if api_key_env else None
+    )
+    check_metrics = check_metrics or bool(metrics_env)
     checks: list[SmokeCheck] = []
     owned_client = client is None
     active_client = client or _client_for(timeout_seconds)
@@ -174,6 +227,21 @@ def run_smoke(
             schema_ok = schema_state == "current" or (
                 schema_state == "not_checked" and environment != "production"
             )
+            release_mismatch = False
+            if release_valid:
+                expected_release_fields = {
+                    "app_version": expected_version,
+                    "git_revision": expected_revision,
+                    "release_id": expected_release_id,
+                }
+                release_mismatch = any(
+                    wanted is not None and release.get(field) != wanted
+                    for field, wanted in expected_release_fields.items()
+                )
+            environment_mismatch = (
+                expected_environment is not None
+                and payload.get("environment") != expected_environment
+            )
             if not release_valid:
                 detail = "missing release metadata"
             elif lifecycle_state != "ready":
@@ -182,6 +250,10 @@ def run_smoke(
                 detail = "database component is not ready"
             elif not schema_ok:
                 detail = "database schema is not compatible"
+            elif release_mismatch:
+                detail = "release identity mismatch"
+            elif environment_mismatch:
+                detail = "environment mismatch"
             else:
                 detail = "diagnostics contract valid"
             status = "passed" if detail == "diagnostics contract valid" else "failed"
@@ -245,6 +317,93 @@ def run_smoke(
                     None,
                 )
             )
+
+        if metrics_env is not None:
+            token = os.environ.get(metrics_env, "").strip()
+            if not token:
+                checks.append(
+                    SmokeCheck(
+                        "metrics_authenticated",
+                        False,
+                        "failed",
+                        "metrics token environment variable is empty",
+                        None,
+                    )
+                )
+            else:
+                status_code, error = _request_status(
+                    active_client,
+                    url=f"{origin}/metrics",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                if error is not None:
+                    checks.append(
+                        SmokeCheck("metrics_authenticated", False, "failed", error, status_code)
+                    )
+                elif status_code != 200:
+                    checks.append(
+                        SmokeCheck(
+                            "metrics_authenticated",
+                            False,
+                            "failed",
+                            "authenticated metrics access returned unexpected status",
+                            status_code,
+                        )
+                    )
+                else:
+                    checks.append(
+                        SmokeCheck(
+                            "metrics_authenticated",
+                            False,
+                            "passed",
+                            "authenticated metrics access succeeded",
+                            status_code,
+                        )
+                    )
+
+        if api_key_env_name is not None:
+            api_key = os.environ.get(api_key_env_name, "").strip()
+            if not api_key:
+                checks.append(
+                    SmokeCheck(
+                        "authenticated_api",
+                        False,
+                        "failed",
+                        "API key environment variable is empty",
+                        None,
+                    )
+                )
+            else:
+                status_code, _payload, error = _request_json(
+                    active_client,
+                    url=f"{origin}/api/v1/services",
+                    headers={"X-API-Key": api_key},
+                    allow_list=True,
+                )
+                if error is not None:
+                    checks.append(
+                        SmokeCheck("authenticated_api", False, "failed", error, status_code)
+                    )
+                elif status_code != 200:
+                    checks.append(
+                        SmokeCheck(
+                            "authenticated_api",
+                            False,
+                            "failed",
+                            "authenticated API access returned unexpected status",
+                            status_code,
+                        )
+                    )
+                else:
+                    checks.append(
+                        SmokeCheck(
+                            "authenticated_api",
+                            False,
+                            "passed",
+                            "authenticated API access succeeded",
+                            status_code,
+                        )
+                    )
     finally:
         if owned_client:
             active_client.close()
@@ -280,6 +439,20 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="optionally verify the metrics endpoint requires authorization",
     )
+    parser.add_argument("--expected-version", default=None)
+    parser.add_argument("--expected-revision", default=None)
+    parser.add_argument("--expected-release-id", default=None)
+    parser.add_argument("--expected-environment", default=None)
+    parser.add_argument(
+        "--metrics-token-env",
+        default=None,
+        help="name of env var holding a synthetic test metrics token for authenticated check",
+    )
+    parser.add_argument(
+        "--api-key-env",
+        default=None,
+        help="name of env var holding a synthetic test API key for authenticated check",
+    )
     parser.add_argument("--json", action="store_true", help="emit JSON report")
     return parser
 
@@ -292,6 +465,12 @@ def main(argv: list[str] | None = None) -> int:
             timeout_seconds=args.timeout_seconds,
             allow_local_http=args.allow_local_http,
             check_metrics=args.check_metrics,
+            expected_version=args.expected_version,
+            expected_revision=args.expected_revision,
+            expected_release_id=args.expected_release_id,
+            expected_environment=args.expected_environment,
+            metrics_token_env=args.metrics_token_env,
+            api_key_env=args.api_key_env,
         )
     except ValueError as exc:
         print(f"smoke: {exc}", file=sys.stderr)

@@ -1,0 +1,125 @@
+name: ognivar-monitor-production
+
+# Single-host production topology for an immutable, externally built image.
+# This file is not a high-availability deployment and does not provision a
+# database or monitoring stack. External PostgreSQL, TLS-terminating ingress,
+# Prometheus scraping and secret injection are operator-managed.
+#
+# Required environment:
+#   OGNIVAR_ENV_FILE  absolute path to a non-committed production environment file
+#   OGNIVAR_IMAGE     immutable image reference, preferably registry/repository@sha256:...
+# Pass the same environment file to Compose for interpolation:
+#   docker compose --env-file "$OGNIVAR_ENV_FILE" -f docker-compose.production.yml config
+
+x-production-common: &production-common
+  image: ${OGNIVAR_IMAGE:?Set OGNIVAR_IMAGE to an immutable production image reference}
+  env_file:
+    - ${OGNIVAR_ENV_FILE:?Set OGNIVAR_ENV_FILE to the non-committed production environment file}
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+services:
+  migrate:
+    <<: *production-common
+    command: ["python", "-m", "app.migrations", "apply"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL_UNPOOLED:?Set DATABASE_URL_UNPOOLED to the direct PostgreSQL URL}
+      DATABASE_URL_UNPOOLED: ${DATABASE_URL_UNPOOLED:?Set DATABASE_URL_UNPOOLED to the direct PostgreSQL URL}
+      OGNIVAR_BOOTSTRAP_ENABLED: "false"
+      OGNIVAR_BOOTSTRAP_KEY: ""
+      OGNIVAR_RATE_LIMIT_HASH_KEY: ""
+      OGNIVAR_WEBHOOK_SIGNING_KEY: ""
+      OGNIVAR_GITHUB_INTEGRATION_KEY: ""
+      OGNIVAR_EMAIL_API_KEY: ""
+      OGNIVAR_IDENTITY_TOKEN_KEY: ""
+      OGNIVAR_MFA_ENCRYPTION_KEY: ""
+      OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS: ""
+      OGNIVAR_METRICS_TOKEN: ""
+      OGNIVAR_BACKUP_ENCRYPTION_KEY: ""
+      OGNIVAR_BACKUP_ENCRYPTION_KEY_PREVIOUS: ""
+      OGNIVAR_BACKUP_S3_ACCESS_KEY: ""
+      OGNIVAR_BACKUP_S3_SECRET_KEY: ""
+      OGNIVAR_BACKUP_S3_SESSION_TOKEN: ""
+    healthcheck:
+      disable: true
+    restart: "no"
+    stop_grace_period: 120s
+
+  api:
+    <<: *production-common
+    command: ["uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL to the application PostgreSQL URL}
+      DATABASE_URL_UNPOOLED: ""
+    ports:
+      - "127.0.0.1:${OGNIVAR_API_PUBLISHED_PORT:-8000}:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=8)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    stop_grace_period: 45s
+
+  worker:
+    <<: *production-common
+    command: ["python", "-m", "app.worker"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL to the application PostgreSQL URL}
+      DATABASE_URL_UNPOOLED: ""
+      OGNIVAR_BOOTSTRAP_ENABLED: "false"
+      OGNIVAR_BOOTSTRAP_KEY: ""
+      OGNIVAR_MFA_ENCRYPTION_KEY: ""
+      OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS: ""
+      OGNIVAR_BACKUP_DIR: /var/lib/ognivar/backups
+    volumes:
+      - ognivar_backups:/var/lib/ognivar/backups
+    healthcheck:
+      disable: true
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    stop_grace_period: 45s
+
+  backup:
+    <<: *production-common
+    profiles: ["backup"]
+    command: ["python", "-m", "app.backup", "create"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL_UNPOOLED:?Set DATABASE_URL_UNPOOLED to the direct PostgreSQL URL}
+      DATABASE_URL_UNPOOLED: ${DATABASE_URL_UNPOOLED:?Set DATABASE_URL_UNPOOLED to the direct PostgreSQL URL}
+      OGNIVAR_BOOTSTRAP_ENABLED: "false"
+      OGNIVAR_BOOTSTRAP_KEY: ""
+      OGNIVAR_RATE_LIMIT_HASH_KEY: ""
+      OGNIVAR_WEBHOOK_SIGNING_KEY: ""
+      OGNIVAR_GITHUB_INTEGRATION_KEY: ""
+      OGNIVAR_EMAIL_API_KEY: ""
+      OGNIVAR_IDENTITY_TOKEN_KEY: ""
+      OGNIVAR_MFA_ENCRYPTION_KEY: ""
+      OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS: ""
+      OGNIVAR_METRICS_TOKEN: ""
+      OGNIVAR_BACKUP_DIR: /var/lib/ognivar/backups
+    volumes:
+      - ognivar_backups:/var/lib/ognivar/backups
+    healthcheck:
+      disable: true
+    restart: "no"
+    stop_grace_period: 330s
+
+volumes:
+  ognivar_backups:

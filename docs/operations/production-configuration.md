@@ -61,6 +61,9 @@ Release identity is read from environment or build-time image defaults in `app.r
 
 ## Related documents
 
+- [Production environment](production-environment.md)
+- [Production secrets](production-secrets.md)
+- [Controlled launch](controlled-launch.md)
 - [Production deployment](production-deployment.md)
 - [Release management](release-management.md)
 - [Health and readiness](health-and-readiness.md)
