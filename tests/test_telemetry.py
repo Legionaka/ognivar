@@ -492,7 +492,6 @@ def test_telemetry_retention_configuration_is_bounded(monkeypatch):
         get_settings.cache_clear()
 
 
-
 def test_telemetry_cursor_is_unsigned_client_controlled_and_metric_bound():
     observed_at = datetime(2026, 12, 31, 12, 0, tzinfo=UTC)
     cursor = _cursor_encode("metric-one", observed_at, "point-one")
