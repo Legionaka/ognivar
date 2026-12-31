@@ -428,3 +428,42 @@ def test_successful_recovery_cancels_pending_escalation(client, session_factory)
         assert escalation.cancellation_reason == "incident_resolved"
         assert escalation.next_escalation_at is None
     assert process_one_escalation(session_factory) is False
+
+
+def test_on_call_writes_reject_foreign_tenant_members_and_schedules(client, session_factory):
+    user_id = _create_users(session_factory, count=1)[0]
+    foreign_schedule = _create_schedule(client, user_id, "Tenant A private rota")
+
+    tenant = client.post(
+        "/api/v1/organizations",
+        headers={"X-OGNIVAR-Bootstrap-Key": "test-bootstrap-secret"},
+        json={"name": "Tenant B On-call", "slug": "tenant-b-oncall"},
+    )
+    assert tenant.status_code == 201, tenant.text
+    client.headers["X-API-Key"] = tenant.json()["api_key"]["key"]
+
+    foreign_member_schedule = client.post(
+        "/api/v1/on-call/schedules",
+        json={
+            "name": "Attempted foreign member",
+            "rotation_interval_seconds": 604800,
+            "member_user_ids": [user_id],
+        },
+    )
+    assert foreign_member_schedule.status_code == 422
+
+    service = _create_service(client)
+    foreign_schedule_policy = client.post(
+        f"/api/v1/services/{service['id']}/escalation-policy",
+        json={
+            "name": "Attempted foreign schedule",
+            "steps": [{"schedule_id": foreign_schedule["id"], "delay_seconds": 0}],
+        },
+    )
+    assert foreign_schedule_policy.status_code == 422
+
+    foreign_schedule_update = client.patch(
+        f"/api/v1/on-call/schedules/{foreign_schedule['id']}",
+        json={"enabled": False},
+    )
+    assert foreign_schedule_update.status_code == 404
