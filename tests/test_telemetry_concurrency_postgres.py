@@ -40,6 +40,7 @@ from app.schemas import TelemetryBatchCreate, TelemetryPointCreate
 from app.telemetry import ingest_telemetry_batch, prune_expired_telemetry
 from app.worker import process_one_job
 
+
 @pytest.fixture(scope="module")
 def postgres_factory():
     database_url = os.getenv("OGNIVAR_TEST_POSTGRES_URL")
