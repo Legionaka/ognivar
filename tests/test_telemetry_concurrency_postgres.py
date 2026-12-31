@@ -774,7 +774,6 @@ def test_email_worker_discards_stale_result_after_postgres_lease_reclaim(
     assert observed_keys == [idempotency_key, idempotency_key]
 
 
-
 def test_identity_email_worker_discards_stale_result_after_postgres_lease_reclaim(
     postgres_factory,
     monkeypatch,
