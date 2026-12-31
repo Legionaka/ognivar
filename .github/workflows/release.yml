@@ -72,7 +72,7 @@ jobs:
             --output /workspace/candidate-scan.json ognivar-monitor:candidate
           test -s candidate-scan.json
       - name: Upload candidate vulnerability report
-        if: always()
+        if: always() && hashFiles('candidate-scan.json') != ''
         uses: actions/upload-artifact@v4
         with:
           name: candidate-vulnerability-scan
@@ -246,7 +246,7 @@ jobs:
             --output /workspace/scan.json "$IMAGE@$DIGEST"
           test -s scan.json
       - name: Upload vulnerability report before enforcing policy
-        if: always()
+        if: always() && hashFiles('scan.json') != ''
         uses: actions/upload-artifact@v4
         with:
           name: vulnerability-scan
