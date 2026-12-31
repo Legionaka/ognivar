@@ -94,7 +94,7 @@ def build_release_manifest(
         "schema_version": MANIFEST_SCHEMA_VERSION,
         "manifest_type": MANIFEST_TYPE,
         "tooling_version": TOOLING_VERSION,
-        "generated_at": _utc_now(),
+        "generated_at": publication_timestamp or _utc_now(),
         "app": {
             "name": "ognivar-monitor",
             "version": metadata.app_version,
@@ -326,12 +326,33 @@ def validate_manifest(manifest: object) -> list[str]:
         if isinstance(provenance, Mapping):
             if provenance.get("reference") in (UNAVAILABLE, None, ""):
                 errors.append("verification.status 'passed' requires provenance reference")
-            if not provenance.get("verified"):
+            if provenance.get("verified") is not True:
                 errors.append("verification.status 'passed' requires provenance.verified=true")
+        if isinstance(scan, Mapping):
+            if scan.get("result") != "pass":
+                errors.append("verification.status 'passed' requires vulnerability_scan.result='pass'")
+            if scan.get("policy_outcome") != "pass":
+                errors.append("verification.status 'passed' requires vulnerability_scan.policy_outcome='pass'")
+            if scan.get("reference") in (UNAVAILABLE, None, ""):
+                errors.append("verification.status 'passed' requires scan reference")
+        if isinstance(build, Mapping):
+            if build.get("workflow_run_id") in (UNAVAILABLE, None, ""):
+                errors.append("verification.status 'passed' requires workflow run ID")
+            if build.get("workflow_run_url") in (UNAVAILABLE, None, ""):
+                errors.append("verification.status 'passed' requires workflow run URL")
+        if isinstance(sbom, Mapping):
+            if sbom.get("format") in (UNAVAILABLE, None, ""):
+                errors.append("verification.status 'passed' requires SBOM format")
+            checksum = sbom.get("sha256")
+            if not isinstance(checksum, str) or not _SHA256_RE.fullmatch(checksum):
+                errors.append("verification.status 'passed' requires valid SBOM SHA-256")
         if isinstance(image, Mapping) and image.get("digest") in (UNAVAILABLE, None, ""):
             errors.append("verification.status 'passed' requires image digest")
-        if isinstance(source, Mapping) and source.get("commit_sha") in (UNAVAILABLE, None, ""):
-            errors.append("verification.status 'passed' requires source commit SHA")
+        if isinstance(source, Mapping):
+            if source.get("commit_sha") in (UNAVAILABLE, None, ""):
+                errors.append("verification.status 'passed' requires source commit SHA")
+            if source.get("repository") in (UNAVAILABLE, None, ""):
+                errors.append("verification.status 'passed' requires source repository")
 
     return errors
 
