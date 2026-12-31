@@ -356,6 +356,8 @@ def test_api_key_revocation_preserves_last_management_key(client):
 
     remaining = client.get("/api/v1/api-keys").json()
     active_management_keys = [
-        item for item in remaining if item["revoked_at"] is None and "keys:manage" in item["scopes"]
+        item
+        for item in remaining
+        if item["revoked_at"] is None and "keys:manage" in item["scopes"]
     ]
     assert [item["id"] for item in active_management_keys] == [owner_key["id"]]
