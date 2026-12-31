@@ -337,7 +337,6 @@ def test_api_key_cannot_revoke_itself(client):
     assert response.status_code == 409
 
 
-
 def test_api_key_revocation_preserves_last_management_key(client):
     initial_keys = client.get("/api/v1/api-keys").json()
     owner_key = next(item for item in initial_keys if item["name"] == "Test owner key")
@@ -356,8 +355,6 @@ def test_api_key_revocation_preserves_last_management_key(client):
 
     remaining = client.get("/api/v1/api-keys").json()
     active_management_keys = [
-        item
-        for item in remaining
-        if item["revoked_at"] is None and "keys:manage" in item["scopes"]
+        item for item in remaining if item["revoked_at"] is None and "keys:manage" in item["scopes"]
     ]
     assert [item["id"] for item in active_management_keys] == [owner_key["id"]]
