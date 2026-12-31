@@ -535,6 +535,17 @@ def _auth_response(
     )
 
 
+def _lock_organization_membership_changes(db: Session, organization_id: str) -> None:
+    """Serialize membership administration so owner invariants survive concurrent requests."""
+    organization_id_locked = db.scalar(
+        select(Organization.id)
+        .where(Organization.id == organization_id)
+        .with_for_update()
+    )
+    if organization_id_locked is None:
+        raise HTTPException(status_code=404, detail="Organisation not found")
+
+
 def _membership_or_404(
     db: Session,
     membership_id: str,
@@ -1360,6 +1371,7 @@ def update_member_role(
     principal: Principal = Depends(require_roles("owner", "admin")),
     db: Session = Depends(get_session),
 ) -> MembershipOut:
+    _lock_organization_membership_changes(db, principal.organization_id)
     target = _membership_or_404(db, membership_id, principal.organization_id)
     if not _may_manage_target(principal, target.role):
         raise HTTPException(status_code=403, detail="You cannot manage this member's role")
@@ -1399,6 +1411,7 @@ def remove_member(
     principal: Principal = Depends(require_roles("owner", "admin")),
     db: Session = Depends(get_session),
 ) -> None:
+    _lock_organization_membership_changes(db, principal.organization_id)
     target = _membership_or_404(db, membership_id, principal.organization_id)
     if not _may_manage_target(principal, target.role):
         raise HTTPException(status_code=403, detail="You cannot remove this member")
