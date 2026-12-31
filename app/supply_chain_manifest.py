@@ -330,9 +330,13 @@ def validate_manifest(manifest: object) -> list[str]:
                 errors.append("verification.status 'passed' requires provenance.verified=true")
         if isinstance(scan, Mapping):
             if scan.get("result") != "pass":
-                errors.append("verification.status 'passed' requires vulnerability_scan.result='pass'")
+                errors.append(
+                    "verification.status 'passed' requires vulnerability_scan.result='pass'"
+                )
             if scan.get("policy_outcome") != "pass":
-                errors.append("verification.status 'passed' requires vulnerability_scan.policy_outcome='pass'")
+                errors.append(
+                    "verification.status 'passed' requires vulnerability_scan.policy_outcome='pass'"
+                )
             if scan.get("reference") in (UNAVAILABLE, None, ""):
                 errors.append("verification.status 'passed' requires scan reference")
         if isinstance(build, Mapping):
