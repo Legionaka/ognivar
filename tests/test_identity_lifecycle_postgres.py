@@ -17,6 +17,8 @@ from sqlalchemy.orm import sessionmaker
 from alembic import command
 from app.config import get_settings
 from app.identity import (
+    _ensure_another_owner,
+    _lock_organization_membership_changes,
     password_hasher,
     redeem_email_verification_token,
     redeem_password_reset_token,
@@ -379,3 +381,55 @@ def test_outstanding_identity_token_partial_unique_indexes(postgres_factory):
             session.commit()
         with session_factory() as session:
             assert session.get(token_model, second_id) is not None
+
+
+def test_concurrent_owner_changes_cannot_remove_the_last_owner(postgres_factory):
+    session_factory, _engine = postgres_factory
+    organization_id = str(uuid.uuid4())
+    first_user_id = _create_user(
+        session_factory,
+        email=f"owner-a-{uuid.uuid4().hex[:8]}@example.test",
+        verified=True,
+        organization_ids=(organization_id,),
+    )
+    second_user_id = _create_user(
+        session_factory,
+        email=f"owner-b-{uuid.uuid4().hex[:8]}@example.test",
+        verified=True,
+        organization_ids=(organization_id,),
+    )
+    start = threading.Barrier(2)
+
+    def demote_owner(user_id: str):
+        start.wait(timeout=10)
+        with session_factory() as session:
+            _lock_organization_membership_changes(session, organization_id)
+            target = session.scalar(
+                select(OrganizationMembership).where(
+                    OrganizationMembership.organization_id == organization_id,
+                    OrganizationMembership.user_id == user_id,
+                )
+            )
+            assert target is not None
+            try:
+                _ensure_another_owner(session, organization_id, target)
+            except HTTPException as exc:
+                session.rollback()
+                return ("rejected", exc.status_code)
+            target.role = "admin"
+            session.commit()
+            return ("demoted", 200)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(demote_owner, (first_user_id, second_user_id)))
+
+    assert sorted(result[0] for result in results) == ["demoted", "rejected"]
+    assert sum(result[1] == 409 for result in results) == 1
+    with session_factory() as session:
+        remaining_owners = session.scalar(
+            select(func.count(OrganizationMembership.id)).where(
+                OrganizationMembership.organization_id == organization_id,
+                OrganizationMembership.role == "owner",
+            )
+        )
+    assert remaining_owners == 1
