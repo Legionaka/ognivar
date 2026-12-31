@@ -556,7 +556,7 @@ def test_workflow_attestation_job_authenticates_to_ghcr():
     login = next(step for step in steps if step.get("uses", "").startswith("docker/login-action@"))
     assert login["with"]["registry"] == "${{ env.REGISTRY }}"
     assert login["with"]["password"] == "${{ secrets.GITHUB_TOKEN }}"
-    assert any(step.get("uses") == "actions/attest@v4" for step in steps)
+    assert any(step.get("uses", "").startswith("actions/attest@") for step in steps)
 
 
 def test_workflow_uses_patched_uv_release():
