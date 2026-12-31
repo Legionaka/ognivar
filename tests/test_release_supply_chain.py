@@ -577,7 +577,8 @@ def test_workflow_candidate_image_is_scanned_before_pr_validation():
     upload_index = names.index("Upload candidate vulnerability report")
     policy_index = names.index("Enforce candidate CRITICAL/HIGH vulnerability policy")
     assert scan_index < upload_index < policy_index
-    assert steps[upload_index]["if"] == "always()"
+    assert steps[upload_index]["if"].startswith("always()")
+    assert "hashFiles('candidate-scan.json')" in steps[upload_index]["if"]
     assert steps[upload_index]["with"]["path"] == "candidate-scan.json"
 
 
@@ -588,7 +589,8 @@ def test_workflow_published_scan_report_is_uploaded_before_policy():
     upload_index = names.index("Upload vulnerability report before enforcing policy")
     policy_index = names.index("Enforce CRITICAL/HIGH vulnerability policy")
     assert upload_index < policy_index
-    assert steps[upload_index]["if"] == "always()"
+    assert steps[upload_index]["if"].startswith("always()")
+    assert "hashFiles('scan.json')" in steps[upload_index]["if"]
     assert steps[upload_index]["with"]["path"] == "scan.json"
 
 
