@@ -17,6 +17,10 @@ Use this checklist with [controlled launch](controlled-launch.md), [release evid
 
 Allowed evidence statuses are `PASS`, `FAIL`, `WARN`, `NOT_VERIFIED`, `NOT_APPLICABLE`; unknown/missing statuses become `NOT_VERIFIED`. `PRODUCTION_READY` is never emitted. Local rehearsal scopes (`local_rehearsal`, `rehearsal`, `local_staging`, etc.) are downgraded to `NOT_VERIFIED` for production-evidence purposes and cannot satisfy production acceptance. Evidence must match the expected release (`app_version`, `git_revision`, `release_id`) globally and per category; stale evidence or release mismatch blocks. Operator approval is a separate category requiring `approved_by`, `approved_at` and `approval_reference`; top-level `operator_approved` flags do not replace evidence metadata.
 
+## Operational evidence inventory
+
+Use [operational acceptance evidence inventory](operational-acceptance-evidence.md) to validate sanitized backup, recovery and alert evidence before operator review. It does not replace this gate or grant acceptance.
+
 ## Evidence template
 
 ```bash
