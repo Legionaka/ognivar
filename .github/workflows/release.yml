@@ -72,7 +72,7 @@ jobs:
       packages: write
     outputs:
       digest: ${{ steps.build.outputs.digest }}
-      image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+      image: ghcr.io/legionaka/ognivar-monitor
       commit_sha: ${{ steps.identity.outputs.commit_sha }}
       version: ${{ steps.identity.outputs.version }}
       build_timestamp: ${{ steps.identity.outputs.build_timestamp }}
