@@ -95,5 +95,6 @@ The env file supplies the role secrets/configuration; Compose overrides role-spe
 - [Deployment troubleshooting](deployment-troubleshooting.md)
 - [Release acceptance checklist](release-acceptance-checklist.md)
 - [Production acceptance checklist](production-acceptance-checklist.md)
+- [Production verification workflow](production-verification-workflow.md)
 - [Release evidence](release-evidence.md)
 - [Disaster recovery](../disaster-recovery.md)

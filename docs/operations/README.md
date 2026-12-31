@@ -5,6 +5,7 @@ These documents define repository-backed production provisioning, deployment, co
 - [Production environment model](production-environment.md): development/test/staging/production separation, strict validation, inventory contract and environment checklist.
 - [Controlled launch](controlled-launch.md): end-to-end launch sequence, preflight/migration/deploy/smoke sequence, conservative launch gate decisions and external requirements.
 - [Production deployment](production-deployment.md): topology/process responsibilities, immutable-image production Compose, release order, container hardening and failure matrix.
+- [Production verification workflow](production-verification-workflow.md): manual, read-only GitHub Actions smoke verification for an already-running staging or production API.
 - [Production configuration](production-configuration.md): role-aware validation, redacted summaries, runtime/release settings.
 - [Production secrets](production-secrets.md): provider-neutral env injection, role-specific secret contract, MFA/backup key rotation, backup decryption and ownership.
 - [Production database](production-database.md): TLS/pooling/connection budgets, read-only connectivity preflight and controlled advisory-locked migrations (no new migration in M8.0).
