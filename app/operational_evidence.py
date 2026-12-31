@@ -1,4 +1,5 @@
 """Validate sanitized operator evidence; never contact production or grant acceptance."""
+
 import argparse
 import json
 import re
@@ -33,30 +34,42 @@ def assess(data, now, max_age_hours=72):
     results = {}
     for name in CATEGORIES:
         item = checks[name]
-        if not isinstance(item, dict) or set(item) != {"status", "scope", "reference", "observed_at"}:
+        if not isinstance(item, dict) or set(item) != {
+            "status", "scope", "reference", "observed_at"
+        }:
             raise ValueError("invalid check schema")
         status, scope = item["status"], item["scope"]
         if status not in STATUSES or scope not in SCOPES:
             raise ValueError("invalid status or scope")
         if scope == "not_verified":
-            if status != "NOT_VERIFIED" or item["reference"] is not None or item["observed_at"] is not None:
+            if (
+                status != "NOT_VERIFIED"
+                or item["reference"] is not None
+                or item["observed_at"] is not None
+            ):
                 raise ValueError("unverified evidence must be empty")
         else:
             ref = item["reference"]
             if not isinstance(ref, str) or not REF.fullmatch(ref) or ".." in ref.split("/"):
                 raise ValueError("invalid sanitized evidence reference")
             age = (now - timestamp(item["observed_at"])).total_seconds()
-            if age < 0 or age > max_age_hours * 3600:
+            if status != "FAIL" and (age < 0 or age > max_age_hours * 3600):
                 status = "NOT_VERIFIED"
-        results[name] = status if scope == "production" else (
-            "FAIL" if status == "FAIL" else "NOT_VERIFIED"
+        results[name] = (
+            status if scope == "production" else ("FAIL" if status == "FAIL" else "NOT_VERIFIED")
         )
-    decision = "BLOCKED" if "FAIL" in results.values() else (
-        "EVIDENCE_REVIEW_REQUIRED" if all(v == "PASS" for v in results.values())
-        else "NOT_VERIFIED"
-    )
-    return {"revision": revision, "checks": results, "decision": decision,
-            "production_acceptance_granted": False}
+    if "FAIL" in results.values():
+        decision = "BLOCKED"
+    elif all(v == "PASS" for v in results.values()):
+        decision = "EVIDENCE_REVIEW_REQUIRED"
+    else:
+        decision = "NOT_VERIFIED"
+    return {
+        "revision": revision,
+        "checks": results,
+        "decision": decision,
+        "production_acceptance_granted": False,
+    }
 
 
 def main():
@@ -67,8 +80,15 @@ def main():
         data = json.loads(args.evidence.read_text(encoding="utf-8"))
         report = assess(data, datetime.now(UTC))
     except (OSError, ValueError, TypeError) as exc:
-        print(json.dumps({"decision": "INVALID_EVIDENCE", "error": str(exc),
-                          "production_acceptance_granted": False}))
+        print(
+            json.dumps(
+                {
+                    "decision": "INVALID_EVIDENCE",
+                    "error": str(exc),
+                    "production_acceptance_granted": False,
+                }
+            )
+        )
         return 2
     print(json.dumps(report, sort_keys=True))
     return {"BLOCKED": 1, "NOT_VERIFIED": 3, "EVIDENCE_REVIEW_REQUIRED": 0}[report["decision"]]
