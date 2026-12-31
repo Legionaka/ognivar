@@ -48,7 +48,7 @@ COPY app ./app
 COPY alembic ./alembic
 COPY alembic.ini ./
 
-RUN python -m pip uninstall -y pip setuptools wheel \
+RUN /usr/local/bin/python -m pip uninstall -y pip setuptools wheel \
     && useradd --create-home --uid 10001 --shell /usr/sbin/nologin appuser \
     && mkdir -p /var/lib/ognivar/backups \
     && chown -R appuser:appuser /app /var/lib/ognivar
