@@ -475,6 +475,7 @@ def test_rollback_uses_immutable_digest():
     assert "sha256:" in manifest["image"]["reference"]
     assert manifest["image"]["digest"].startswith("sha256:")
 
+
 def test_manifest_passed_rejects_failed_scan_policy():
     manifest = _manifest(
         verification_status="passed",
