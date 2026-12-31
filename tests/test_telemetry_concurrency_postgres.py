@@ -6,6 +6,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from alembic.config import Config
@@ -21,6 +22,8 @@ from app.models import (
     CheckJob,
     EmailNotificationDelivery,
     EmailNotificationPreference,
+    EmailVerificationToken,
+    IdentityEmailDelivery,
     Incident,
     NotificationDelivery,
     Organization,
@@ -763,6 +766,123 @@ def test_email_worker_discards_stale_result_after_postgres_lease_reclaim(
 
     with session_factory() as session:
         delivery = session.get(EmailNotificationDelivery, delivery_id)
+        assert delivery.status == "delivered"
+        assert delivery.attempt_count == 2
+        assert delivery.response_status_code == 202
+        assert delivery.delivered_at is not None
+        assert delivery.last_error is None
+    assert observed_keys == [idempotency_key, idempotency_key]
+
+
+
+def test_identity_email_worker_discards_stale_result_after_postgres_lease_reclaim(
+    postgres_factory,
+    monkeypatch,
+):
+    session_factory, _engine = postgres_factory
+    monkeypatch.setattr("app.email_notification_worker.email_delivery_configured", lambda: True)
+    monkeypatch.setattr(
+        "app.email_notification_worker.identity_email_delivery_configured",
+        lambda: True,
+    )
+    monkeypatch.setattr(
+        "app.email_notification_worker.get_settings",
+        lambda: SimpleNamespace(
+            ognivar_identity_token_key="postgres-worker-race-test-key",
+            email_timeout_seconds=5.0,
+        ),
+    )
+    monkeypatch.setattr(
+        "app.email_notification_worker.derive_identity_token",
+        lambda _event_type, _token_id, _key: "test-identity-token",
+    )
+    monkeypatch.setattr(
+        "app.email_notification_worker.build_identity_action_url",
+        lambda _event_type, _raw_token: "https://app.example.test/actions/verify-email",
+    )
+    monkeypatch.setattr(
+        "app.email_notification_worker.build_identity_email",
+        lambda *_args, **_kwargs: ("Verify your email", "Test verification message"),
+    )
+
+    user_id = str(uuid.uuid4())
+    token_id = str(uuid.uuid4())
+    now = datetime.now(UTC)
+    email = f"{uuid.uuid4().hex[:12]}@example.test"
+    with session_factory() as session:
+        user = User(
+            id=user_id,
+            email=email,
+            display_name="Identity Lease Recipient",
+            password_hash="unused-test-hash",
+            created_at=now,
+        )
+        token = EmailVerificationToken(
+            id=token_id,
+            user_id=user_id,
+            email=email,
+            token_hash=uuid.uuid4().hex + uuid.uuid4().hex,
+            created_at=now,
+            expires_at=now + timedelta(minutes=30),
+        )
+        session.add_all([user, token])
+        session.flush()
+        delivery = IdentityEmailDelivery(
+            user_id=user_id,
+            event_type="email_verification",
+            token_id=token_id,
+            idempotency_key=f"email_verification:{token_id}",
+            payload={
+                "expires_at": (now + timedelta(minutes=30)).isoformat(),
+                "expires_minutes": 30,
+            },
+            status="queued",
+            attempt_count=0,
+            available_at=now - timedelta(seconds=1),
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(delivery)
+        session.commit()
+        delivery_id = delivery.id
+        idempotency_key = delivery.idempotency_key
+
+    first_started = threading.Event()
+    release_first = threading.Event()
+    observed_keys: list[str] = []
+
+    def stale_sender(_recipient, _subject, _body, key, _timeout):
+        observed_keys.append(key)
+        first_started.set()
+        if not release_first.wait(timeout=10):
+            raise TimeoutError("stale identity-email worker was not released")
+        return 500
+
+    def current_sender(_recipient, _subject, _body, key, _timeout):
+        observed_keys.append(key)
+        return 202
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        stale_attempt = executor.submit(
+            process_one_email_notification,
+            session_factory,
+            stale_sender,
+            0,
+        )
+        assert first_started.wait(timeout=10)
+        try:
+            _expire_delivery_lease(session_factory, IdentityEmailDelivery, delivery_id)
+            assert process_one_email_notification(
+                session_factory,
+                sender=current_sender,
+                lease_seconds=0,
+            )
+        finally:
+            release_first.set()
+        assert stale_attempt.result(timeout=10)
+
+    with session_factory() as session:
+        delivery = session.get(IdentityEmailDelivery, delivery_id)
         assert delivery.status == "delivered"
         assert delivery.attempt_count == 2
         assert delivery.response_status_code == 202
