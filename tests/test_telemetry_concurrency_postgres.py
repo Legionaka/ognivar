@@ -16,7 +16,26 @@ from sqlalchemy.orm import sessionmaker
 
 from alembic import command
 from app.config import get_settings
-from app.models import Organization, Service, TelemetryMetric, TelemetryPoint, TelemetrySeries
+from app.models import (
+    CheckJob,
+    EmailNotificationDelivery,
+    EmailNotificationPreference,
+    Incident,
+    NotificationDelivery,
+    Organization,
+    OrganizationMembership,
+    Service,
+    ServiceCheck,
+    TelemetryMetric,
+    TelemetryPoint,
+    TelemetrySeries,
+    User,
+    WebhookEndpoint,
+)
+from app.email_notification_worker import process_one_email_notification
+from app.monitor import CheckResult
+from app.notification_worker import process_one_notification
+from app.worker import process_one_job
 from app.rate_limiting import consume_rate_limit
 from app.schemas import TelemetryBatchCreate, TelemetryPointCreate
 from app.telemetry import ingest_telemetry_batch, prune_expired_telemetry
@@ -490,3 +509,264 @@ def test_concurrent_rate_limit_requests_are_atomic(postgres_factory):
     assert sum(decision.allowed for decision in decisions) == 5
     assert sum(not decision.allowed for decision in decisions) == 7
     assert min(decision.remaining for decision in decisions) == 0
+
+
+
+def _expire_delivery_lease(session_factory, model, delivery_id: str) -> None:
+    with session_factory() as session:
+        delivery = session.get(model, delivery_id)
+        assert delivery is not None
+        delivery.locked_at = datetime.now(UTC) - timedelta(seconds=5)
+        session.commit()
+
+
+def test_check_worker_discards_stale_result_after_postgres_lease_reclaim(postgres_factory):
+    session_factory, _engine = postgres_factory
+    _organization_id, service_id = _create_service(session_factory, name="Worker lease race")
+    now = datetime.now(UTC)
+    with session_factory() as session:
+        job = CheckJob(service_id=service_id, status="queued", run_after=now)
+        session.add(job)
+        session.commit()
+        job_id = job.id
+
+    first_started = threading.Event()
+    release_first = threading.Event()
+
+    def stale_checker(_url, _timeout):
+        first_started.set()
+        if not release_first.wait(timeout=10):
+            raise TimeoutError("stale check worker was not released")
+        return CheckResult("down", 503, 99.0, "stale attempt")
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        stale_attempt = executor.submit(
+            process_one_job,
+            session_factory,
+            stale_checker,
+            0,
+        )
+        assert first_started.wait(timeout=10)
+        try:
+            _expire_delivery_lease(session_factory, CheckJob, job_id)
+            assert process_one_job(
+                session_factory,
+                checker=lambda _url, _timeout: CheckResult("up", 200, 5.0, None),
+                lease_seconds=0,
+            )
+        finally:
+            release_first.set()
+        assert stale_attempt.result(timeout=10)
+
+    with session_factory() as session:
+        job = session.get(CheckJob, job_id)
+        service = session.get(Service, service_id)
+        checks = list(
+            session.scalars(select(ServiceCheck).where(ServiceCheck.service_id == service_id))
+        )
+        assert job.status == "completed"
+        assert job.attempt_count == 2
+        assert service.current_status == "up"
+        assert len(checks) == 1
+        assert checks[0].status == "up"
+        assert checks[0].status_code == 200
+
+
+def _create_webhook_delivery(session_factory) -> tuple[str, str]:
+    organization_id, service_id = _create_service(
+        session_factory,
+        name="Webhook lease race",
+    )
+    now = datetime.now(UTC)
+    with session_factory() as session:
+        incident = Incident(
+            organization_id=organization_id,
+            service_id=service_id,
+            status="open",
+            failure_count=1,
+            started_at=now,
+            last_failure_at=now,
+            created_at=now,
+            updated_at=now,
+        )
+        endpoint = WebhookEndpoint(
+            organization_id=organization_id,
+            name="Lease race receiver",
+            url="https://hooks.example.com/lease-race",
+            event_types=["incident.opened"],
+            enabled=True,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add_all([incident, endpoint])
+        session.flush()
+        delivery = NotificationDelivery(
+            organization_id=organization_id,
+            endpoint_id=endpoint.id,
+            incident_id=incident.id,
+            event_type="incident.opened",
+            idempotency_key=f"{incident.id}:incident.opened",
+            payload={"event": "incident.opened"},
+            status="queued",
+            attempt_count=0,
+            available_at=now - timedelta(seconds=1),
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(delivery)
+        session.commit()
+        return delivery.id, delivery.idempotency_key
+
+
+def test_webhook_worker_discards_stale_result_after_postgres_lease_reclaim(postgres_factory):
+    session_factory, _engine = postgres_factory
+    delivery_id, idempotency_key = _create_webhook_delivery(session_factory)
+    first_started = threading.Event()
+    release_first = threading.Event()
+    observed_keys: list[str] = []
+
+    def stale_sender(_url, _payload, _endpoint_id, _delivery_id, key, _timeout):
+        observed_keys.append(key)
+        first_started.set()
+        if not release_first.wait(timeout=10):
+            raise TimeoutError("stale webhook worker was not released")
+        return 503
+
+    def current_sender(_url, _payload, _endpoint_id, _delivery_id, key, _timeout):
+        observed_keys.append(key)
+        return 204
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        stale_attempt = executor.submit(
+            process_one_notification,
+            session_factory,
+            stale_sender,
+            0,
+        )
+        assert first_started.wait(timeout=10)
+        try:
+            _expire_delivery_lease(session_factory, NotificationDelivery, delivery_id)
+            assert process_one_notification(
+                session_factory,
+                sender=current_sender,
+                lease_seconds=0,
+            )
+        finally:
+            release_first.set()
+        assert stale_attempt.result(timeout=10)
+
+    with session_factory() as session:
+        delivery = session.get(NotificationDelivery, delivery_id)
+        assert delivery.status == "delivered"
+        assert delivery.attempt_count == 2
+        assert delivery.response_status_code == 204
+        assert delivery.delivered_at is not None
+        assert delivery.last_error is None
+    assert observed_keys == [idempotency_key, idempotency_key]
+
+
+def test_email_worker_discards_stale_result_after_postgres_lease_reclaim(
+    postgres_factory,
+    monkeypatch,
+):
+    session_factory, _engine = postgres_factory
+    monkeypatch.setattr("app.email_notification_worker.email_delivery_configured", lambda: True)
+    monkeypatch.setattr(
+        "app.email_notification_worker.identity_email_delivery_configured",
+        lambda: False,
+    )
+    organization_id = str(uuid.uuid4())
+    user_id = str(uuid.uuid4())
+    now = datetime.now(UTC)
+    with session_factory() as session:
+        organization = Organization(
+            id=organization_id,
+            name="Email lease race",
+            slug=f"email-lease-{uuid.uuid4().hex[:12]}",
+            created_at=now,
+        )
+        user = User(
+            id=user_id,
+            email=f"{uuid.uuid4().hex[:12]}@example.test",
+            display_name="Lease Race Recipient",
+            password_hash="unused-test-hash",
+            created_at=now,
+        )
+        session.add_all([organization, user])
+        session.flush()
+        membership = OrganizationMembership(
+            organization_id=organization_id,
+            user_id=user_id,
+            role="member",
+            created_at=now,
+            updated_at=now,
+        )
+        preference = EmailNotificationPreference(
+            organization_id=organization_id,
+            user_id=user_id,
+            incident_notifications_enabled=True,
+            slo_alert_notifications_enabled=False,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add_all([membership, preference])
+        session.flush()
+        delivery = EmailNotificationDelivery(
+            organization_id=organization_id,
+            recipient_user_id=user_id,
+            event_type="incident.opened",
+            idempotency_key=f"{organization_id}:incident.opened:{user_id}",
+            payload={"subject": "Incident opened", "text": "A monitored service is down."},
+            status="queued",
+            attempt_count=0,
+            available_at=now - timedelta(seconds=1),
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(delivery)
+        session.commit()
+        delivery_id = delivery.id
+        idempotency_key = delivery.idempotency_key
+
+    first_started = threading.Event()
+    release_first = threading.Event()
+    observed_keys: list[str] = []
+
+    def stale_sender(_recipient, _subject, _body, key, _timeout):
+        observed_keys.append(key)
+        first_started.set()
+        if not release_first.wait(timeout=10):
+            raise TimeoutError("stale email worker was not released")
+        return 500
+
+    def current_sender(_recipient, _subject, _body, key, _timeout):
+        observed_keys.append(key)
+        return 202
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        stale_attempt = executor.submit(
+            process_one_email_notification,
+            session_factory,
+            stale_sender,
+            0,
+        )
+        assert first_started.wait(timeout=10)
+        try:
+            _expire_delivery_lease(session_factory, EmailNotificationDelivery, delivery_id)
+            assert process_one_email_notification(
+                session_factory,
+                sender=current_sender,
+                lease_seconds=0,
+            )
+        finally:
+            release_first.set()
+        assert stale_attempt.result(timeout=10)
+
+    with session_factory() as session:
+        delivery = session.get(EmailNotificationDelivery, delivery_id)
+        assert delivery.status == "delivered"
+        assert delivery.attempt_count == 2
+        assert delivery.response_status_code == 202
+        assert delivery.delivered_at is not None
+        assert delivery.last_error is None
+    assert observed_keys == [idempotency_key, idempotency_key]
