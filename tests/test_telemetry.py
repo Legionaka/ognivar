@@ -1,6 +1,9 @@
+import base64
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import func, select
 
@@ -12,7 +15,7 @@ from app.models import (
     TelemetrySeries,
 )
 from app.schemas import TelemetryPointCreate
-from app.telemetry import prune_expired_telemetry
+from app.telemetry import _cursor_decode, _cursor_encode, prune_expired_telemetry
 
 DEFAULT_ORGANIZATION_ID = "test-default-organization"
 
@@ -487,3 +490,24 @@ def test_telemetry_retention_configuration_is_bounded(monkeypatch):
             get_settings()
     finally:
         get_settings.cache_clear()
+
+
+def test_telemetry_cursor_is_unsigned_client_controlled_and_metric_bound():
+    observed_at = datetime(2026, 12, 31, 12, 0, tzinfo=UTC)
+    cursor = _cursor_encode("metric-one", observed_at, "point-one")
+    payload = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+    changed_at = observed_at + timedelta(minutes=5)
+    payload["observed_at"] = changed_at.isoformat()
+    payload["id"] = "client-selected-boundary"
+    tampered_cursor = (
+        base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).decode("ascii").rstrip("=")
+    )
+
+    # Cursors are unsigned pagination positions, not authorization credentials.
+    assert _cursor_decode(tampered_cursor, "metric-one") == (
+        changed_at,
+        "client-selected-boundary",
+    )
+    with pytest.raises(HTTPException) as error:
+        _cursor_decode(tampered_cursor, "another-metric")
+    assert error.value.status_code == 422

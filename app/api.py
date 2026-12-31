@@ -1357,7 +1357,7 @@ def create_app(
         )
         if payload.long_window_seconds > objective.window_days * 86_400:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="The alert policy long window cannot exceed the SLO window",
             )
 
@@ -1556,12 +1556,12 @@ def create_app(
         long_window_seconds = changes.get("long_window_seconds", policy.long_window_seconds)
         if short_window_seconds >= long_window_seconds:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="The short window must be shorter than the long window",
             )
         if long_window_seconds > objective.window_days * 86_400:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="The alert policy long window cannot exceed the SLO window",
             )
         for field, value in changes.items():

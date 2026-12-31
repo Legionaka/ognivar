@@ -144,3 +144,49 @@ The existing production-readiness and acceptance documents explicitly leave host
 - Publish a backend completion recommendation with explicit limitations and a handoff contract for frontend integration.
 
 **Current decision:** Initial audit baseline established. Backend completion is **not signed off** pending the detailed reviews and findings register above.
+
+
+## 8. Milestone 8.6 follow-up — 2026-12-31
+
+The remaining repository-level findings from the completion review were remediated on PR [#70](https://github.com/Legionaka/ognivar/pull/70), branch `milestone-8-6-backend-signoff`, candidate head `bbf317d8dbfd2eb910624b5b28069643b7a01f46`.
+
+### Findings and decisions
+
+| Finding | Resolution | Verification |
+|---|---|---|
+| AUD-01 — Stale worker result after lease reclaim | Added PostgreSQL concurrency tests for check jobs, webhook deliveries, ordinary notification emails, and identity emails. Each test blocks attempt A after claim, expires its lease, lets attempt B reclaim and finish, then releases A. | PostgreSQL 17 CI; final persisted state remains from the current attempt. Webhook/email retries retain the same idempotency key. |
+| AUD-02 — Mutable GitHub Actions references | Pinned every external action in CI, release, and production-verification workflows to a verified full commit SHA. Upgraded actions to Node 24-compatible releases and retained readable version comments. | `tests/test_workflow_action_pins.py` rejects non-SHA external action refs. Existing workflow tests now locate actions by repository prefix rather than mutable tag equality. |
+| AUD-03 — Unsigned telemetry cursor | Explicitly defined the cursor as an unsigned keyset pagination position, not an authorization credential. The API revalidates tenant-scoped service/metric access and rejects a cursor bound to another metric. | Added regression coverage for altered pagination boundaries and metric binding. |
+
+### Warning and maintainability review
+
+- Added `path_separator = os` to Alembic configuration.
+- Replaced deprecated `HTTP_422_UNPROCESSABLE_ENTITY` constants in on-call and API code with `HTTP_422_UNPROCESSABLE_CONTENT`.
+- Upgraded GitHub Actions using the deprecated Node 20 runtime to Node 24-compatible pinned releases.
+- No global warning suppression was introduced.
+- One upstream warning remains: Starlette's TestClient currently warns that its `httpx` compatibility path is deprecated in favour of `httpx2`. This is a dependency integration warning, not an application failure; it is recorded rather than suppressed.
+- Total line coverage is 83%. Coverage is treated as a prioritisation signal, not a target; the new tests concentrate on the previously unverified queue fencing invariant.
+
+### Candidate verification evidence
+
+All evidence below is from CI on the PR candidate head, not from a production deployment:
+
+- Release Supply Chain validation: **success**. Ruff lint and format checks passed; Alembic reported one head; full suite reported **739 passed, 43 skipped, 1 warning**, 83% total coverage.
+- Candidate container build: passed.
+- Candidate container smoke test: passed.
+- Trivy scan and CRITICAL/HIGH vulnerability policy: passed.
+- CI deployment validation: passed, including Prometheus configuration and alert-rule validation, local and Neon Compose configuration, synthetic production Compose topology, runtime image build, runtime/backup CLI smoke tests, and authenticated monitoring-profile topology.
+- No image was published by the PR validation workflow.
+- No production database, secrets, or live infrastructure were changed.
+
+### Remaining external acceptance
+
+The repository findings above are resolved on the PR candidate. The following remain external acceptance requirements and must not be represented as completed by CI:
+
+- Production database, hosting, DNS, ingress and egress controls.
+- Production secret injection and rotation evidence.
+- Live Prometheus scraping, alert routing, delivery and operator acknowledgement.
+- Off-host encrypted backup configuration and a release-matched isolated restore rehearsal with measured RPO/RTO.
+- Production deployment verification, rollback ownership and operator approval.
+
+**Updated decision:** The repository-level remediation for Milestone 8.6 is verified on PR #70. Merge is still pending. Once merged, the backend repository audit can be closed; production acceptance remains a separate, not-yet-verified milestone. Frontend development can begin against the existing API after the PR is merged, without treating that as production sign-off.
