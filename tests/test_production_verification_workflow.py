@@ -71,8 +71,8 @@ def test_optional_authentication_secrets_are_passed_by_variable_name_only():
     smoke = next(step for step in job["steps"] if step.get("id") == "verify")
     assert "--metrics-token-env OGNIVAR_METRICS_TOKEN" in smoke["run"]
     assert "--api-key-env OGNIVAR_VERIFICATION_API_KEY" in smoke["run"]
-    assert "echo \"$OGNIVAR_METRICS_TOKEN\"" not in smoke["run"]
-    assert "echo \"$OGNIVAR_VERIFICATION_API_KEY\"" not in smoke["run"]
+    assert 'echo "$OGNIVAR_METRICS_TOKEN"' not in smoke["run"]
+    assert 'echo "$OGNIVAR_VERIFICATION_API_KEY"' not in smoke["run"]
 
 
 def test_verification_report_is_uploaded_even_when_checks_fail():
