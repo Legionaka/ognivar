@@ -711,7 +711,9 @@ def test_email_worker_discards_stale_result_after_postgres_lease_reclaim(
             created_at=now,
             updated_at=now,
         )
-        session.add_all([membership, preference])
+        session.add(membership)
+        session.flush()
+        session.add(preference)
         session.flush()
         delivery = EmailNotificationDelivery(
             organization_id=organization_id,
@@ -824,7 +826,9 @@ def test_identity_email_worker_discards_stale_result_after_postgres_lease_reclai
             created_at=now,
             expires_at=now + timedelta(minutes=30),
         )
-        session.add_all([user, token])
+        session.add(user)
+        session.flush()
+        session.add(token)
         session.flush()
         delivery = IdentityEmailDelivery(
             user_id=user_id,
