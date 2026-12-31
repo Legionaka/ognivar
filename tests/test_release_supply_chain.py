@@ -348,20 +348,17 @@ def test_workflow_least_privilege_permissions():
     assert validate_job["permissions"].get("contents") == "read"
 
 
-def test_workflow_single_build():
+def test_workflow_single_publication_build():
     wf = _load_workflow()
-    # Count build-push-action occurrences with push:true
-    build_count = 0
-    for _job_name, job in wf["jobs"].items():
-        steps = job.get("steps", [])
-        for step in steps:
-            uses = step.get("uses", "")
-            if "build-push-action" in uses:
-                with_ = step.get("with", {})
-                if with_.get("push") is True or with_.get("push") == "true":
-                    build_count += 1
-    # Only publish job should push (single build + push)
-    assert build_count <= 2  # build (load) + push are separate steps in publish
+    publish_steps = wf["jobs"]["publish"].get("steps", [])
+    build_steps = [
+        step for step in publish_steps
+        if "docker/build-push-action" in step.get("uses", "")
+    ]
+    assert len(build_steps) == 1
+    assert build_steps[0].get("with", {}).get("push") is True
+    assert build_steps[0].get("id") == "build"
+    assert wf["jobs"]["publish"]["outputs"]["digest"] == "${{ steps.build.outputs.digest }}"
 
 
 def test_workflow_pr_only_image_build():
@@ -369,12 +366,11 @@ def test_workflow_pr_only_image_build():
     validate_job = wf["jobs"]["validate"]
     steps = validate_job.get("steps", [])
     build_steps = [s for s in steps if "build-push-action" in s.get("uses", "")]
-    assert len(build_steps) >= 1
-    # PR build should not push
-    for bs in build_steps:
-        with_ = bs.get("with", {})
-        assert with_.get("push") is not True
-        assert with_.get("push") != "true"
+    assert len(build_steps) == 1
+    # PR build should explicitly load locally and never push.
+    with_ = build_steps[0].get("with", {})
+    assert with_.get("push") is False
+    assert with_.get("load") is True
 
 
 def test_workflow_pinned_trivy():
@@ -416,14 +412,21 @@ def test_deployment_manifest_validation():
 def test_previously_verified_artifact_selection():
     manifest_pending = _manifest(verification_status="pending")
     assert manifest_pending["verification"]["status"] == "pending"
-    manifest_passed = _manifest(verification_status="passed", provenance_verified=True)
+    manifest_passed = _manifest(
+        verification_status="passed",
+        provenance_verified=True,
+        run_id="12345",
+        run_url="https://github.com/Legionaka/ognivar/actions/runs/12345",
+    )
     assert manifest_passed["verification"]["status"] == "passed"
     assert scm.validate_manifest(manifest_passed) == []
 
 
 def test_manifest_digest_determinism():
-    m1 = _manifest()
-    m2 = _manifest()
+    timestamp = "2026-12-31T00:00:00Z"
+    m1 = _manifest(publication_timestamp=timestamp)
+    m2 = _manifest(publication_timestamp=timestamp)
+    assert m1 == m2
     assert scm.manifest_digest(m1) == scm.manifest_digest(m2)
 
 
@@ -448,17 +451,23 @@ def test_manifest_unavailable_release_metadata():
 
 
 def test_manifest_complete_evidence():
-    manifest = _manifest()
-    assert manifest["build"]["workflow_run_id"] != UNAVAILABLE or True
-    # Check that all evidence fields are present
-    assert "sbom" in manifest
-    assert "vulnerability_scan" in manifest
-    assert "provenance" in manifest
-    assert "publication" in manifest
-    assert "verification" in manifest
-    assert "source" in manifest
-    assert "image" in manifest
-    assert "build" in manifest
+    manifest = _manifest(
+        verification_status="passed",
+        run_id="12345",
+        run_url="https://github.com/Legionaka/ognivar/actions/runs/12345",
+        publication_timestamp="2026-12-31T00:00:00Z",
+    )
+    assert manifest["build"]["workflow_run_id"] == "12345"
+    assert manifest["build"]["workflow_run_url"].endswith("/12345")
+    assert manifest["sbom"]["reference"] == "sbom.cdx.json"
+    assert manifest["sbom"]["format"] == "cyclonedx-json"
+    assert manifest["sbom"]["sha256"] == "b" * 64
+    assert manifest["vulnerability_scan"]["reference"] == "scan.json"
+    assert manifest["vulnerability_scan"]["result"] == "pass"
+    assert manifest["vulnerability_scan"]["policy_outcome"] == "pass"
+    assert manifest["provenance"]["verified"] is True
+    assert manifest["verification"]["status"] == "passed"
+    assert scm.validate_manifest(manifest) == []
 
 
 def test_rollback_uses_immutable_digest():
@@ -466,3 +475,57 @@ def test_rollback_uses_immutable_digest():
     # Rollback reference must use digest, not tag
     assert "sha256:" in manifest["image"]["reference"]
     assert manifest["image"]["digest"].startswith("sha256:")
+
+
+
+def test_manifest_passed_rejects_failed_scan_policy():
+    manifest = _manifest(
+        verification_status="passed",
+        scan_result="fail",
+        scan_policy_outcome="fail",
+        run_id="12345",
+        run_url="https://github.com/Legionaka/ognivar/actions/runs/12345",
+    )
+    errors = scm.validate_manifest(manifest)
+    assert any("vulnerability_scan.result" in error for error in errors)
+    assert any("policy_outcome" in error for error in errors)
+
+
+def test_manifest_passed_requires_run_identity():
+    manifest = _manifest(
+        verification_status="passed",
+        run_id=UNAVAILABLE,
+        run_url=UNAVAILABLE,
+    )
+    errors = scm.validate_manifest(manifest)
+    assert any("workflow run ID" in error for error in errors)
+    assert any("workflow run URL" in error for error in errors)
+
+
+def test_workflow_attestation_uses_build_output_digest():
+    wf = _load_workflow()
+    attest_steps = wf["jobs"]["attest"]["steps"]
+    action = next(step for step in attest_steps if step.get("uses") == "actions/attest@v4")
+    assert action["with"]["subject-digest"] == "${{ needs.publish.outputs.digest }}"
+    assert action["with"]["subject-name"] == "${{ needs.publish.outputs.image }}"
+
+
+def test_workflow_provenance_verification_pins_identity_and_commit():
+    wf = _load_workflow()
+    steps = wf["jobs"]["verify-provenance"]["steps"]
+    verify = next(step for step in steps if step.get("name") == "Verify attestation claims")
+    script = verify["run"]
+    assert "gh attestation verify" in script
+    assert "--signer-workflow" in script
+    assert "--source-digest" in script
+    assert "--source-ref" in script
+    assert "grep" not in script
+
+
+def test_workflow_published_image_evidence_jobs_use_digest_outputs():
+    wf = _load_workflow()
+    for job_name in ("sbom", "scan", "verify-provenance"):
+        job = wf["jobs"][job_name]
+        assert "publish" in job["needs"]
+        serialized = json.dumps(job)
+        assert "needs.publish.outputs.digest" in serialized
