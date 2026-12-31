@@ -503,7 +503,9 @@ def test_manifest_passed_requires_run_identity():
 def test_workflow_attestation_uses_build_output_digest():
     wf = _load_workflow()
     attest_steps = wf["jobs"]["attest"]["steps"]
-    action = next(step for step in attest_steps if step.get("uses", "").startswith("actions/attest@"))
+    action = next(
+        step for step in attest_steps if step.get("uses", "").startswith("actions/attest@")
+    )
     assert action["with"]["subject-digest"] == "${{ needs.publish.outputs.digest }}"
     assert action["with"]["subject-name"] == "${{ needs.publish.outputs.image }}"
 
@@ -609,7 +611,9 @@ def test_dockerfile_uses_multistage_hardened_runtime():
 def test_manifest_job_downloads_only_named_release_evidence():
     workflow = _load_workflow()
     steps = workflow["jobs"]["manifest"]["steps"]
-    downloads = [step for step in steps if step.get("uses", "").startswith("actions/download-artifact@")]
+    downloads = [
+        step for step in steps if step.get("uses", "").startswith("actions/download-artifact@")
+    ]
     assert len(downloads) == 2
     assert [step["with"]["name"] for step in downloads] == [
         "sbom",
