@@ -610,11 +610,7 @@ def test_dockerfile_uses_multistage_hardened_runtime():
 def test_manifest_job_downloads_only_named_release_evidence():
     workflow = _load_workflow()
     steps = workflow["jobs"]["manifest"]["steps"]
-    downloads = [
-        step
-        for step in steps
-        if step.get("uses") == "actions/download-artifact@v4"
-    ]
+    downloads = [step for step in steps if step.get("uses") == "actions/download-artifact@v4"]
     assert len(downloads) == 2
     assert [step["with"]["name"] for step in downloads] == [
         "sbom",
