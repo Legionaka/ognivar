@@ -73,14 +73,14 @@ def test_production_compose_keeps_database_url_roles_separate():
 
 def test_dockerfile_runtime_hardening_and_release_identity():
     dockerfile = (REPOSITORY_ROOT / "Dockerfile").read_text(encoding="utf-8")
-    assert "FROM python:3.12-slim" in dockerfile
+    assert "FROM python:3.12.16-alpine3.25 AS builder" in dockerfile
+    assert "FROM python:3.12.16-alpine3.25 AS runtime" in dockerfile
     assert "uv sync --locked --no-dev --no-install-project --no-cache" in dockerfile
     assert "--no-cache-dir" in dockerfile
-    assert "postgresql-client" in dockerfile
+    assert "postgresql17-client" in dockerfile
     assert "ca-certificates" in dockerfile
-    assert "rm -rf /var/lib/apt/lists/*" in dockerfile
-    assert "useradd" in dockerfile
-    assert "--uid 10001" in dockerfile
+    assert dockerfile.count("apk upgrade --no-cache") == 2
+    assert "adduser -S -D -H -u 10001" in dockerfile
     assert "USER appuser" in dockerfile
     assert "STOPSIGNAL SIGTERM" in dockerfile
     assert "HEALTHCHECK" in dockerfile
@@ -98,6 +98,8 @@ def test_dockerfile_runtime_hardening_and_release_identity():
         "USER root",
         "curl | sh",
         "docker.sock",
+        "apt-get",
+        "useradd",
     ):
         assert forbidden not in dockerfile
 
