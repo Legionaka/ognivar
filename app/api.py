@@ -905,6 +905,16 @@ def create_app(
         db: Session = Depends(get_session),
         principal: Principal = Depends(require_scope("keys:manage")),
     ) -> Response:
+        # Serialize management-key revocations per tenant so concurrent requests
+        # cannot both pass the last-admin-key check and remove every recovery key.
+        organization_id = db.scalar(
+            select(Organization.id)
+            .where(Organization.id == principal.organization_id)
+            .with_for_update()
+        )
+        if organization_id is None:
+            raise HTTPException(status_code=404, detail="Organisation not found")
+
         target = db.scalar(
             select(APIKey).where(
                 APIKey.id == api_key_id,
