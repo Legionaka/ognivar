@@ -1,0 +1,120 @@
+name: Production Deployment Verification
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_environment:
+        description: Existing deployment environment to verify
+        type: choice
+        required: true
+        options:
+          - staging
+          - production
+      base_url:
+        description: Public HTTPS API origin only (for example https://monitor.example.com)
+        type: string
+        required: true
+      expected_version:
+        description: Expected OGNIVAR application version
+        type: string
+        required: true
+        default: "0.3.0"
+      expected_revision:
+        description: Exact 40-character Git commit SHA deployed to the target
+        type: string
+        required: true
+      expected_release_id:
+        description: Exact release ID reported by the deployed /status endpoint
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-verification-${{ inputs.target_environment }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify live ${{ inputs.target_environment }} deployment
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: ${{ inputs.target_environment }}
+    permissions:
+      contents: read
+    env:
+      TARGET_BASE_URL: ${{ inputs.base_url }}
+      EXPECTED_VERSION: ${{ inputs.expected_version }}
+      EXPECTED_REVISION: ${{ inputs.expected_revision }}
+      EXPECTED_RELEASE_ID: ${{ inputs.expected_release_id }}
+      OGNIVAR_METRICS_TOKEN: ${{ secrets.OGNIVAR_METRICS_TOKEN }}
+      OGNIVAR_VERIFICATION_API_KEY: ${{ secrets.OGNIVAR_VERIFICATION_API_KEY }}
+    steps:
+      - name: Check out verified source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.14.0"
+          enable-cache: true
+
+      - name: Install locked runtime dependencies
+        run: uv sync --locked --no-dev
+
+      - name: Run non-mutating deployment smoke checks
+        id: verify
+        shell: bash
+        run: |
+          set +e
+          args=(
+            --base-url "$TARGET_BASE_URL"
+            --expected-version "$EXPECTED_VERSION"
+            --expected-revision "$EXPECTED_REVISION"
+            --expected-release-id "$EXPECTED_RELEASE_ID"
+            --expected-environment "$TARGET_ENVIRONMENT"
+            --check-metrics
+            --json
+          )
+          if [[ -n "${OGNIVAR_METRICS_TOKEN:-}" ]]; then
+            args+=(--metrics-token-env OGNIVAR_METRICS_TOKEN)
+          fi
+          if [[ -n "${OGNIVAR_VERIFICATION_API_KEY:-}" ]]; then
+            args+=(--api-key-env OGNIVAR_VERIFICATION_API_KEY)
+          fi
+          uv run python -m app.smoke "${args[@]}" > production-verification.json
+          verification_exit=$?
+          if [[ ! -s production-verification.json ]]; then
+            printf '%s\n' '{"passed":false,"error":"smoke_check_did_not_produce_a_report"}' > production-verification.json
+          fi
+          echo "exit_code=$verification_exit" >> "$GITHUB_OUTPUT"
+          exit 0
+        env:
+          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
+
+      - name: Upload sanitized verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-verification-${{ inputs.target_environment }}-${{ github.run_id }}
+          path: production-verification.json
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Enforce verification result
+        if: always()
+        env:
+          VERIFICATION_EXIT_CODE: ${{ steps.verify.outputs.exit_code }}
+        run: |
+          if [[ "$VERIFICATION_EXIT_CODE" != "0" ]]; then
+            echo "::error::Production deployment verification did not pass. Review the uploaded report artifact."
+            exit 1
+          fi
