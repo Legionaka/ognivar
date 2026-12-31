@@ -311,6 +311,10 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          OGNIVAR_APP_VERSION: ${{ needs.publish.outputs.version }}
+          OGNIVAR_APP_REVISION: ${{ needs.publish.outputs.commit_sha }}
+          OGNIVAR_BUILD_TIMESTAMP: ${{ needs.publish.outputs.build_timestamp }}
+          OGNIVAR_RELEASE_ID: ${{ needs.publish.outputs.release_id }}
         run: |
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Malformed image digest" >&2; exit 1; }
           SBOM="/tmp/evidence/sbom/sbom.cdx.json"
