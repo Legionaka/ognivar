@@ -34,7 +34,8 @@ def assess(data, now, max_age_hours=72):
     results = {}
     for name in CATEGORIES:
         item = checks[name]
-        if not isinstance(item, dict) or set(item) != {"status", "scope", "reference", "observed_at"}:
+        required_keys = {"status", "scope", "reference", "observed_at"}
+        if not isinstance(item, dict) or set(item) != required_keys:
             raise ValueError("invalid check schema")
         status, scope = item["status"], item["scope"]
         if status not in STATUSES or scope not in SCOPES:
