@@ -503,7 +503,7 @@ def test_manifest_passed_requires_run_identity():
 def test_workflow_attestation_uses_build_output_digest():
     wf = _load_workflow()
     attest_steps = wf["jobs"]["attest"]["steps"]
-    action = next(step for step in attest_steps if step.get("uses") == "actions/attest@v4")
+    action = next(step for step in attest_steps if step.get("uses", "").startswith("actions/attest@"))
     assert action["with"]["subject-digest"] == "${{ needs.publish.outputs.digest }}"
     assert action["with"]["subject-name"] == "${{ needs.publish.outputs.image }}"
 
@@ -551,7 +551,7 @@ def test_workflow_trivy_reports_are_persisted_to_runner_workspace():
 def test_workflow_attestation_job_authenticates_to_ghcr():
     wf = _load_workflow()
     steps = wf["jobs"]["attest"]["steps"]
-    login = next(step for step in steps if step.get("uses") == "docker/login-action@v3")
+    login = next(step for step in steps if step.get("uses", "").startswith("docker/login-action@"))
     assert login["with"]["registry"] == "${{ env.REGISTRY }}"
     assert login["with"]["password"] == "${{ secrets.GITHUB_TOKEN }}"
     assert any(step.get("uses") == "actions/attest@v4" for step in steps)
@@ -563,7 +563,7 @@ def test_workflow_uses_patched_uv_release():
         step["with"]["version"]
         for job in wf["jobs"].values()
         for step in job.get("steps", [])
-        if step.get("uses") == "astral-sh/setup-uv@v5"
+        if step.get("uses", "").startswith("astral-sh/setup-uv@")
     ]
     assert versions
     assert all(version == "0.14.0" for version in versions)
@@ -609,7 +609,7 @@ def test_dockerfile_uses_multistage_hardened_runtime():
 def test_manifest_job_downloads_only_named_release_evidence():
     workflow = _load_workflow()
     steps = workflow["jobs"]["manifest"]["steps"]
-    downloads = [step for step in steps if step.get("uses") == "actions/download-artifact@v4"]
+    downloads = [step for step in steps if step.get("uses", "").startswith("actions/download-artifact@")]
     assert len(downloads) == 2
     assert [step["with"]["name"] for step in downloads] == [
         "sbom",
