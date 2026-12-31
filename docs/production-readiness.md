@@ -174,3 +174,4 @@ Do not mark the service production-ready until an operator has checked every ite
 - [ ] A final security review is completed against the actual deployed configuration.
 
 A green GitHub Actions run validates repository checks; it does not satisfy these infrastructure gates.
+- [ ] Container image is published to GHCR with immutable commit-SHA tag and digest; SBOM (CycloneDX) is generated from the final image; vulnerability scan passes the severity policy (no CRITICAL/HIGH); build provenance attestation is generated and verifiable; release manifest is generated and validated; all artifacts are preserved as CI evidence. See [production artifact publishing](operations/production-artifact-publishing.md).

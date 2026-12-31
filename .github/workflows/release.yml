@@ -1,0 +1,365 @@
+name: Release Supply Chain
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: legionaka/ognivar-monitor
+  TRIVY_IMAGE: aquasec/trivy:0.56.2
+jobs:
+  validate:
+    name: Validate source and build candidate image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.10.0"
+          enable-cache: true
+      - name: Install locked project and development dependencies
+        run: uv sync --locked --all-groups
+      - name: Lint
+        run: uv run ruff check app tests alembic
+      - name: Format check
+        run: uv run ruff format --check app tests alembic
+      - name: Verify single Alembic head
+        run: test "$(uv run alembic heads | grep -c .)" -eq 1
+      - name: Run test suite
+        run: uv run pytest --cov=app --cov-report=term-missing
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build candidate image (PR validation only; never published)
+        id: candidate
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          push: false
+          tags: ognivar-monitor:candidate
+          build-args: |
+            APP_VERSION=0.3.0
+            APP_REVISION=${{ github.sha }}
+            BUILD_TIMESTAMP=2026-12-31T00:00:00Z
+            RELEASE_ID=ci-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.title=ognivar-monitor
+            org.opencontainers.image.version=0.3.0
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=https://github.com/Legionaka/ognivar
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke-test candidate image
+        run: |
+          docker run --rm --entrypoint python ognivar-monitor:candidate -c "import argon2, email_validator; from app.api import app; from app.release import load_release_metadata; metadata = load_release_metadata(); assert app is not None; assert metadata.git_revision == '${{ github.sha }}'; from pathlib import Path; assert not Path('/app/.git').exists()"
+          test "$(docker run --rm --entrypoint id ognivar-monitor:candidate -u)" = "10001"
+  publish:
+    name: Build and publish container image once
+    needs: validate
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      image: ghcr.io/legionaka/ognivar-monitor
+      commit_sha: ${{ steps.identity.outputs.commit_sha }}
+      version: ${{ steps.identity.outputs.version }}
+      build_timestamp: ${{ steps.identity.outputs.build_timestamp }}
+      release_id: ${{ steps.identity.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compute release identity
+        id: identity
+        shell: bash
+        run: |
+          echo "commit_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="0.3.0"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build_timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          echo "release_id=$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build and push the release image (only publication build)
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.identity.outputs.commit_sha }}
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.identity.outputs.version }}
+          build-args: |
+            APP_VERSION=${{ steps.identity.outputs.version }}
+            APP_REVISION=${{ steps.identity.outputs.commit_sha }}
+            BUILD_TIMESTAMP=${{ steps.identity.outputs.build_timestamp }}
+            RELEASE_ID=${{ steps.identity.outputs.release_id }}
+          labels: |
+            org.opencontainers.image.title=ognivar-monitor
+            org.opencontainers.image.version=${{ steps.identity.outputs.version }}
+            org.opencontainers.image.revision=${{ steps.identity.outputs.commit_sha }}
+            org.opencontainers.image.created=${{ steps.identity.outputs.build_timestamp }}
+            com.ognivar.release.id=${{ steps.identity.outputs.release_id }}
+            org.opencontainers.image.source=https://github.com/Legionaka/ognivar
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Validate digest and smoke-test exact published artifact
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          EXPECTED_COMMIT: ${{ steps.identity.outputs.commit_sha }}
+          EXPECTED_RELEASE_ID: ${{ steps.identity.outputs.release_id }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Invalid build digest: $DIGEST" >&2; exit 1; }
+          docker pull "$IMAGE@$DIGEST"
+          docker run --rm --entrypoint python "$IMAGE@$DIGEST" -c "import argon2, email_validator; from app.api import app; from app.release import load_release_metadata; metadata = load_release_metadata(); assert app is not None; assert metadata.git_revision == '$EXPECTED_COMMIT'; assert metadata.release_id == '$EXPECTED_RELEASE_ID'; assert metadata.build_timestamp != 'unavailable'; from pathlib import Path; assert not Path('/app/.git').exists()"
+          test "$(docker run --rm --entrypoint id "$IMAGE@$DIGEST" -u)" = "10001"
+  sbom:
+    name: Generate SBOM from published image digest
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull exact published image
+        env:
+          IMAGE: ${{ needs.publish.outputs.image }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: docker pull "$IMAGE@$DIGEST"
+      - name: Generate CycloneDX SBOM from exact digest
+        env:
+          IMAGE: ${{ needs.publish.outputs.image }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            ${{ env.TRIVY_IMAGE }} image --format cyclonedx --output sbom.cdx.json "$IMAGE@$DIGEST"
+          test -s sbom.cdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom.cdx.json
+          retention-days: 90
+  scan:
+    name: Scan published image and enforce vulnerability policy
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull exact published image
+        env:
+          IMAGE: ${{ needs.publish.outputs.image }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: docker pull "$IMAGE@$DIGEST"
+      - name: Run Trivy against exact digest
+        env:
+          IMAGE: ${{ needs.publish.outputs.image }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            ${{ env.TRIVY_IMAGE }} image --format json --output scan.json "$IMAGE@$DIGEST"
+          test -s scan.json
+      - name: Enforce CRITICAL/HIGH vulnerability policy
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          report = json.loads(Path("scan.json").read_text(encoding="utf-8"))
+          if not isinstance(report.get("Results"), list):
+              raise SystemExit("Malformed Trivy report: Results must be a list")
+          blocking = []
+          for result in report["Results"]:
+              if not isinstance(result, dict):
+                  raise SystemExit("Malformed Trivy report result")
+              vulnerabilities = result.get("Vulnerabilities") or []
+              if not isinstance(vulnerabilities, list):
+                  raise SystemExit("Malformed Trivy vulnerability list")
+              for vuln in vulnerabilities:
+                  if not isinstance(vuln, dict):
+                      raise SystemExit("Malformed Trivy vulnerability entry")
+                  severity = str(vuln.get("Severity") or "").upper()
+                  if severity in {"CRITICAL", "HIGH"}:
+                      blocking.append((vuln.get("VulnerabilityID", "unknown"), severity))
+          if blocking:
+              for vuln_id, severity in blocking:
+                  print(f"BLOCKED: {vuln_id} {severity}")
+              raise SystemExit(1)
+          print("PASS: no CRITICAL or HIGH vulnerabilities")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vulnerability-scan
+          path: scan.json
+          retention-days: 90
+  attest:
+    name: Generate provenance for exact published digest
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - name: Generate GitHub artifact attestation
+        uses: actions/attest@v4
+        with:
+          subject-name: ${{ needs.publish.outputs.image }}
+          subject-digest: ${{ needs.publish.outputs.digest }}
+          push-to-registry: true
+  verify-provenance:
+    name: Cryptographically verify build provenance
+    needs: [publish, attest]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify attestation claims
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ needs.publish.outputs.image }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+          EXPECTED_REPO: ${{ github.repository }}
+          EXPECTED_COMMIT: ${{ github.sha }}
+          EXPECTED_REF: ${{ github.ref }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Malformed digest" >&2; exit 1; }
+          gh attestation verify "oci://$IMAGE@$DIGEST" \
+            --repo "$EXPECTED_REPO" \
+            --signer-workflow "$EXPECTED_REPO/.github/workflows/release.yml" \
+            --source-digest "$EXPECTED_COMMIT" \
+            --source-ref "$EXPECTED_REF" \
+            --format json > /tmp/attestation-verification.json
+          test -s /tmp/attestation-verification.json
+          echo "Cryptographic attestation verification succeeded for $IMAGE@$DIGEST"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: provenance-verification
+          path: /tmp/attestation-verification.json
+          retention-days: 90
+  manifest:
+    name: Generate and validate complete release manifest
+    needs: [publish, sbom, scan, verify-provenance]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.10.0"
+          enable-cache: true
+      - name: Install locked project dependencies
+        run: uv sync --locked --no-dev
+      - name: Download SBOM and scan evidence
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/evidence
+      - name: Generate verified release manifest
+        env:
+          IMAGE: ${{ needs.publish.outputs.image }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+          COMMIT_SHA: ${{ needs.publish.outputs.commit_sha }}
+          VERSION: ${{ needs.publish.outputs.version }}
+          BUILD_TIMESTAMP: ${{ needs.publish.outputs.build_timestamp }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          OGNIVAR_APP_VERSION: ${{ needs.publish.outputs.version }}
+          OGNIVAR_APP_REVISION: ${{ needs.publish.outputs.commit_sha }}
+          OGNIVAR_BUILD_TIMESTAMP: ${{ needs.publish.outputs.build_timestamp }}
+          OGNIVAR_RELEASE_ID: ${{ needs.publish.outputs.release_id }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Malformed image digest" >&2; exit 1; }
+          SBOM="/tmp/evidence/sbom/sbom.cdx.json"
+          SCAN="/tmp/evidence/vulnerability-scan/scan.json"
+          test -s "$SBOM"
+          test -s "$SCAN"
+          SBOM_SHA256="$(sha256sum "$SBOM" | awk '{print $1}')"
+          SCAN_OUTCOME="$(python - "$SCAN" <<'PY'
+          import json, sys
+          from pathlib import Path
+          report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          results = report.get("Results")
+          if not isinstance(results, list):
+              raise SystemExit("Malformed Trivy report")
+          blocking = [
+              vuln for result in results
+              for vuln in (result.get("Vulnerabilities") or [])
+              if (vuln.get("Severity") or "").upper() in {"CRITICAL", "HIGH"}
+          ]
+          print("fail" if blocking else "pass")
+          PY
+          )"
+          test "$SCAN_OUTCOME" = "pass"
+          uv run python -m app.supply_chain_manifest generate \
+            --registry ghcr.io \
+            --image legionaka/ognivar-monitor \
+            --tag "$COMMIT_SHA" \
+            --digest "$DIGEST" \
+            --sbom-reference "sbom.cdx.json" \
+            --sbom-format "cyclonedx-json" \
+            --sbom-sha256 "$SBOM_SHA256" \
+            --scan-reference "scan.json" \
+            --scan-result "$SCAN_OUTCOME" \
+            --scan-policy-outcome "$SCAN_OUTCOME" \
+            --provenance-reference "$RUN_URL" \
+            --provenance-verified \
+            --verification-status passed \
+            --repository "https://github.com/$REPOSITORY" \
+            --run-id "$RUN_ID" \
+            --run-url "$RUN_URL" \
+            --publication-timestamp "$BUILD_TIMESTAMP" \
+            --output /tmp/ognivar-release-manifest.json
+          uv run python -m app.supply_chain_manifest validate /tmp/ognivar-release-manifest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-manifest
+          path: /tmp/ognivar-release-manifest.json
+          retention-days: 90

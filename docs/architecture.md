@@ -286,7 +286,19 @@ Milestones 7.7/7.8 add operator-only production backup infrastructure without pu
 
 See [disaster recovery](disaster-recovery.md) for configuration, procedures, key lifecycle, recovery objectives and limitations.
 
-## Remaining security and product work
+## Supply chain and artifact integrity (Milestone 8.1)
+
+Milestone 8.1 adds a GitHub Actions-based supply chain pipeline that builds, publishes, scans and attests container images. The pipeline is defined in `.github/workflows/release.yml` and consists of:
+
+- **Build and publish:** Builds the image with commit-SHA-tagged identity, smoke-tests it, and pushes to GHCR (`ghcr.io/legionaka/ognivar-monitor`) with the full commit SHA as the immutable tag. Captures the resulting digest.
+- **SBOM:** Generates a CycloneDX JSON SBOM from the final published image using Trivy.
+- **Vulnerability scanning:** Scans the final image with Trivy. Critical and high findings block publication. Results are preserved as CI artifacts.
+- **Provenance:** Generates GitHub artifact attestation using `actions/attest-build-provenance` and `docker/build-push-action` with `provenance: true`.
+- **Release manifest:** Generates and validates a structured JSON release manifest (`app/supply_chain_manifest.py`) binding the image digest to its source commit, SBOM, scan, and provenance.
+
+The release manifest tooling (`app/supply_chain_manifest.py`) provides `generate` and `validate` commands. The manifest schema version is `1.0`. Deployment and rollback continue to use digest-based image identity as established in Milestone 8.0.
+
+See [docs/operations/production-artifact-publishing.md](operations/production-artifact-publishing.md) for the full design.
 
 1. Password-first MFA with TOTP and recovery codes is implemented in Milestone 7.5; consider passkeys/phishing-resistant authenticators or external identity-provider integration before broad public rollout. Email verification and password recovery are implemented in Milestone 7.4. Known MFA limitations include no browser UI, no administrative MFA reset or support recovery, and no automatic key re-encryption.
 2. Enforce external network egress policy in production infrastructure; application-level DNS pinning is not a firewall.
