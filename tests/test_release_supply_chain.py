@@ -604,3 +604,22 @@ def test_dockerfile_uses_multistage_hardened_runtime():
     assert "/usr/local/bin/python -m pip uninstall -y pip setuptools wheel" in runtime
     assert "postgresql17-client" in runtime
     assert "uv sync" not in runtime
+
+
+
+def test_manifest_job_downloads_only_named_release_evidence():
+    workflow = _load_workflow()
+    steps = workflow["jobs"]["manifest"]["steps"]
+    downloads = [
+        step for step in steps if step.get("uses") == "actions/download-artifact@v4"
+    ]
+    assert len(downloads) == 2
+    assert [step["with"]["name"] for step in downloads] == [
+        "sbom",
+        "vulnerability-scan",
+    ]
+    assert [step["with"]["path"] for step in downloads] == [
+        "/tmp/evidence/sbom",
+        "/tmp/evidence/vulnerability-scan",
+    ]
+    assert all("name" in step["with"] for step in downloads)
