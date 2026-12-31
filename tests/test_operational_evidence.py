@@ -4,7 +4,6 @@ import pytest
 
 from app.operational_evidence import CATEGORIES, assess
 
-
 NOW = datetime(2026, 12, 31, tzinfo=UTC)
 
 
