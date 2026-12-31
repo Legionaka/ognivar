@@ -534,7 +534,10 @@ def test_workflow_trivy_reports_are_persisted_to_runner_workspace():
     for job_name, output_name in (("sbom", "sbom.cdx.json"), ("scan", "scan.json")):
         steps = wf["jobs"][job_name]["steps"]
         trivy_step = next(
-            step for step in steps if step.get("name") in (
+            step
+            for step in steps
+            if step.get("name")
+            in (
                 "Generate CycloneDX SBOM from exact digest",
                 "Run Trivy against exact digest",
             )
