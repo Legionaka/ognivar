@@ -173,7 +173,7 @@ def test_dockerfile_with_secret_build_argument_fails(monkeypatch, tmp_path):
                 "ARG RELEASE_ID",
                 "ARG DATABASE_PASSWORD",
                 "RUN uv sync --locked --no-dev",
-                "RUN apt-get install postgresql-client ca-certificates",
+                "RUN apt-get install postgresql17-client ca-certificates",
                 "LABEL org.opencontainers.image.version=$APP_VERSION",
                 "LABEL org.opencontainers.image.revision=$APP_REVISION",
                 "LABEL org.opencontainers.image.created=$BUILD_TIMESTAMP",
