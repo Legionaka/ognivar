@@ -65,3 +65,11 @@ def test_empty_unverified_evidence():
         "observed_at": None,
     }
     assert assess(data, NOW)["decision"] == "NOT_VERIFIED"
+
+
+def test_stale_failure_still_blocks():
+    assert assess(evidence(status="FAIL"), NOW + timedelta(hours=73))["decision"] == "BLOCKED"
+
+
+def test_local_failure_still_blocks():
+    assert assess(evidence("local_rehearsal", "FAIL"), NOW)["decision"] == "BLOCKED"
