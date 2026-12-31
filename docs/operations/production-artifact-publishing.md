@@ -37,13 +37,13 @@ There is no second image build or publication anywhere in the pipeline.
 
 ## Reproducible and controlled builds
 
-- **Base image:** `python:3.12-slim` in separate builder and runtime stages. Both stages apply current Debian package updates during build.
+- **Base image:** `python:3.12.16-alpine3.25` in separate builder and runtime stages. Both stages apply current Alpine package updates during build; the runtime installs the PostgreSQL 17 client tools from the Alpine 3.25 repositories.
 - **Dependency installation:** `uv 0.14.0` runs `uv sync --locked --no-dev` using `uv.lock`; the final runtime stage receives only the virtual environment and application files, not uv itself.
 - **Build context exclusions:** `.dockerignore` excludes `.git`, `tests`, `docs`, `monitoring`, `scripts`, `*.db`, and build caches.
 - **Non-root execution:** Container runs as `appuser` (UID/GID 10001).
 - **Build-time secrets:** None. Build arguments are limited to release metadata (`APP_VERSION`, `APP_REVISION`, `BUILD_TIMESTAMP`, `RELEASE_ID`). The Dockerfile rejects any build argument containing `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `DATABASE_URL`, or `CREDENTIAL`.
 - **Build caching:** GitHub Actions cache (`type=gha`) for layer caching.
-- **Sources of nondeterminism:** Base image tag updates, apt package versions, and build timestamp. Verifiable provenance and digest integrity provide the trust anchor instead of exact reproducibility.
+- **Sources of nondeterminism:** Base image tag updates, Alpine package versions, and build timestamp. Verifiable provenance and digest integrity provide the trust anchor instead of exact reproducibility.
 
 ## Software Bill of Materials (SBOM)
 
