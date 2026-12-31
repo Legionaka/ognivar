@@ -596,10 +596,11 @@ def test_workflow_published_scan_report_is_uploaded_before_policy():
 
 def test_dockerfile_uses_multistage_hardened_runtime():
     dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text(encoding="utf-8")
-    assert "FROM python:3.12-slim AS builder" in dockerfile
-    assert "FROM python:3.12-slim AS runtime" in dockerfile
+    assert "FROM python:3.12.16-alpine3.25 AS builder" in dockerfile
+    assert "FROM python:3.12.16-alpine3.25 AS runtime" in dockerfile
     assert "uv==0.14.0" in dockerfile
-    assert dockerfile.count("apt-get upgrade -y") == 2
+    assert dockerfile.count("apk upgrade --no-cache") == 2
     runtime = dockerfile.split("FROM python:3.12-slim AS runtime", maxsplit=1)[1]
     assert "/usr/local/bin/python -m pip uninstall -y pip setuptools wheel" in runtime
+    assert "postgresql17-client" in runtime
     assert "uv sync" not in runtime
