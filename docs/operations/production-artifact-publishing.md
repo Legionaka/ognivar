@@ -2,12 +2,11 @@
 
 ## Single-build artifact flow
 
-The release workflow builds the container image exactly once:
+The trusted publication workflow invokes `docker/build-push-action` exactly once. The separate PR validation job builds an unpublished candidate and is not part of the trusted publication build:
 
-1. **Build** — image built from the tested commit with release metadata (version, revision, timestamp, release ID).
-2. **Smoke test** — candidate image exercised (imports, release metadata, non-root UID).
-3. **Publish** — the exact built image is pushed to GHCR with a commit-SHA tag.
-4. **Digest capture** — the registry digest (`sha256:...`) is captured from the published image reference.
+1. **Build and publish** — one action invocation builds the tested commit with release metadata and pushes commit-SHA/version tags to GHCR.
+2. **Digest output** — the build action's `steps.build.outputs.digest` is the authoritative image digest; it is passed between jobs as a job output.
+3. **Digest-pinned smoke test** — the published image is pulled and exercised by that exact digest (imports, release metadata, non-root UID). No second build occurs.
 5. **SBOM** — CycloneDX SBOM generated from the exact published image digest.
 6. **Vulnerability scan** — Trivy scans the exact published image digest.
 7. **Provenance attestation** — GitHub artifact attestation generated for the exact published image digest.
@@ -76,20 +75,20 @@ There is no second image build or publication anywhere in the pipeline.
 
 ## Build provenance and attestations
 
-- **Mechanism:** GitHub artifact attestation (`actions/attest-build-provenance@v1`) for the exact published image digest.
+- **Mechanism:** GitHub artifact attestation (`actions/attest@v4`) for the exact published image digest.
 - **Identifies:** Source repository, source commit, workflow identity, build invocation, published image digest, and build environment information.
 - **Permissions:** `id-token: write` for OIDC; `packages: write` for registry push. No long-lived credentials.
 - **Restrictions:** Attestation is only generated from push events to protected branches or release tags. Forked pull requests cannot trigger publication.
-- **Verification:** The CI workflow runs `gh attestation verify` against the expected repository, source commit, workflow identity, and subject image digest. Fails on missing or invalid attestations.
+- **Verification:** The CI workflow runs `gh attestation verify` with the expected repository, exact signer workflow, source commit digest, source ref, and subject image digest. Verification relies on the command's cryptographic success exit status, not output-text matching.
 - **Documentation:** See GitHub's attestation documentation for independent verification procedures.
 
 ## Secure image publication
 
 - **Trusted events only:** Publication occurs only on `push` to `main` or `refs/tags/v*`. Pull requests (including forked) cannot publish.
-- **Build before publish:** The image is built once and smoke-tested before pushing to the registry.
+- **Single publication build:** the trusted job invokes the build/push action once, then pulls and smoke-tests that same published digest.
 - **Minimal permissions:** `contents: read`, `id-token: write`, `packages: write`. `security-events: write` only on the scan job for SARIF upload.
 - **Short-lived authentication:** OIDC token via `GITHUB_TOKEN`. No stored registry credentials.
-- **Idempotency:** Re-running the workflow for the same commit produces the same image digest. The commit-SHA tag is immutable.
+- **Artifact identity:** the build action's digest output is authoritative for every evidence job. The commit-SHA tag is a traceability tag; deployment identity is the immutable digest.
 - **Failure gates:** SBOM generation, vulnerability scanning, provenance generation, and provenance verification must all succeed before the release manifest is produced. The manifest job depends on all three.
 - **No rebuild for promotion:** Promotion uses the exact already-built artifact by digest.
 
