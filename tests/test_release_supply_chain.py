@@ -606,7 +606,6 @@ def test_dockerfile_uses_multistage_hardened_runtime():
     assert "uv sync" not in runtime
 
 
-
 def test_manifest_job_downloads_only_named_release_evidence():
     workflow = _load_workflow()
     steps = workflow["jobs"]["manifest"]["steps"]
