@@ -10,7 +10,7 @@ permissions:
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: legionaka/ognivar-monitor
-  TRIVY_IMAGE: aquasec/trivy:0.56.2
+  TRIVY_IMAGE: aquasec/trivy:0.77.0
 jobs:
   validate:
     name: Validate source and build candidate image
@@ -24,7 +24,7 @@ jobs:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@v5
         with:
-          version: "0.10.0"
+          version: "0.14.0"
           enable-cache: true
       - name: Install locked project and development dependencies
         run: uv sync --locked --all-groups
@@ -62,6 +62,50 @@ jobs:
         run: |
           docker run --rm --entrypoint python ognivar-monitor:candidate -c "import argon2, email_validator; from app.api import app; from app.release import load_release_metadata; metadata = load_release_metadata(); assert app is not None; assert metadata.git_revision == '${{ github.sha }}'; from pathlib import Path; assert not Path('/app/.git').exists()"
           test "$(docker run --rm --entrypoint id ognivar-monitor:candidate -u)" = "10001"
+      - name: Scan candidate image for vulnerabilities
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -w /workspace \
+            ${{ env.TRIVY_IMAGE }} image --scanners vuln --format json \
+            --output /workspace/candidate-scan.json ognivar-monitor:candidate
+          test -s candidate-scan.json
+      - name: Upload candidate vulnerability report
+        if: always() && hashFiles('candidate-scan.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-vulnerability-scan
+          path: candidate-scan.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Enforce candidate CRITICAL/HIGH vulnerability policy
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          report = json.loads(Path("candidate-scan.json").read_text(encoding="utf-8"))
+          if not isinstance(report.get("Results"), list):
+              raise SystemExit("Malformed Trivy report: Results must be a list")
+          blocking = []
+          for result in report["Results"]:
+              if not isinstance(result, dict):
+                  raise SystemExit("Malformed Trivy report result")
+              vulnerabilities = result.get("Vulnerabilities") or []
+              if not isinstance(vulnerabilities, list):
+                  raise SystemExit("Malformed Trivy vulnerability list")
+              for vuln in vulnerabilities:
+                  if not isinstance(vuln, dict):
+                      raise SystemExit("Malformed Trivy vulnerability entry")
+                  severity = str(vuln.get("Severity") or "").upper()
+                  if severity in {"CRITICAL", "HIGH"}:
+                      blocking.append((vuln.get("VulnerabilityID", "unknown"), severity, vuln.get("PkgName", "unknown"), vuln.get("InstalledVersion", "unknown"), vuln.get("FixedVersion", "no fix published")))
+          if blocking:
+              for vuln_id, severity, package, installed, fixed in blocking:
+                  print(f"BLOCKED: {vuln_id} {severity} package={package} installed={installed} fixed={fixed}")
+              raise SystemExit(1)
+          print("PASS: no CRITICAL or HIGH vulnerabilities")
+          PY
   publish:
     name: Build and publish container image once
     needs: validate
@@ -201,6 +245,14 @@ jobs:
             ${{ env.TRIVY_IMAGE }} image --format json \
             --output /workspace/scan.json "$IMAGE@$DIGEST"
           test -s scan.json
+      - name: Upload vulnerability report before enforcing policy
+        if: always() && hashFiles('scan.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: vulnerability-scan
+          path: scan.json
+          if-no-files-found: error
+          retention-days: 90
       - name: Enforce CRITICAL/HIGH vulnerability policy
         run: |
           python - <<'PY'
@@ -221,18 +273,13 @@ jobs:
                       raise SystemExit("Malformed Trivy vulnerability entry")
                   severity = str(vuln.get("Severity") or "").upper()
                   if severity in {"CRITICAL", "HIGH"}:
-                      blocking.append((vuln.get("VulnerabilityID", "unknown"), severity))
+                      blocking.append((vuln.get("VulnerabilityID", "unknown"), severity, vuln.get("PkgName", "unknown"), vuln.get("InstalledVersion", "unknown"), vuln.get("FixedVersion", "no fix published")))
           if blocking:
-              for vuln_id, severity in blocking:
-                  print(f"BLOCKED: {vuln_id} {severity}")
+              for vuln_id, severity, package, installed, fixed in blocking:
+                  print(f"BLOCKED: {vuln_id} {severity} package={package} installed={installed} fixed={fixed}")
               raise SystemExit(1)
           print("PASS: no CRITICAL or HIGH vulnerabilities")
           PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: vulnerability-scan
-          path: scan.json
-          retention-days: 90
   attest:
     name: Generate provenance for exact published digest
     needs: publish
@@ -307,7 +354,7 @@ jobs:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@v5
         with:
-          version: "0.10.0"
+          version: "0.14.0"
           enable-cache: true
       - name: Install locked project dependencies
         run: uv sync --locked --no-dev

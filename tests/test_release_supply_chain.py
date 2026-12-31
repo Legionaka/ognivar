@@ -377,7 +377,7 @@ def test_workflow_pinned_trivy():
     env = wf.get("env", {})
     trivy = env.get("TRIVY_IMAGE", "")
     assert "latest" not in trivy
-    assert "0.56" in trivy
+    assert trivy == "aquasec/trivy:0.77.0"
 
 
 def test_workflow_job_permissions_scoped():
@@ -555,3 +555,52 @@ def test_workflow_attestation_job_authenticates_to_ghcr():
     assert login["with"]["registry"] == "${{ env.REGISTRY }}"
     assert login["with"]["password"] == "${{ secrets.GITHUB_TOKEN }}"
     assert any(step.get("uses") == "actions/attest@v4" for step in steps)
+
+
+def test_workflow_uses_patched_uv_release():
+    wf = _load_workflow()
+    versions = [
+        step["with"]["version"]
+        for job in wf["jobs"].values()
+        for step in job.get("steps", [])
+        if step.get("uses") == "astral-sh/setup-uv@v5"
+    ]
+    assert versions
+    assert all(version == "0.14.0" for version in versions)
+
+
+def test_workflow_candidate_image_is_scanned_before_pr_validation():
+    wf = _load_workflow()
+    steps = wf["jobs"]["validate"]["steps"]
+    names = [step.get("name") for step in steps]
+    scan_index = names.index("Scan candidate image for vulnerabilities")
+    upload_index = names.index("Upload candidate vulnerability report")
+    policy_index = names.index("Enforce candidate CRITICAL/HIGH vulnerability policy")
+    assert scan_index < upload_index < policy_index
+    assert steps[upload_index]["if"].startswith("always()")
+    assert "hashFiles('candidate-scan.json')" in steps[upload_index]["if"]
+    assert steps[upload_index]["with"]["path"] == "candidate-scan.json"
+
+
+def test_workflow_published_scan_report_is_uploaded_before_policy():
+    wf = _load_workflow()
+    steps = wf["jobs"]["scan"]["steps"]
+    names = [step.get("name") for step in steps]
+    upload_index = names.index("Upload vulnerability report before enforcing policy")
+    policy_index = names.index("Enforce CRITICAL/HIGH vulnerability policy")
+    assert upload_index < policy_index
+    assert steps[upload_index]["if"].startswith("always()")
+    assert "hashFiles('scan.json')" in steps[upload_index]["if"]
+    assert steps[upload_index]["with"]["path"] == "scan.json"
+
+
+def test_dockerfile_uses_multistage_hardened_runtime():
+    dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text(encoding="utf-8")
+    assert "FROM python:3.12.16-alpine3.25 AS builder" in dockerfile
+    assert "FROM python:3.12.16-alpine3.25 AS runtime" in dockerfile
+    assert "uv==0.14.0" in dockerfile
+    assert dockerfile.count("apk upgrade --no-cache") == 2
+    runtime = dockerfile.split("FROM python:3.12.16-alpine3.25 AS runtime", maxsplit=1)[1]
+    assert "/usr/local/bin/python -m pip uninstall -y pip setuptools wheel" in runtime
+    assert "postgresql17-client" in runtime
+    assert "uv sync" not in runtime

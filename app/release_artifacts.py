@@ -23,12 +23,15 @@ _FORBIDDEN_BUILD_ARG_RE = re.compile(
     r"ARG\s+[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|DATABASE_URL|CREDENTIAL)[A-Z0-9_]*"
 )
 _REQUIRED_DOCKERFILE_MARKERS = (
+    "FROM python:3.12.16-alpine3.25 AS builder",
+    "FROM python:3.12.16-alpine3.25 AS runtime",
+    "apk upgrade --no-cache",
     "ARG APP_VERSION",
     "ARG APP_REVISION",
     "ARG BUILD_TIMESTAMP",
     "ARG RELEASE_ID",
     "uv sync --locked --no-dev",
-    "postgresql-client",
+    "postgresql17-client",
     "ca-certificates",
     "org.opencontainers.image.version",
     "org.opencontainers.image.revision",
@@ -145,7 +148,7 @@ def _validate_dockerfile(root: Path) -> tuple[list[str], dict[str, object]]:
         errors.append("Dockerfile declares unexpected build arguments")
     info["locked_install"] = "uv sync --locked --no-dev" in content
     info["required_tools_declared"] = (
-        "postgresql-client" in content and "ca-certificates" in content
+        "postgresql17-client" in content and "ca-certificates" in content
     )
     if not info["locked_install"]:
         errors.append("Dockerfile does not install locked production dependencies")

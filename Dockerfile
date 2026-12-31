@@ -1,4 +1,20 @@
-FROM python:3.12-slim
+FROM python:3.12.16-alpine3.25 AS builder
+
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy
+
+WORKDIR /app
+
+RUN apk update \
+    && apk upgrade --no-cache \
+    && apk add --no-cache ca-certificates
+
+COPY pyproject.toml uv.lock .python-version ./
+RUN pip install --no-cache-dir "uv==0.14.0" \
+    && uv sync --locked --no-dev --no-install-project --no-cache
+
+FROM python:3.12.16-alpine3.25 AS runtime
 
 ARG APP_VERSION=0.3.0
 ARG APP_REVISION=
@@ -7,6 +23,7 @@ ARG RELEASE_ID=
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    PATH="/app/.venv/bin:$PATH" \
     OGNIVAR_APP_VERSION=${APP_VERSION} \
     OGNIVAR_APP_REVISION=${APP_REVISION} \
     OGNIVAR_BUILD_TIMESTAMP=${BUILD_TIMESTAMP} \
@@ -20,21 +37,21 @@ LABEL org.opencontainers.image.title="ognivar-monitor" \
 
 WORKDIR /app
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates postgresql-client \
-    && rm -rf /var/lib/apt/lists/*
+RUN apk update \
+    && apk upgrade --no-cache \
+    && apk add --no-cache ca-certificates postgresql17-client
 
-COPY pyproject.toml uv.lock .python-version ./
-RUN pip install --no-cache-dir "uv==0.10.0" \
-    && uv sync --locked --no-dev --no-install-project --no-cache
-ENV PATH="/app/.venv/bin:$PATH"
-
+COPY --from=builder /app/.venv /app/.venv
 COPY app ./app
 COPY alembic ./alembic
 COPY alembic.ini ./
-RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin appuser \
+
+RUN /usr/local/bin/python -m pip uninstall -y pip setuptools wheel \
+    && addgroup -S -g 10001 appuser \
+    && adduser -S -D -H -u 10001 -G appuser -s /sbin/nologin appuser \
     && mkdir -p /var/lib/ognivar/backups \
     && chown -R appuser:appuser /app /var/lib/ognivar
+
 USER appuser
 EXPOSE 8000
 STOPSIGNAL SIGTERM

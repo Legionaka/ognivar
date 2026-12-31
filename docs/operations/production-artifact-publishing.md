@@ -37,17 +37,17 @@ There is no second image build or publication anywhere in the pipeline.
 
 ## Reproducible and controlled builds
 
-- **Base image:** `python:3.12-slim` (tag-pinned; digest pinning recommended for exact reproducibility).
-- **Dependency installation:** `uv sync --locked --no-dev` using `uv.lock` for deterministic dependency resolution.
+- **Base image:** `python:3.12.16-alpine3.25` in separate builder and runtime stages. Both stages apply current Alpine package updates during build; the runtime installs the PostgreSQL 17 client tools from the Alpine 3.25 repositories.
+- **Dependency installation:** `uv 0.14.0` runs `uv sync --locked --no-dev` using `uv.lock`; the final runtime stage receives only the virtual environment and application files, not uv itself.
 - **Build context exclusions:** `.dockerignore` excludes `.git`, `tests`, `docs`, `monitoring`, `scripts`, `*.db`, and build caches.
 - **Non-root execution:** Container runs as `appuser` (UID/GID 10001).
 - **Build-time secrets:** None. Build arguments are limited to release metadata (`APP_VERSION`, `APP_REVISION`, `BUILD_TIMESTAMP`, `RELEASE_ID`). The Dockerfile rejects any build argument containing `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `DATABASE_URL`, or `CREDENTIAL`.
 - **Build caching:** GitHub Actions cache (`type=gha`) for layer caching.
-- **Sources of nondeterminism:** Base image tag updates, apt package versions, and build timestamp. Verifiable provenance and digest integrity provide the trust anchor instead of exact reproducibility.
+- **Sources of nondeterminism:** Base image tag updates, Alpine package versions, and build timestamp. Verifiable provenance and digest integrity provide the trust anchor instead of exact reproducibility.
 
 ## Software Bill of Materials (SBOM)
 
-- **Tool:** Trivy (`aquasec/trivy:0.56.2`) — pinned, maintained, reputable.
+- **Tool:** Trivy (`aquasec/trivy:0.77.0`) — pinned to a reviewed release.
 - **Format:** CycloneDX JSON (`sbom.cdx.json`).
 - **Source:** Final published container image, not the Python source tree.
 - **Association:** SBOM is generated from the exact image digest and preserved as a CI artifact. SBOM SHA-256 is recorded in the release manifest.
@@ -59,7 +59,7 @@ There is no second image build or publication anywhere in the pipeline.
 
 ## Container vulnerability scanning
 
-- **Tool:** Trivy (`aquasec/trivy:0.56.2`) — pinned — scans the final built image (OS + application dependencies).
+- **Tool:** Trivy (`aquasec/trivy:0.77.0`) — pinned — scans the final built image (OS + application dependencies).
 - **Output:** Machine-readable JSON (`scan.json`).
 - **Severity policy:**
   - **Critical:** Block publication. Must be resolved or have an approved exception.
@@ -70,7 +70,7 @@ There is no second image build or publication anywhere in the pipeline.
   - **No fix available:** Documented exception process required.
 - **Exception process:** An exception must contain: vulnerability identifier, affected component, severity, technical justification, compensating controls, expiration/review date, and approval responsibility.
 - **No blanket exclusions:** Scanner exclusions are never used to achieve a green workflow.
-- **Scan results:** Preserved as CI artifacts. Associated with the image digest and source commit. Scan SHA-256 is recorded in the release manifest.
+- **Scan results:** Uploaded before policy enforcement and retained as CI artifacts even when the policy fails. PR candidate and trusted published-image reports are associated with their respective image identities.
 - **Malformed scanner output:** Treated as fail-closed; blocks publication.
 
 ## Build provenance and attestations
@@ -98,6 +98,7 @@ On pull requests, the `validate` job builds and smoke-tests the candidate image 
 
 - Builds the candidate image with commit-SHA release metadata.
 - Smoke-tests imports, release metadata, and non-root execution.
+- Runs Trivy against the locally loaded candidate image and uploads the JSON report even when the severity gate fails.
 - Does not log in to GHCR.
 - Does not push images.
 - Does not generate production release attestations.
@@ -158,7 +159,7 @@ An operator or trusted deployment workflow verifies:
 - **Untrusted validation separation:** The `validate` job runs on all events (including PRs) with read-only permissions. The `publish` job only runs on `push` to `main` or release tags.
 - **Forked PR exclusion:** Publication cannot be triggered by forked pull requests because the `publish` job's `if` condition requires `github.event_name == 'push'`.
 - **No broad write permissions:** Write permissions (`packages: write`, `security-events: write`) are scoped to specific jobs only.
-- **Pinned actions:** Trivy image pinned to `aquasec/trivy:0.56.2`. Third-party actions use version tags with a documented update strategy.
+- **Pinned tools:** Trivy image pinned to `aquasec/trivy:0.77.0`; uv pinned to `0.14.0` in build and CI workflows. Third-party actions use version tags with a documented update strategy.
 - **Action update strategy:** Update action versions in a dedicated PR with CI validation. Test the full workflow on a feature branch before merging to `main`.
 - **Workflow artifacts:** Retained for 30-90 days. SBOM, scan, provenance, and manifest are preserved as downloadable artifacts.
 
@@ -198,7 +199,7 @@ The following cannot be performed through GitHub Actions and must be configured 
 | Artifact verification checks repository, commit, digest, provenance | Implemented (tooling) — PENDING execution |
 | Promotion references same verified artifact without rebuilding | Documented |
 | Rollback documentation supports previously verified digests | Implemented (docs) |
-| PR-only image verification (no publish) | Implemented (workflow) |
+| PR-only image build, smoke test, and vulnerability scan (no publish) | Implemented (workflow) |
 | Workflow permissions follow least privilege | Implemented (workflow) |
 | Forked/untrusted PRs cannot publish | Implemented (workflow) |
 | Tests cover security-critical paths (real, not mocked) | Implemented (30 tests) |
