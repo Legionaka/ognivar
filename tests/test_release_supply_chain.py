@@ -352,8 +352,7 @@ def test_workflow_single_publication_build():
     wf = _load_workflow()
     publish_steps = wf["jobs"]["publish"].get("steps", [])
     build_steps = [
-        step for step in publish_steps
-        if "docker/build-push-action" in step.get("uses", "")
+        step for step in publish_steps if "docker/build-push-action" in step.get("uses", "")
     ]
     assert len(build_steps) == 1
     assert build_steps[0].get("with", {}).get("push") is True
