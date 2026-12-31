@@ -1,6 +1,5 @@
 FROM python:3.12-slim AS builder
 
-ARG UV_VERSION=0.14.0
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy
@@ -13,7 +12,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml uv.lock .python-version ./
-RUN pip install --no-cache-dir "uv==${UV_VERSION}" \
+RUN pip install --no-cache-dir "uv==0.14.0" \
     && uv sync --locked --no-dev --no-install-project --no-cache
 
 FROM python:3.12-slim AS runtime
