@@ -18,7 +18,7 @@
 
 Do not trust arbitrary `X-Forwarded-*` headers. Configure the ingress proxy to overwrite (not append) `X-Forwarded-For`, `X-Forwarded-Proto` and `Host`, and list only the exact proxy IPs/CIDRs that connect directly to the API in `OGNIVAR_TRUSTED_PROXY_HOSTS`. Do not use wildcard or whole-address-family trust; runtime validation rejects `*` and `/0`.
 
-Sensitive-route rate limiting uses the transport peer address (`request.client.host`), not an untrusted `X-Forwarded-For` value, so behind a proxy all requests may share the proxy peer bucket. Global and per-client rate limits must therefore be enforced at the ingress/LB as well; the application limiter is a defense-in-depth control, not a substitute.
+Requests from an untrusted peer have forwarded headers ignored. A request whose peer is a configured trusted proxy can supply client identity through those headers, and Uvicorn's `ProxyHeadersMiddleware` rewrites the effective client address accordingly. Sensitive-route rate limiting uses that effective peer/client address after middleware processing, so a correctly configured overwriting ingress yields per-client buckets; if the ingress does not overwrite the headers or the API is reached directly, requests share the direct peer bucket. Global and per-client rate limits must therefore be enforced at the ingress/LB as well; the application limiter is a defense-in-depth control, not a substitute.
 
 ## TLS, ingress and exposure
 

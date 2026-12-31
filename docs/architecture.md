@@ -83,7 +83,9 @@ Audit events are exposed read-only through the API to Owners and Admins. There i
 ## API-key lifecycle
 
 - Tenant API keys are generated from cryptographically secure random material. Only a SHA-256 digest and short lookup prefix are stored; the full token is returned only at issuance.
-- Each key is bound to one organisation and carries explicit scopes: `monitor:read`, `monitor:write` and `keys:manage`.
+- Each key is bound to one organisation and carries an explicit subset of the 13 registered scopes: `monitor:read`, `monitor:write`, `keys:manage`, `notifications:read`, `notifications:manage`, `deployments:read`, `deployments:manage`, `telemetry:read`, `telemetry:write`, `slos:read`, `slos:write`, `oncall:read` and `oncall:manage`.
+- User sessions derive scopes from their live organisation role: Owner/Admin receive all 13, Member receives monitor read/write, telemetry read/write, SLO read/write and on-call read, and Viewer receives monitor/telemetry/SLO/on-call read.
+- Full-access legacy keys (the `monitor:read`, `monitor:write`, `keys:manage` set) are backfilled with new scopes by migrations `0005_webhook_notifications`, `0007_github_deployments`, `0009_telemetry_ingestion`, `0010_service_level_objectives` and `0018_oncall_escalation`; narrower keys are unchanged.
 - API keys can continue to authenticate service/check/job routes independently of human sessions.
 - Owners and Admins can manage API keys through their user sessions. API-key callers can manage keys only when their own key has `keys:manage`.
 - `OGNIVAR_BOOTSTRAP_KEY` protects initial provisioning routes only. It is not a tenant API key or user session.
@@ -212,38 +214,58 @@ Alembic revision `0008_incident_postmortems` follows `0007_github_deployments` a
 
 ## Data model
 
+The SQLAlchemy metadata defines 43 database tables. The following inventory is the current model/migration source of truth; no table is omitted or invented.
+
+### Identity, access and audit (13)
+
 - `organizations`: tenant identity and slug.
 - `users`: globally unique email, display name, Argon2id password hash, email verification timestamp and disabled marker.
 - `organization_memberships`: unique user/organisation pairing and role.
 - `user_sessions`: organisation-bound session token hash, expiry, usage and revocation.
+- `organization_invitations`: invitee email, role, token hash, expiry and acceptance/revocation state.
+- `api_keys`: organisation-bound token hashes, scopes, prefix, creator, usage timestamp and revocation timestamp.
+- `audit_events`: organisation-scoped security event history.
+- `email_verification_tokens` / `password_reset_tokens`: global-account lifecycle tokens bound to the user's email address, storing only token IDs, SHA-256 hashes, expiry, consumption and revocation state, with one-outstanding-token partial unique indexes.
+- `identity_email_deliveries`: global-account durable outbox for verification and recovery messages, independent of tenant notification preferences and storing only token IDs and minimal expiry metadata.
 - `mfa_credentials`: one confirmed or pending TOTP credential per user, storing the AES-256-GCM secret envelope, confirmation/usage timestamps and monotonic last-used TOTP counter.
 - `mfa_recovery_codes`: credential-owned SHA-256 recovery-code hashes with creation and optional consumption timestamps, unique hash constraint and credential/consumed lookup index.
 - `mfa_login_challenges`: user- and organisation-bound SHA-256 challenge-token hashes with expiry, attempt count, and optional consumption/revocation timestamps and indexes.
-- `organization_invitations`: invitee email, role, token hash, expiry and acceptance/revocation state.
-- `audit_events`: organisation-scoped security event history.
-- `api_keys`: organisation-bound token hashes, scopes, prefix, creator, usage timestamp and revocation timestamp.
+- `rate_limit_buckets`: shared fixed-window limiter counters keyed by HMAC-derived bucket identifiers, with window start/reset metadata and worker pruning.
+
+### Monitoring, incidents and on-call (12)
+
 - `services`: monitored endpoints, organisation ownership and latest status projection.
 - `check_jobs`: durable work queue with attempts, lease and retry metadata.
 - `service_checks`: append-only results for monitoring history.
 - `incidents`: organisation-scoped service incidents, lifecycle timestamps, failure counts and recovery references.
-- `incident_deployments`: tenant-enforced, unique associations between incidents and temporally relevant GitHub deployments, with `preceding` / `during` classification and correlation timestamps.
 - `incident_events`: compact opening, acknowledgement, resolution, deployment-correlation and escalation timeline.
-- `webhook_endpoints`: organisation-owned HTTPS destinations, subscribed incident event types and enabled state.
-- `notification_deliveries`: durable signed-webhook outbox rows with immutable payloads, idempotency keys, leases, automatic and manual retry counts, response metadata and retry scheduling.
-- `email_notification_preferences` and `email_notification_deliveries`: per-user, per-organisation opt-in flags and a separate durable plain-text email outbox; recipient addresses are resolved at send time.
-- `email_verification_tokens` / `password_reset_tokens`: global-account lifecycle tokens bound to the user's email address, storing only token IDs, SHA-256 hashes, expiry, consumption and revocation state, with one-outstanding-token partial unique indexes.
-- `identity_email_deliveries`: global-account durable outbox for verification and recovery messages, independent of tenant notification preferences and storing only token IDs and minimal expiry metadata.
+- `incident_deployments`: tenant-enforced, unique associations between incidents and temporally relevant GitHub deployments, with `preceding` / `during` classification and correlation timestamps.
 - `incident_updates`: append-only, tenant-bound, owner/admin-authored public incident messages.
-- `on_call_schedules` / `on_call_schedule_members`: organisation-owned rotation intervals and ordered, same-organisation active-member assignments.
 - `incident_escalation_policies` / `incident_escalation_steps`: one optional service policy and its ordered schedule/delay steps.
 - `incident_escalations`: one durable per-incident escalation cursor, current step, due time and completed/cancelled state.
 - `incident_postmortems`: one organisation-scoped draft or published review for each resolved incident, including narrative fields, publication metadata and user attribution.
 - `postmortem_actions`: corrective actions linked to a postmortem, with same-organisation assignees, optional due dates, progress status and completion metadata.
+- `on_call_schedules` / `on_call_schedule_members`: organisation-owned rotation intervals and ordered, same-organisation active-member assignments.
+
+### Telemetry and SLO (7)
+
 - `telemetry_metrics`: organisation/service-scoped metric definitions with immutable gauge/counter type and unit.
 - `telemetry_series`: canonical attribute sets per metric, identified by a deterministic attribute hash.
 - `telemetry_points`: append-only numeric samples with UTC observation and server receipt timestamps.
 - `service_level_objectives`: organisation/service-owned objective configuration with exact-decimal targets, supported rolling windows and indicator-specific threshold validation.
 - `slo_alert_policies`: warning/critical per-SLO burn-rate policies with paired short/long windows and exact-decimal thresholds, protected by a composite tenant/service/SLO foreign key and managed through the tenant-scoped SLO alert-policy API.
+- `slo_alert_states`: one current evaluator state per policy, including short/long-window measurements, observation counts, evaluation timestamps and firing/resolved state.
+- `slo_alert_events`: append-only per-policy firing/resolution transitions with a monotonic transition number, threshold/measurement snapshot and disable reason.
+
+### Notifications, deployments and status pages (7)
+
+- `webhook_endpoints`: organisation-owned HTTPS destinations, subscribed incident event types and enabled state.
+- `notification_deliveries`: durable signed-webhook outbox rows with immutable payloads, idempotency keys, leases, automatic and manual retry counts, response metadata and retry scheduling.
+- `email_notification_preferences` and `email_notification_deliveries`: per-user, per-organisation opt-in flags and a separate durable plain-text email outbox; recipient addresses are resolved at send time.
+- `github_integrations`: organisation/service GitHub repository connections, enabled state and integration metadata.
+- `github_deployments`: ingested GitHub deployment records with environment, state, timestamps and repository/integration references.
+- `github_deployment_events`: append-only GitHub webhook delivery events and their correlation/processing state.
+- `public_status_pages`: owner/admin-authored public status-page definitions, slugs and publication state.
 
 The latest status on `services` is a fast read projection; `service_checks` remains the historical record.
 
@@ -276,7 +298,7 @@ See [disaster recovery](disaster-recovery.md) for configuration, procedures, key
 
 ## Application request throttling
 
-Sensitive identity and provisioning routes use atomic PostgreSQL-backed fixed-window counters shared across API replicas. Login is limited to 5 requests per transport peer per minute (plus the existing login account bucket); bootstrap/default-key/organisation provisioning shares a 3-per-5-minute bucket; invitation acceptance is limited to 5 per 5 minutes. Email verification request is limited to 5 per 5 minutes (plus a 5-per-5-minute user-ID account bucket); email verification confirm to 10 per 5 minutes; password reset request to 10 per 15 minutes (plus a 5-per-15-minute normalised-email HMAC account bucket); and password reset confirm to 10 per 15 minutes. MFA routes add exact method/path limits and account buckets: verify 10 per 5 minutes plus 10 per 15 minutes per challenged user ID after valid challenge lookup; enrollment and enrollment confirm 10 per 5 minutes plus 5 per 5 minutes per user ID; status 60 per minute; recovery-code regeneration and disable 5 per 15 minutes plus 5 per 15 minutes per user ID. The application ignores untrusted `X-Forwarded-For`, HMACs bucket identifiers, returns `429` with retry guidance, and fails closed with `503` if the limiter database is unavailable. Raw email addresses, user IDs and tokens are never stored in limiter storage. The worker deletes expired buckets in bounded batches. Production ingress must still apply global and trusted per-client limits before traffic reaches the API.
+Sensitive identity and provisioning routes use atomic PostgreSQL-backed fixed-window counters shared across API replicas. Login is limited to 5 requests per transport peer per minute (plus the existing login account bucket); bootstrap/default-key/organisation provisioning shares a 3-per-5-minute bucket; invitation acceptance is limited to 5 per 5 minutes. Email verification request is limited to 5 per 5 minutes (plus a 5-per-5-minute user-ID account bucket); email verification confirm to 10 per 5 minutes; password reset request to 10 per 15 minutes (plus a 5-per-15-minute normalised-email HMAC account bucket); and password reset confirm to 10 per 15 minutes. MFA routes add exact method/path limits and account buckets: verify 10 per 5 minutes plus 10 per 15 minutes per challenged user ID after valid challenge lookup; enrollment and enrollment confirm 10 per 5 minutes plus 5 per 5 minutes per user ID; status 60 per minute; recovery-code regeneration and disable 5 per 15 minutes plus 5 per 15 minutes per user ID. Uvicorn's `ProxyHeadersMiddleware` ignores `X-Forwarded-For`, `X-Forwarded-Proto` and `Host` from untrusted peers, while a peer listed in `OGNIVAR_TRUSTED_PROXY_HOSTS` can supply client identity through those headers; the limiter therefore uses the effective client identity after trusted-proxy processing, not a blind trust of arbitrary forwarded headers. If the ingress overwrites those headers with the real client, per-client buckets remain meaningful; otherwise requests share the direct peer. HMACs bucket identifiers, returns `429` with retry guidance, and fails closed with `503` if the limiter database is unavailable. Raw email addresses, user IDs and tokens are never stored in limiter storage. The worker deletes expired buckets in bounded batches. Production ingress must still apply global and trusted per-client limits before traffic reaches the API.
 
 ## Deployment security requirements
 
@@ -349,3 +371,18 @@ Internal runtime observability is strictly separate from customer telemetry inge
 - **Migration safety:** `app.migrations` provides a read-only targeted preflight (revision/heads/classification and documented exit codes), a controlled `apply` command that refuses downgrades, uses a bounded PostgreSQL advisory lock and re-verifies, plus offline SQL and heads helpers. Alembic remains authoritative; API replicas never migrate or create tables implicitly. `alembic/env.py` supports the controlled in-process URL and direct migration settings.
 - **Release/deployment tooling:** `app.release_tooling`, `app.smoke` and cross-platform `scripts/release-*` wrappers provide manifest, preflight, build-image dry-run/build, runtime-version verification and non-mutating explicit-target smoke checks. Containers run non-root with read-only root filesystems, dropped capabilities, signal-preserving exec entrypoints, health checks, graceful stop periods and release labels/args; Compose separates the one-shot migration job from API/worker and keeps worker metrics/internal ports private.
 - **Operations guidance:** [operations documentation](operations/README.md) defines supported deployment patterns, release sequence/failure matrix, health contracts, rollback/forward-fix versus backup restore, troubleshooting, acceptance categories and local rehearsal evidence boundaries.
+
+## Milestone 8.0 — production lifecycle and controlled launch
+
+Milestone 8.0 extends the runtime with production lifecycle and controlled-launch contracts without adding a schema migration or changing application behavior:
+
+- **Environment inventory and strict separation:** `app.environment_inventory` reports configured/optional/absent settings per role and environment, classifies placeholders and invalid formats, and supports staging/production separation without printing secret values. Environment-specific configuration and secret injection remain operator responsibilities.
+- **Provider-neutral secret contract:** `app.secret_contract` validates required/optional secret presence, format and role applicability, and `app.runtime_config` applies role-aware validation for API, worker, migration, backup and operations roles. Production requires PostgreSQL host/password, TLS for remote hosts, a direct non-pooled migration URL, no placeholder secrets, bootstrap key when enabled, schema compatibility checks and applicable backup encryption. Validation summaries are sanitized and deterministic.
+- **Read-only database preflight:** `app.database_preflight` checks connectivity, server/tool versions, schema compatibility and mutation-free preflight behavior with documented exit codes; it never performs DDL. Controlled migration execution remains a separate one-shot job using the advisory lock and post-verification.
+- **Immutable production topology:** `docker-compose.production.yml` runs migrate/API/worker/backup services from an externally supplied immutable image, with non-root/read-only containers, dropped capabilities, no-new-privileges, private worker/metrics ports and a loopback-bound API listener. The local and Neon Compose topologies remain development/Neon-specific and are not presented as production HA.
+- **Deployment manifest and preflight:** `app.deployment_manifest` produces a sanitized deterministic manifest and supports validation/comparison; `app.deployment_preflight` combines runtime/secret/config/database/backup/network/runtime checks and exits nonzero on failures. It does not publish, deploy or touch production infrastructure.
+- **Release artifact validation without publication:** `app.release_artifacts` validates Dockerfile build args/labels, locked dependencies, role commands, single Alembic head and optional checksums for a candidate artifact. It reports `publication_performed=false`, `deployment_performed=false` and `local_candidate_preparation_only`; registry scanning/provenance and publication remain external pipeline controls.
+- **Controlled launch and rollback runbooks:** `docs/operations/controlled-launch.md`, `production-acceptance-checklist.md`, `release-evidence.md` and `production-rollback.md` define the 15-category gate, evidence schema, evaluation rules, local-rehearsal limits, rollback/forward-fix policy and post-commit rehearsal requirements. The gate never emits `PRODUCTION_READY`; all-PASS production evidence yields `PRODUCTION_ACCEPTANCE_PENDING` and still requires explicit operator acceptance.
+- **Verification and consistency:** the M8.0 commit `37c7447b30d52c862550234da42807eb7555d147` and corrected CI runs `52797525347` (push) and `52797536178` (pull request) are recorded in [docs/verification.md](verification.md); 694 passing tests, 86% coverage, 25 Prometheus rules across 4 groups, migration/offline/head checks, Compose validation, image build/smoke and monitoring checks are reported there. `docs/operations/production-rollback.md` labels the pre-commit local rehearsal as performed against base `a25bb7c717d5d5e049ae12308e563ace71baaf09` and marks post-commit rehearsal pending.
+
+See [controlled launch](operations/controlled-launch.md), [production acceptance checklist](operations/production-acceptance-checklist.md), [release evidence](operations/release-evidence.md), [production rollback](operations/production-rollback.md), [production networking](operations/production-networking.md), [production secrets](operations/production-secrets.md), [production backups](operations/production-backups.md) and [production monitoring](operations/production-monitoring.md) for target-environment requirements and evidence boundaries.

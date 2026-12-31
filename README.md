@@ -53,13 +53,43 @@ See [the brand guide](docs/brand.md) for naming and visual direction.
 - Apply shared PostgreSQL-backed fixed-window throttles to login, bootstrap, invitation acceptance, email verification, password recovery and MFA routes (including account-scoped MFA buckets), returning HTTP 429 with retry guidance, failing closed with 503 when the limiter is unavailable, and failing closed for key-dependent MFA operations when MFA encryption configuration is unavailable.
 - Rotate MFA secret envelopes from the previous key to the current key with an explicit operator command (`python -m app.mfa_key_rotation --dry-run`, `--apply`, `--verify-retirement`) that preserves TOTP secrets, replay counters, confirmation state and timestamps, outputs only aggregate counts, is concurrency-safe and never runs automatically at startup. Worker maintenance also prunes unusable login challenges and abandoned unconfirmed enrollments in bounded batches without touching confirmed credentials.
 - Run production backup infrastructure through the operator CLI (`python -m app.backup`) and optional existing worker scheduler: local filesystem or S3-compatible HTTPS storage, no-credential local development defaults, streaming AES-256-GCM backup encryption with separate current/previous key IDs, non-secret v1/v2 manifests, atomic local publication/verified uploads, advisory/file-locked scheduled backups with persisted state/ledger and cooldown alerts, conservative storage-aware retention with deletion audit records, fail-closed isolated restore/smoke, and a repeatable isolated recovery rehearsal readiness report that never claims production recovery. Never restores automatically on startup or production; see [docs/disaster-recovery.md](docs/disaster-recovery.md).
-- Issue organisation-scoped API keys with `monitor:read`, `monitor:write` and `keys:manage` scopes.
+- Issue organisation-scoped API keys using any subset of the 13 registered scopes; user sessions derive scopes from their current organisation role, and full-access legacy keys are backfilled when new scopes are introduced by migrations.
 - Store only API-key hashes and prefixes; return plaintext tokens only once at issuance.
 - Record identity, membership, invitation and API-key security events in organisation-scoped audit history.
 - Enforce organisation ownership for service, check-history, job, member and audit lookups.
 - Resolve public monitor targets once and dial the validated IP directly, retaining hostname TLS verification for HTTPS.
 - Reject local/reserved hostnames, non-public addresses, URL credentials and non-default ports.
 - Version the schema with Alembic and run automated tests in GitHub Actions.
+
+## API-key scopes
+
+API keys carry an explicit, subset-scoped permission list; a key cannot grant a scope its owner does not possess. User sessions instead receive permissions from their live organisation role. The 13 registered scopes are:
+
+| Scope | Grants |
+|---|---|
+| `monitor:read` | Read services, checks, incidents, reliability overview and monitoring metadata |
+| `monitor:write` | Register/update services, queue checks, manage escalation policies |
+| `keys:manage` | Issue and revoke API keys |
+| `notifications:read` | Read webhook endpoint and notification delivery history |
+| `notifications:manage` | Manage webhook endpoints and retry dead deliveries |
+| `deployments:read` | Read GitHub integrations and deployment history |
+| `deployments:manage` | Connect/disable GitHub integrations and receive deployment webhooks |
+| `telemetry:read` | Read metric definitions, samples and SLO/SLI data |
+| `telemetry:write` | Ingest telemetry samples |
+| `slos:read` | Read SLO objectives, SLI/error-budget/burn-rate calculations and alert policy state/events |
+| `slos:write` | Manage SLO objectives and alert policies |
+| `oncall:read` | Read on-call schedules, assignees and escalation state |
+| `oncall:manage` | Manage schedules and escalation policies |
+
+Role-derived session scopes:
+
+| Role | Scopes |
+|---|---|
+| Owner / Admin | All 13 scopes |
+| Member | `monitor:read`, `monitor:write`, `telemetry:read`, `telemetry:write`, `slos:read`, `slos:write`, `oncall:read` |
+| Viewer | `monitor:read`, `telemetry:read`, `slos:read`, `oncall:read` |
+
+Admins cannot grant or manage Owner/Admin roles. Full-access legacy keys are the keys carrying `monitor:read`, `monitor:write` and `keys:manage`; migrations `0005_webhook_notifications`, `0007_github_deployments`, `0009_telemetry_ingestion`, `0010_service_level_objectives` and `0018_oncall_escalation` additively add `notifications:*`, `deployments:*`, `telemetry:*`, `slos:*` and `oncall:*` scopes respectively. Deliberately narrower keys are not upgraded. See [docs/identity-lifecycle-security.md](docs/identity-lifecycle-security.md) for credential handling and [docs/operations/production-secrets.md](docs/operations/production-secrets.md) for key/secret management.
 
 ## Stack
 
@@ -172,7 +202,7 @@ The API applies shared PostgreSQL-backed fixed-window limits before sensitive ha
 
 A rejected request returns HTTP 429 with `Retry-After` and rate-limit headers. If the rate-limit database operation fails, protected routes fail closed with HTTP 503 with retry guidance. MFA cryptographic configuration errors also fail closed with HTTP 503. Bucket identifiers are HMAC-SHA256 digests; raw client addresses are not stored. The worker removes expired buckets in bounded batches.
 
-The limiter uses the direct transport peer and deliberately ignores `X-Forwarded-For`. When all requests arrive through one reverse proxy, they share that peer identity; keep per-client throttling at the trusted ingress as well. The database-backed limiter coordinates API replicas but does not replace global ingress limits, account-level abuse controls or network protection. Set a dedicated stable `OGNIVAR_RATE_LIMIT_HASH_KEY`; if it is blank, the configured bootstrap key is used.
+The limiter uses the effective transport peer after trusted-proxy header processing. Uvicorn's `ProxyHeadersMiddleware` ignores `X-Forwarded-For`, `X-Forwarded-Proto` and `Host` from untrusted peers, but a request whose peer is listed in `OGNIVAR_TRUSTED_PROXY_HOSTS` can supply client identity through those headers; the ingress must overwrite rather than append them. The application therefore uses the resulting peer/client identity for fixed-window buckets rather than blindly trusting arbitrary forwarded headers. When all requests arrive through one reverse proxy that overwrites `X-Forwarded-For` with the real client, per-client buckets are meaningful; if the proxy does not do so or the API is reached directly, requests share the direct peer identity. Keep per-client throttling at the trusted ingress as well. The database-backed limiter coordinates API replicas but does not replace global ingress limits, account-level abuse controls or network protection. Set a dedicated stable `OGNIVAR_RATE_LIMIT_HASH_KEY`; if it is blank, the configured bootstrap key is used.
 
 ## Invitations and roles
 
@@ -221,11 +251,28 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 | PATCH | `/api/v1/on-call/schedules/{id}` | Update rotation interval, start time, members or enabled state |
 | DELETE | `/api/v1/on-call/schedules/{id}` | Disable a schedule not used by an enabled escalation policy |
 | GET | `/api/v1/audit-events` | Read organisation security events |
+| POST | `/api/v1/organizations` | Provision an organisation and issue its owner key (bootstrap key required) |
+| GET | `/api/v1/organization` | Read the current organisation (requires `monitor:read`) |
 | POST | `/api/v1/api-keys` | Issue a scoped integration key |
 | GET | `/api/v1/api-keys` | List current-organisation key metadata |
 | DELETE | `/api/v1/api-keys/{id}` | Revoke a key in the current organisation |
 | POST | `/api/v1/services` | Register a service |
 | GET | `/api/v1/services` | List current-organisation services |
+| POST | `/api/v1/services/{id}/slos` | Create an SLO objective |
+| GET | `/api/v1/services/{id}/slos` | List objectives for a service |
+| GET | `/api/v1/services/{id}/slos/{slo_id}` | Read one objective |
+| PATCH | `/api/v1/services/{id}/slos/{slo_id}` | Update an objective |
+| DELETE | `/api/v1/services/{id}/slos/{slo_id}` | Delete an objective |
+| GET | `/api/v1/services/{id}/slos/{slo_id}/sli` | Calculate the current probe-based SLI |
+| GET | `/api/v1/services/{id}/slos/{slo_id}/error-budget` | Calculate allowed/consumed/remaining error budget |
+| GET | `/api/v1/services/{id}/slos/{slo_id}/burn-rate` | Calculate error rate and burn rate across 1h/6h/24h/3d windows |
+| POST | `/api/v1/services/{id}/slos/{slo_id}/alert-policies` | Create an SLO alert policy |
+| GET | `/api/v1/services/{id}/slos/{slo_id}/alert-policies` | List alert policies |
+| GET | `/api/v1/services/{id}/slos/{slo_id}/alert-policies/{policy_id}` | Read one alert policy |
+| PATCH | `/api/v1/services/{id}/slos/{slo_id}/alert-policies/{policy_id}` | Update an alert policy |
+| DELETE | `/api/v1/services/{id}/slos/{slo_id}/alert-policies/{policy_id}` | Delete an alert policy |
+| GET | `/api/v1/services/{id}/slos/{slo_id}/alert-policies/{policy_id}/state` | Read the latest evaluator state |
+| GET | `/api/v1/services/{id}/slos/{slo_id}/alert-policies/{policy_id}/events` | Read firing/resolution transition history |
 | POST | `/api/v1/services/{id}/escalation-policy` | Create a service's timed escalation policy |
 | GET | `/api/v1/services/{id}/escalation-policy` | Read a service's escalation policy and ordered steps |
 | PATCH | `/api/v1/services/{id}/escalation-policy` | Enable, disable, rename or replace a service policy |
@@ -257,6 +304,8 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 | PATCH | `/api/v1/webhook-endpoints/{id}` | Update endpoint events or enabled state |
 | DELETE | `/api/v1/webhook-endpoints/{id}` | Disable an endpoint without deleting history |
 | GET | `/api/v1/notification-deliveries` | List tenant-scoped webhook delivery history |
+| GET | `/api/v1/slo-notification-deliveries` | List tenant-scoped SLO alert webhook delivery history |
+| GET | `/api/v1/slo-notification-deliveries/analytics` | Summarize SLO alert delivery states and success rate |
 | GET | `/api/v1/notification-deliveries/summary` | Summarize delivery states and oldest outstanding work |
 | GET | `/api/v1/notification-deliveries/{id}` | Inspect a delivery and its event payload |
 | POST | `/api/v1/notification-deliveries/{id}/retry` | Queue an audited, bounded retry of a dead delivery |
@@ -272,6 +321,8 @@ Admins cannot grant or manage Owner/Admin roles. The API prevents removal or dem
 | GET | `/api/v1/services/{id}/telemetry/points` | Query raw samples by metric and bounded time range (requires `telemetry:read`) |
 
 The normal monitoring API accepts either `X-API-Key` or `Authorization: Bearer`. API keys retain their scope restrictions; user sessions receive permissions from their current organisation role. MFA management endpoints require an organisation user session and reject organisation API keys with HTTP 403. Telemetry uses dedicated `telemetry:read` and `telemetry:write` scopes: Owner/Admin/Member roles receive both and Viewer receives read-only access. On-call reads use `oncall:read`; Owner/Admin can manage schedules and policies through `oncall:manage`, while Member/Viewer sessions remain read-only. Existing full-access API keys receive the new on-call scopes through migration `0018_oncall_escalation`; deliberately narrower keys are unchanged. Supply only one credential type per request.
+
+The table above is the main HTTP surface. Canonical contracts and pagination/error semantics for SLO, reliability-overview and telemetry live in [docs/slo.md](docs/slo.md), [docs/reliability-overview-api.md](docs/reliability-overview-api.md) and [docs/telemetry.md](docs/telemetry.md); those documents are authoritative for route-level details.
 
 Telemetry accepts gauges and cumulative counters. A metric's type and unit cannot change after registration. Samples are grouped into attribute series and are unique by series and observation timestamp; identical retries are idempotent and conflicting values return 409. Each service may register up to 100 metrics, each metric up to 100 series, and each batch up to 500 points. Query ranges are limited to 31 days and use keyset pagination. The worker removes expired samples in bounded batches using the configured `TELEMETRY_RETENTION_DAYS` value (default 90 days, allowed range 7–365). Telemetry ingestion is JSON API only in this release; OTLP/Prometheus remote-write and histograms remain future work. The internal SLI engine calculates probe-based availability and latency against persisted SLO objectives. SLO management/reporting, error-budget and multi-window burn-rate calculations, alert-policy management, scheduled evaluation, alert-state history, SLO webhook delivery and delivery analytics are implemented. The reliability overview API aggregates tenant-scoped service health, incidents, SLO compliance and currently firing alerts; opt-in public status pages are exposed as an anonymous JSON API for separately hosted clients.
 
@@ -450,7 +501,7 @@ The API ships no first-party browser UI and does not issue cookie-based browser 
 5. Signed webhook notifications, GitHub deployment ingestion and incident postmortems
 6. Telemetry ingestion, SLO analytics and reliability overview API (complete)
 7. Reliability overview and public status-page JSON APIs (implemented; no first-party frontend).
-8. Configurable incident failure/recovery thresholds and flapping detection (implemented in Milestone 8.1).
+8. Configurable incident failure/recovery thresholds and flapping detection (implemented in the historical Milestone 8 incident-detection PR #43, merge `dd4eb24`, whose merge title was "Milestone 8.1").
 9. Milestone 7.4 identity lifecycle security: email verification and password recovery (implemented). Production readiness and deployment controls are tracked in [docs/production-readiness.md](docs/production-readiness.md) and [docs/operations-runbook.md](docs/operations-runbook.md).
 10. Milestone 7.5 multi-factor authentication: password-first TOTP enrollment, login challenges, single-use recovery codes and MFA management (backend implemented in revision `0021_multi_factor_authentication`; no browser frontend). See [docs/multi-factor-authentication.md](docs/multi-factor-authentication.md) for contracts, key management and known limitations.
 11. Milestone 7.6 MFA recovery and encryption key lifecycle hardening: operator key-rotation command with dry-run/apply/retirement verification, bounded worker cleanup of unusable challenges and abandoned pending enrollments, recovery/security review and PostgreSQL migration support (revision `0022_mfa_lifecycle_maintenance`). See [docs/multi-factor-authentication.md](docs/multi-factor-authentication.md) and [docs/operations-runbook.md](docs/operations-runbook.md).

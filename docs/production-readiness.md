@@ -11,6 +11,12 @@ Milestone 7.9 adds production deployment and release-readiness contracts: role-a
 
 Milestone 7.5 adds backend MFA (revision `0021_multi_factor_authentication`). Milestone 7.6 adds operator-driven encryption-key rotation, retirement verification and bounded worker cleanup of unusable challenges and abandoned pending enrollments (revision `0022_mfa_lifecycle_maintenance`). Milestone 7.7 adds operator-managed PostgreSQL logical backup tooling with manifests/checksums, integrity verification, guarded isolated restoration, recovery smoke validation, conservative local retention and PostgreSQL 17 CI/local rehearsal coverage. Milestone 7.8 extends this with production backup infrastructure: local and S3-compatible storage abstraction, streaming AES-256-GCM authenticated backup encryption with a current/previous key ring and one-way key identifiers, validated environment configuration and `.env` documentation, worker-integrated scheduling with PostgreSQL advisory/file locking and persisted state/ledger, storage-aware conservative retention/audit records, a repeatable isolated recovery rehearsal/report command and Prometheus backup alert rules; no schema migration was required. CI runs PostgreSQL 17 integration, Compose validation and Docker runtime checks including PostgreSQL backup client tools; live S3-compatible storage, live Neon provider PITR/branches, production-data restore drills and live authenticator-app/Resend delivery are not claimed by this checklist.
 
+## Related documents
+
+- [Production acceptance checklist](operations/production-acceptance-checklist.md) — the 15-category target-environment acceptance matrix and decision rules.
+- [Release evidence](operations/release-evidence.md) — evidence schema, evaluation/retention rules, local rehearsal scope limits and the pre-commit/post-commit status.
+- [Controlled launch](operations/controlled-launch.md) — the launch sequence, failure matrix and gate that never emits `PRODUCTION_READY`.
+
 The following controls remain external or incomplete and must be implemented and verified in the chosen hosting environment:
 
 | Control | Current repository position | Required before public exposure |
@@ -78,6 +84,11 @@ Example Nginx policy fragment (illustrative; adapt and test in the correct http/
             limit_req zone=ognivar_bootstrap burst=2 nodelay;
             proxy_pass http://127.0.0.1:8000;
         }
+        location = /api/v1/invitations/accept {
+            limit_req zone=ognivar_general burst=40 nodelay;
+            limit_req zone=ognivar_login burst=5 nodelay;
+            proxy_pass http://127.0.0.1:8000;
+        }
         location = /api/v1/organizations {
             limit_req zone=ognivar_bootstrap burst=2 nodelay;
             proxy_pass http://127.0.0.1:8000;
@@ -104,7 +115,7 @@ Do not enable proxy-header trust for arbitrary client networks. Uvicorn must tru
 
 ## Secret management and rotation
 
-Required secrets include DATABASE_URL, DATABASE_URL_UNPOOLED for migrations only (and a dedicated direct backup URL such as OGNIVAR_BACKUP_SOURCE_DATABASE_URL when scheduled backups use a separate least-privilege role), OGNIVAR_BOOTSTRAP_KEY, OGNIVAR_BOOTSTRAP_ENABLED, OGNIVAR_WEBHOOK_SIGNING_KEY, OGNIVAR_GITHUB_INTEGRATION_KEY, OGNIVAR_IDENTITY_TOKEN_KEY, OGNIVAR_MFA_ENCRYPTION_KEY, optional OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS during a rotation window, OGNIVAR_BACKUP_ENCRYPTION_KEY and optional OGNIVAR_BACKUP_ENCRYPTION_KEY_PREVIOUS, S3 backend credentials `OGNIVAR_BACKUP_S3_ACCESS_KEY`/`OGNIVAR_BACKUP_S3_SECRET_KEY`/optional `OGNIVAR_BACKUP_S3_SESSION_TOKEN` when `s3` storage is selected, and, when email delivery is enabled, OGNIVAR_EMAIL_API_KEY. Also configure the non-secret OGNIVAR_PUBLIC_ACTION_BASE_URL for identity action links, OGNIVAR_MFA_CHALLENGE_MINUTES (default 5, range 1–30) for MFA login challenge lifetime, and the documented `OGNIVAR_BACKUP_*` backup configuration variables.
+Required secrets include DATABASE_URL, DATABASE_URL_UNPOOLED for migrations only, and a dedicated direct backup URL when scheduled backups use a separate least-privilege role. That backup URL is not hard-coded: `OGNIVAR_BACKUP_SOURCE_ENV` names the environment variable that holds it (default `DATABASE_URL_UNPOOLED`; for example set `OGNIVAR_BACKUP_SOURCE_ENV=OGNIVAR_BACKUP_SOURCE_DATABASE_URL` and populate that variable), and the backup/worker process must receive the named variable directly. OGNIVAR_BOOTSTRAP_KEY, OGNIVAR_BOOTSTRAP_ENABLED, OGNIVAR_WEBHOOK_SIGNING_KEY, OGNIVAR_GITHUB_INTEGRATION_KEY, OGNIVAR_IDENTITY_TOKEN_KEY, OGNIVAR_MFA_ENCRYPTION_KEY, optional OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS during a rotation window, OGNIVAR_BACKUP_ENCRYPTION_KEY and optional OGNIVAR_BACKUP_ENCRYPTION_KEY_PREVIOUS, S3 backend credentials `OGNIVAR_BACKUP_S3_ACCESS_KEY`/`OGNIVAR_BACKUP_S3_SECRET_KEY`/optional `OGNIVAR_BACKUP_S3_SESSION_TOKEN` when `s3` storage is selected, and, when email delivery is enabled, OGNIVAR_EMAIL_API_KEY. Also configure the non-secret OGNIVAR_PUBLIC_ACTION_BASE_URL for identity action links, OGNIVAR_MFA_CHALLENGE_MINUTES (default 5, range 1–30) for MFA login challenge lifetime, and the documented `OGNIVAR_BACKUP_*` backup configuration variables.
 
 - Generate secrets with a cryptographically secure generator; do not use example placeholders.
 - Inject secrets from the deployment secret manager, not source control, image layers, command-line arguments or public build logs.
@@ -112,6 +123,7 @@ Required secrets include DATABASE_URL, DATABASE_URL_UNPOOLED for migrations only
 - Assign an owner and rotation procedure for every secret.
 - Treat signing-key rotation as coordinated: existing derived webhook secrets depend on the configured signing key, so coordinate receiver updates and verify deliveries after rotation.
 - Keep `OGNIVAR_IDENTITY_TOKEN_KEY` stable and shared between API and worker. Drain or let queued identity emails expire before rotating it, because queued deliveries derive the raw token at send time; already-issued token hashes remain redeemable. Configure a separate key rather than relying on the bootstrap key, which the Compose worker deliberately leaves blank.
+- **Actual fallback behavior:** when `OGNIVAR_IDENTITY_TOKEN_KEY` is blank or unset, the effective identity token key is `OGNIVAR_RATE_LIMIT_HASH_KEY` and then `OGNIVAR_BOOTSTRAP_KEY`, in that order. When `OGNIVAR_RATE_LIMIT_HASH_KEY` is blank, the rate-limit HMAC key is `OGNIVAR_BOOTSTRAP_KEY`. These fallbacks keep local development working but make key roles interdependent; configure dedicated keys in production so identity tokens are not derived from the rate-limit/bootstrap key and so a rotated rate-limit key cannot silently change identity-token derivation. Identity routes fail closed with 503 when the effective key is still empty.
 - Configure `OGNIVAR_PUBLIC_ACTION_BASE_URL` as an absolute HTTPS base URL with no credentials, query string or fragment. Never accept redirect URLs from API callers; links are built only from this configured value.
 - Configure `OGNIVAR_MFA_ENCRYPTION_KEY` as a random value of at least 32 characters containing no whitespace on API processes serving `/api/v1/auth/mfa` routes and on the operator host/process running rotation. Settings validation rejects too-short or whitespace-containing values when set. The background worker does not perform MFA encryption/decryption and does not require either key; both Compose worker services explicitly blank both MFA key variables.
 - Back up the current and any previous MFA encryption keys separately from database backups, never in the same backup bundle or repository. Restoring the database without matching key material makes TOTP-protected MFA operations fail closed with 503. Re-encryption does not change this: an envelope can only be decrypted with the key identified by its envelope key ID.

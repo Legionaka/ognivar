@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ognivar-monitor"
-version = "0.1.0"
+dynamic = ["version"]
 description = "OGNIVAR Monitor — application reliability and service monitoring"
 requires-python = ">=3.12,<3.14"
 dependencies = [
@@ -22,6 +22,9 @@ dependencies = [
 
 [tool.setuptools.packages.find]
 include = ["app*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "app.release.APP_VERSION" }
 
 [dependency-groups]
 dev = [

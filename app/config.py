@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from sqlalchemy.engine import make_url
 
-from app.release import load_release_metadata
+from app.release import APP_VERSION, load_release_metadata
 
 
 def _default_ca_bundle_path() -> str:
@@ -96,7 +96,7 @@ class Settings:
     shutdown_grace_seconds: int = 30
     readiness_timeout_seconds: int = 5
     schema_compatibility_check: bool = False
-    app_version: str = "0.3.0"
+    app_version: str = APP_VERSION
     app_revision: str = "unavailable"
     build_timestamp: str = "unavailable"
     release_id: str = "unavailable"

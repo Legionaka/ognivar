@@ -315,7 +315,7 @@ See [rollback and forward recovery](operations/rollback-and-forward-recovery.md)
 
 ### Prometheus metrics and diagnostics
 
-The API exposes a Prometheus-compatible `GET /metrics` endpoint with `Cache-Control: no-store`. Access checks (`OGNIVAR_METRICS_ENABLED`, `OGNIVAR_METRICS_ALLOWED_HOSTS` defaulting to `127.0.0.1,::1`, and optional `OGNIVAR_METRICS_TOKEN` bearer authentication) run before database session acquisition, so disabled or unauthorized requests do not consume database connections. Because `ProxyHeadersMiddleware` resolves `X-Forwarded-For` from trusted proxies, external clients forwarded through the ingress are rejected with `403`. Block `/metrics` at the public ingress as defense in depth, and configure Prometheus to scrape over a private network or loopback.
+The API exposes a Prometheus-compatible `GET /metrics` endpoint with `Cache-Control: no-store`. Access checks (`OGNIVAR_METRICS_ENABLED`, `OGNIVAR_METRICS_ALLOWED_HOSTS` defaulting to `127.0.0.1,::1`, and optional `OGNIVAR_METRICS_TOKEN` bearer authentication) run before database session acquisition, so disabled or unauthorized requests do not consume database connections. Requests from untrusted peers have forwarded headers ignored; a trusted proxy can supply client identity through `X-Forwarded-For`, but the effective source must still be in `OGNIVAR_METRICS_ALLOWED_HOSTS`, and a missing token returns 401 while a disallowed client returns 403. Do not assume a trusted proxy makes an external source allowed; block `/metrics` at the public ingress as defense in depth, and configure Prometheus to scrape over a private network or loopback.
 
 | Metric | Type | Labels | Scope & notes |
 |---|---|---|---|
