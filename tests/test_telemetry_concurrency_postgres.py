@@ -510,7 +510,6 @@ def test_concurrent_rate_limit_requests_are_atomic(postgres_factory):
     assert min(decision.remaining for decision in decisions) == 0
 
 
-
 def _expire_delivery_lease(session_factory, model, delivery_id: str) -> None:
     with session_factory() as session:
         delivery = session.get(model, delivery_id)
