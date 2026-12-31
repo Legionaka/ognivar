@@ -49,7 +49,7 @@ def _utc(value: datetime) -> datetime:
 def _require_aware(value: datetime | None) -> None:
     if value is not None and value.tzinfo is None:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Rotation timestamps must include a timezone",
         )
 
@@ -73,7 +73,7 @@ def _validate_schedule_users(
     )
     if eligible_ids != set(user_ids):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="On-call members must be active organisation Owners, Admins or Members",
         )
 
@@ -370,7 +370,7 @@ def _validate_escalation_schedules(
     )
     if len(schedules) != len(set(schedule_ids)):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Every escalation step must reference an enabled schedule in this organisation",
         )
     for schedule in schedules:
@@ -393,7 +393,7 @@ def _validate_escalation_schedules(
         )
         if valid_member_id is None:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"On-call schedule '{schedule.name}' has no eligible members",
             )
 
