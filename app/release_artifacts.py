@@ -28,7 +28,7 @@ _REQUIRED_DOCKERFILE_MARKERS = (
     "ARG BUILD_TIMESTAMP",
     "ARG RELEASE_ID",
     "uv sync --locked --no-dev",
-    "postgresql-client",
+    "postgresql17-client",
     "ca-certificates",
     "org.opencontainers.image.version",
     "org.opencontainers.image.revision",
@@ -145,7 +145,7 @@ def _validate_dockerfile(root: Path) -> tuple[list[str], dict[str, object]]:
         errors.append("Dockerfile declares unexpected build arguments")
     info["locked_install"] = "uv sync --locked --no-dev" in content
     info["required_tools_declared"] = (
-        "postgresql-client" in content and "ca-certificates" in content
+        "postgresql17-client" in content and "ca-certificates" in content
     )
     if not info["locked_install"]:
         errors.append("Dockerfile does not install locked production dependencies")
