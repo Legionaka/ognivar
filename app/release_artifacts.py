@@ -23,6 +23,9 @@ _FORBIDDEN_BUILD_ARG_RE = re.compile(
     r"ARG\s+[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|DATABASE_URL|CREDENTIAL)[A-Z0-9_]*"
 )
 _REQUIRED_DOCKERFILE_MARKERS = (
+    "FROM python:3.12.16-alpine3.25 AS builder",
+    "FROM python:3.12.16-alpine3.25 AS runtime",
+    "apk upgrade --no-cache",
     "ARG APP_VERSION",
     "ARG APP_REVISION",
     "ARG BUILD_TIMESTAMP",
