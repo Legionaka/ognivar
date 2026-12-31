@@ -6,9 +6,7 @@ FULL_COMMIT_SHA = re.compile(r"^[^@]+@[0-9a-f]{40}$")
 
 
 def test_external_workflow_actions_are_pinned_to_full_commit_shas():
-    workflows = sorted(
-        (*WORKFLOW_DIRECTORY.glob("*.yml"), *WORKFLOW_DIRECTORY.glob("*.yaml"))
-    )
+    workflows = sorted((*WORKFLOW_DIRECTORY.glob("*.yml"), *WORKFLOW_DIRECTORY.glob("*.yaml")))
     assert workflows, "No GitHub Actions workflow files were found"
 
     violations = []
