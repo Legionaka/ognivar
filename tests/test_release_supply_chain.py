@@ -601,5 +601,5 @@ def test_dockerfile_uses_multistage_hardened_runtime():
     assert "uv==0.14.0" in dockerfile
     assert dockerfile.count("apt-get upgrade -y") == 2
     runtime = dockerfile.split("FROM python:3.12-slim AS runtime", maxsplit=1)[1]
-    assert "pip uninstall -y pip setuptools wheel" in runtime
+    assert "/usr/local/bin/python -m pip uninstall -y pip setuptools wheel" in runtime
     assert "uv sync" not in runtime
