@@ -538,9 +538,7 @@ def _auth_response(
 def _lock_organization_membership_changes(db: Session, organization_id: str) -> None:
     """Serialize membership administration so owner invariants survive concurrent requests."""
     organization_id_locked = db.scalar(
-        select(Organization.id)
-        .where(Organization.id == organization_id)
-        .with_for_update()
+        select(Organization.id).where(Organization.id == organization_id).with_for_update()
     )
     if organization_id_locked is None:
         raise HTTPException(status_code=404, detail="Organisation not found")
