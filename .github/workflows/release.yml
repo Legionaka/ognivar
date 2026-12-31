@@ -358,10 +358,16 @@ jobs:
           enable-cache: true
       - name: Install locked project dependencies
         run: uv sync --locked --no-dev
-      - name: Download SBOM and scan evidence
+      - name: Download SBOM evidence
         uses: actions/download-artifact@v4
         with:
-          path: /tmp/evidence
+          name: sbom
+          path: /tmp/evidence/sbom
+      - name: Download vulnerability scan evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: vulnerability-scan
+          path: /tmp/evidence/vulnerability-scan
       - name: Generate verified release manifest
         env:
           IMAGE: ${{ needs.publish.outputs.image }}
