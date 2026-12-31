@@ -69,6 +69,7 @@ from app.notifications import derive_signing_secret, enqueue_incident_event
 from app.observability import configure_logging, normalize_request_id, request_id_var
 from app.oncall_api import router as oncall_router
 from app.rate_limiting import consume_rate_limit, get_rate_limit_policy
+from app.release import APP_VERSION
 from app.reliability import build_reliability_overview
 from app.runtime_config import validate_runtime_configuration
 from app.schemas import (
@@ -454,7 +455,7 @@ def create_app(
 
     application = FastAPI(
         title="OGNIVAR Monitor API",
-        version="0.3.0",
+        version=APP_VERSION,
         description="Multi-tenant application health monitoring and reliability API.",
         lifespan=lifespan,
     )

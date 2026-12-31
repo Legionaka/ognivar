@@ -33,7 +33,13 @@ Important distinctions:
 - **MFA key ring:** `OGNIVAR_MFA_ENCRYPTION_KEY` is required for API processes serving MFA routes; routes fail closed with 503 when missing. `OGNIVAR_MFA_ENCRYPTION_KEY_PREVIOUS` is optional during rotation and requires a distinct current key. Worker/migration/backup processes do not receive MFA keys in Compose.
 - **Backup keys:** `OGNIVAR_BACKUP_ENCRYPTION_KEY` and optional `OGNIVAR_BACKUP_ENCRYPTION_KEY_PREVIOUS` must be independent of MFA keys. Backup encryption keys are validated for `backup` and scheduled-backup `worker` roles. S3 credentials are required only when the storage backend is `s3`.
 - **Bootstrap:** `OGNIVAR_BOOTSTRAP_KEY` is required when bootstrap provisioning is enabled in strict environments; `OGNIVAR_BOOTSTRAP_ENABLED` must stay `false` outside a controlled provisioning window. Default production behavior is disabled.
-- **Auth/notification keys:** webhook signing key, GitHub integration key, identity token key, email API key and rate-limit HMAC key are separate secrets; absent optional integration secrets are reported and corresponding features fail closed or stay disabled rather than silently substituting another key.
+- **Auth/notification keys:** webhook signing key, GitHub integration key, email API key and rate-limit HMAC key are separate secrets; absent optional integration secrets are reported and corresponding features fail closed or stay disabled rather than silently substituting another key. Identity token key has documented deterministic fallbacks (below).
+
+## Key fallback and backup source selection
+
+- **Rate-limit HMAC key:** effective value is `OGNIVAR_RATE_LIMIT_HASH_KEY`, falling back to `OGNIVAR_BOOTSTRAP_KEY` when the former is blank/unset. The rate limiter uses this effective key for HMAC bucket derivation.
+- **Identity-token HMAC key:** effective value is `OGNIVAR_IDENTITY_TOKEN_KEY`, falling back to `OGNIVAR_RATE_LIMIT_HASH_KEY`, and then to `OGNIVAR_BOOTSTRAP_KEY`, in that order. Settings resolve this before `secret_contract`/runtime validation, so a blank dedicated identity key can still yield an effective key from the fallbacks. Configure dedicated keys in production; if all three are empty, identity routes fail closed with 503 rather than creating unverifiable tokens.
+- **Backup source URL:** `OGNIVAR_BACKUP_SOURCE_ENV` names the environment variable containing the direct PostgreSQL source URL (default `DATABASE_URL_UNPOOLED`). For a dedicated least-privilege source, set it to that variable's name, for example `OGNIVAR_BACKUP_SOURCE_ENV=OGNIVAR_BACKUP_SOURCE_DATABASE_URL`, and provide that variable in the backup/worker environment. The value must be a direct non-pooler URL; the pooled runtime URL is not reused. The named variable is read by the backup process, not by API/worker runtime unless that role needs it.
 
 ## MFA encryption key rotation and backup decryption
 

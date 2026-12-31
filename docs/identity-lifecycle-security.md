@@ -168,10 +168,12 @@ Delivery configuration requirements:
   action links. In production it must be HTTPS. It must not contain
   credentials, query strings or fragments; a trailing slash is normalised.
 - `OGNIVAR_IDENTITY_TOKEN_KEY`: stable dedicated random HMAC key shared by the
-  API and worker. If blank, the API falls back to the rate-limit hash key or
-  bootstrap key, but dedicated configuration is required for predictable
-  API/worker derivation because the Compose worker deliberately leaves
-  `OGNIVAR_BOOTSTRAP_KEY` blank.
+  API and worker. If it is blank, the effective key falls back to
+  `OGNIVAR_RATE_LIMIT_HASH_KEY` and then to `OGNIVAR_BOOTSTRAP_KEY`, in that
+  order; if `OGNIVAR_RATE_LIMIT_HASH_KEY` is blank it falls back to the bootstrap
+  key. Dedicated configuration is required for predictable API/worker derivation
+  because the Compose worker deliberately leaves `OGNIVAR_BOOTSTRAP_KEY` blank.
+  If all three are empty, identity routes fail closed with 503.
 
 When email delivery or identity link configuration is missing, processing is
 disabled rather than simulated: rows remain queued and unrelated monitoring,
