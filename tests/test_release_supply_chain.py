@@ -527,3 +527,31 @@ def test_workflow_published_image_evidence_jobs_use_digest_outputs():
         assert "publish" in job["needs"]
         serialized = json.dumps(job)
         assert "needs.publish.outputs.digest" in serialized
+
+
+def test_workflow_trivy_reports_are_persisted_to_runner_workspace():
+    wf = _load_workflow()
+    for job_name, output_name in (("sbom", "sbom.cdx.json"), ("scan", "scan.json")):
+        steps = wf["jobs"][job_name]["steps"]
+        trivy_step = next(
+            step
+            for step in steps
+            if step.get("name")
+            in (
+                "Generate CycloneDX SBOM from exact digest",
+                "Run Trivy against exact digest",
+            )
+        )
+        script = trivy_step["run"]
+        assert '-v "$GITHUB_WORKSPACE:/workspace"' in script
+        assert "-w /workspace" in script
+        assert f"--output /workspace/{output_name}" in script
+
+
+def test_workflow_attestation_job_authenticates_to_ghcr():
+    wf = _load_workflow()
+    steps = wf["jobs"]["attest"]["steps"]
+    login = next(step for step in steps if step.get("uses") == "docker/login-action@v3")
+    assert login["with"]["registry"] == "${{ env.REGISTRY }}"
+    assert login["with"]["password"] == "${{ secrets.GITHUB_TOKEN }}"
+    assert any(step.get("uses") == "actions/attest@v4" for step in steps)

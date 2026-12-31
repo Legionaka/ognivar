@@ -158,8 +158,12 @@ jobs:
           IMAGE: ${{ needs.publish.outputs.image }}
           DIGEST: ${{ needs.publish.outputs.digest }}
         run: |
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-            ${{ env.TRIVY_IMAGE }} image --format cyclonedx --output sbom.cdx.json "$IMAGE@$DIGEST"
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -w /workspace \
+            ${{ env.TRIVY_IMAGE }} image --format cyclonedx \
+            --output /workspace/sbom.cdx.json "$IMAGE@$DIGEST"
           test -s sbom.cdx.json
       - uses: actions/upload-artifact@v4
         with:
@@ -190,8 +194,12 @@ jobs:
           IMAGE: ${{ needs.publish.outputs.image }}
           DIGEST: ${{ needs.publish.outputs.digest }}
         run: |
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-            ${{ env.TRIVY_IMAGE }} image --format json --output scan.json "$IMAGE@$DIGEST"
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -w /workspace \
+            ${{ env.TRIVY_IMAGE }} image --format json \
+            --output /workspace/scan.json "$IMAGE@$DIGEST"
           test -s scan.json
       - name: Enforce CRITICAL/HIGH vulnerability policy
         run: |
@@ -236,6 +244,12 @@ jobs:
       attestations: write
       artifact-metadata: write
     steps:
+      - name: Log in to GHCR for attestation publication
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Generate GitHub artifact attestation
         uses: actions/attest@v4
         with:
