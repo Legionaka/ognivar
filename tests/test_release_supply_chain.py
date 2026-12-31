@@ -593,12 +593,10 @@ def test_workflow_published_scan_report_is_uploaded_before_policy():
 
 
 def test_dockerfile_uses_multistage_hardened_runtime():
-    dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text(
-        encoding="utf-8"
-    )
+    dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text(encoding="utf-8")
     assert "FROM python:3.12-slim AS builder" in dockerfile
     assert "FROM python:3.12-slim AS runtime" in dockerfile
-    assert 'uv==${UV_VERSION}' in dockerfile
+    assert "uv==${UV_VERSION}" in dockerfile
     assert "ARG UV_VERSION=0.14.0" in dockerfile
     assert dockerfile.count("apt-get upgrade -y") == 2
     runtime = dockerfile.split("FROM python:3.12-slim AS runtime", maxsplit=1)[1]
