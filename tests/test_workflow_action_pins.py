@@ -3,7 +3,6 @@ from pathlib import Path
 
 
 WORKFLOW_DIRECTORY = Path(__file__).resolve().parents[1] / ".github" / "workflows"
-USES_LINE = re.compile(r"^[ \t]*(?:-[ \t]*)?uses:[ \t]*([^\s#]+)", re.MULTILINE)
 FULL_COMMIT_SHA = re.compile(r"^[^@]+@[0-9a-f]{40}$")
 
 
