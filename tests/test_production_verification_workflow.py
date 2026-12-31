@@ -77,7 +77,9 @@ def test_optional_authentication_secrets_are_passed_by_variable_name_only():
 
 def test_verification_report_is_uploaded_even_when_checks_fail():
     job = _load_workflow()["jobs"]["verify"]
-    upload = next(step for step in job["steps"] if step.get("name") == "Upload sanitized verification report")
+    upload = next(
+        step for step in job["steps"] if step.get("name") == "Upload sanitized verification report"
+    )
     assert upload["if"] == "always()"
     assert upload["with"]["path"] == "production-verification.json"
     assert upload["with"]["retention-days"] == 90
