@@ -207,7 +207,7 @@ Required query parameters:
 
 Optional query parameters:
 - `limit`: default 500, maximum 1,000.
-- `cursor`: opaque keyset-pagination cursor.
+- `cursor`: unsigned keyset-pagination cursor; pass it back unchanged.
 
 Rules:
 - Require `start < end`.
@@ -215,6 +215,7 @@ Rules:
 - Both timestamps must be timezone-aware and are normalised to UTC.
 - Return samples in stable ascending `observed_at`, then ID order.
 - Use keyset pagination; do not rely on unbounded offset pagination.
+- The cursor is an unsigned pagination position, not an authorization credential or integrity-protected token. Treat it as opaque and pass it back unchanged. The server independently scopes the service and metric to the authenticated organisation and rejects cursors for another metric. Altering the timestamp or point ID changes only the caller's page boundary and may cause that caller to skip or repeat samples.
 - Return the series attributes with each point.
 - The metric, service, series, and organisation are all tenant-scoped.
 - No aggregation, interpolation, downsampling, or percentile calculation is performed in this endpoint.
