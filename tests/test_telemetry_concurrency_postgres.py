@@ -8,14 +8,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from alembic import command
 from alembic.config import Config
 from fastapi import HTTPException
 from sqlalchemy import create_engine, event, func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
-from alembic import command
 from app.config import get_settings
+from app.email_notification_worker import process_one_email_notification
 from app.models import (
     CheckJob,
     EmailNotificationDelivery,
@@ -32,14 +33,12 @@ from app.models import (
     User,
     WebhookEndpoint,
 )
-from app.email_notification_worker import process_one_email_notification
 from app.monitor import CheckResult
 from app.notification_worker import process_one_notification
-from app.worker import process_one_job
 from app.rate_limiting import consume_rate_limit
 from app.schemas import TelemetryBatchCreate, TelemetryPointCreate
 from app.telemetry import ingest_telemetry_batch, prune_expired_telemetry
-
+from app.worker import process_one_job
 
 @pytest.fixture(scope="module")
 def postgres_factory():
