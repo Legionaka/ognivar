@@ -166,14 +166,14 @@ def test_dockerfile_with_secret_build_argument_fails(monkeypatch, tmp_path):
     (source_root / "Dockerfile").write_text(
         "\n".join(
             [
-                "FROM python:3.12-slim",
+                "FROM python:3.12.16-alpine3.25",
                 "ARG APP_VERSION",
                 "ARG APP_REVISION",
                 "ARG BUILD_TIMESTAMP",
                 "ARG RELEASE_ID",
                 "ARG DATABASE_PASSWORD",
                 "RUN uv sync --locked --no-dev",
-                "RUN apt-get install postgresql17-client ca-certificates",
+                "RUN apk add postgresql17-client ca-certificates",
                 "LABEL org.opencontainers.image.version=$APP_VERSION",
                 "LABEL org.opencontainers.image.revision=$APP_REVISION",
                 "LABEL org.opencontainers.image.created=$BUILD_TIMESTAMP",
