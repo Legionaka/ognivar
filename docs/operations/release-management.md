@@ -71,3 +71,9 @@ The CI workflow uses `permissions: contents: read`, no repository secrets, synth
 - [Production deployment](production-deployment.md)
 - [Release acceptance checklist](release-acceptance-checklist.md)
 - [Deployment troubleshooting](deployment-troubleshooting.md)
+
+## Artifact publishing and supply chain
+
+Milestone 8.1 adds a GitHub Actions workflow (.github/workflows/release.yml) that builds, publishes, scans and attests container images. See [production artifact publishing](production-artifact-publishing.md) for the full design, including registry strategy, image identity, SBOM, vulnerability policy, provenance, release manifest, verification and promotion process, and external configuration requirements.
+
+Publication occurs only on push to main or release tags. Pull requests (including forked) cannot publish. The workflow generates a release manifest validated by pp.supply_chain_manifest. Promotion uses the exact already-built artifact by digest; no rebuild for production promotion.
