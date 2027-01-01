@@ -150,10 +150,10 @@ export function renderWorkspace(root, session, onSignOut) {
   }).join('') : '<tr><td colspan="5" class="empty-cell">No monitored services yet. Add your first service through the API to see it here.</td></tr>';
 
   const incidentRows = () => {
-    const active = incidents.filter((item) => item.status !== 'resolved');
+    const active = incidents;
     const names = new Map(services.map((item) => [item.id, item.name]));
-    return active.length ? active.slice(0, 8).map((incident) => `<tr>
-      <td><strong><a class="service-row-link" href="#/incidents/${encodeURIComponent(incident.id)}"><strong>${esc(names.get(incident.service_id) || 'Service')}</strong><small class="table-subtitle">Incident ${esc(incident.id.slice(0, 8))} · View response</small></a></td>
+    return active.length ? active.slice(0, 100).map((incident) => `<tr>
+      <td><a class="service-row-link" href="#/incidents/${encodeURIComponent(incident.id)}"><strong>${esc(names.get(incident.service_id) || 'Service')}</strong><small class="table-subtitle">Incident ${esc(incident.id.slice(0, 8))} · View response</small></a></td>
       <td><span class="status-pill ${esc(incident.status)}"><i></i>${esc(titleCase(incident.status))}</span></td>
       <td>${incident.failure_count}</td><td>${esc(dateTime(incident.started_at))}</td></tr>`).join('')
       : '<tr><td colspan="4" class="empty-cell">No active incidents. Your monitored services are clear.</td></tr>';
@@ -233,6 +233,5 @@ export function renderWorkspace(root, session, onSignOut) {
   window.addEventListener('hashchange', onHash);
   load().then(() => { if (activePage() === 'incident-detail') loadIncidentDetail(); if (activePage() === 'slos') loadSlos(); if (activePage() === 'slo-detail') loadSloDetail(); });
   if (activePage() === 'service-detail') loadServiceDetail();
-  if (activePage() === 'incident-detail') loadIncidentDetail();
   return () => { disposed = true; root.removeEventListener('click', handleClick); window.removeEventListener('hashchange', onHash); };
 }
