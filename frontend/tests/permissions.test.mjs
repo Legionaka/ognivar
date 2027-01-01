@@ -39,7 +39,7 @@ test('viewer receives read-only routes and cannot access write or organisation a
 test('unknown roles and unknown routes are denied', () => {
   assert.equal(canAccessWorkspaceRoute('services', 'unknown'), false);
   assert.equal(canAccessWorkspaceRoute('settings/unknown', 'member'), false);
-  assert.equal(canAccessWorkspaceRoute('services/svc-1/unknown', 'admin'), false);
+  assert.equal(canAccessWorkspaceRoute('services/svc-1/unknown', 'admin'), false);\n  assert.equal(canAccessWorkspaceRoute('incidents/incident-1/extra', 'admin'), false);\n  assert.equal(canAccessWorkspaceRoute('postmortems/pm-1/extra', 'admin'), false);\n  assert.equal(canAccessWorkspaceRoute('deployments/deploy-1/extra', 'admin'), false);
 });
 
 test('role scope map reflects the documented membership capability sets', () => {
