@@ -18,8 +18,8 @@ export async function requestServiceCheck(token, serviceId) { return apiRequest(
 export async function fetchCheckJob(token, jobId) { return apiRequest('/jobs/' + encodeURIComponent(jobId), { token }); }
 export function resolveWorkspacePage(raw) {
   if (isOperationsRoute(raw)) return raw;
-  if (raw.startsWith('services/') && raw.length > 8) return 'service-detail';
-  if (raw.startsWith('incidents/') && raw.length > 10) return 'incident-detail';
+  if (/^services\/[^/]+$/.test(raw)) return 'service-detail';
+  if (/^incidents\/[^/]+$/.test(raw)) return 'incident-detail';
   const segments = raw.split('/');
   if (segments[0] === 'slos' && (segments.length === 2 || segments.length === 3) && segments.slice(1).every(Boolean)) return 'slo-detail';
   return ['overview', 'services', 'incidents', 'slos', 'on-call'].includes(raw) ? raw : 'overview';
