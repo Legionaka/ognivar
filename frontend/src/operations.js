@@ -114,7 +114,8 @@ export async function submitOperationsForm(event, token) {
   } else return false;
   try {
     const result = await apiRequest(path, { token, method, body });
-    if (kind === 'invitation' && result?.token) window.alert('Copy this invitation token and send it securely:\\n\\n'+result.token);\n    if (kind === 'api-key') {
+    if (kind === 'invitation' && result?.token) window.alert('Copy this invitation token and send it securely:\\n\\n'+result.token);
+    if (kind === 'api-key') {
       const key = result?.key || '';
       window.alert(key ? 'Copy this API key now. It will not be shown again:\n\n'+key : 'API key created. The full key is only returned once.');
     } else if (kind === 'webhook') {
