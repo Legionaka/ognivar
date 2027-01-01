@@ -48,7 +48,7 @@ test('on-call dashboard renders live responders, escalation steps and retry for 
     policies: [{ id: 'policy', name: 'Payments escalation', service_name: 'Payments', enabled: true, steps: [{ step_number: 1, delay_seconds: 0, schedule_id: 'rota' }] }],
     deliverySummary: { queued: 2, delivering: 1, dead: 1 },
     deliveries: [{ id: 'delivery-1', event_type: 'incident.triggered', status: 'dead', attempt_count: 4, response_status_code: 503, updated_at: '2027-01-01T00:00:00Z' }],
-  });
+  }, '', '', true);
   assert.match(html, /Alex/);
   assert.match(html, /Sam/);
   assert.match(html, /Payments escalation/);
