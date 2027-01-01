@@ -6,7 +6,7 @@ test('remaining Figma operations routes are recognised', () => {
   const paths = [
     'services/new', 'services/service-1/telemetry', 'services/service-1/escalation',
     'services/service-1/settings', 'services/service-1/slos', 'slos/slo-1/alert-policies',
-    'postmortems', 'postmortems/postmortem-1', 'deployments', 'deployments/deployment-1',
+    'postmortems', 'postmortems/new', 'postmortems/postmortem-1', 'deployments', 'deployments/deployment-1',
     'notifications/webhooks', 'notifications/deliveries', 'notifications/preferences',
     'status-pages', 'status/acme-status', 'settings/members', 'settings/api-keys',
     'settings/github', 'settings/security', 'settings/audit-log',
