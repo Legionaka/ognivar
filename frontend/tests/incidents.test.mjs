@@ -38,6 +38,24 @@ test('acknowledgement posts to the supported incident action endpoint', async ()
   assert.equal(captured.options.method, 'POST');
 });
 
+test('read-only incident viewers do not receive acknowledgement or postmortem creation controls', () => {
+  const html = renderIncidentDetail({
+    id: 'inc-4', service_id: 'svc', status: 'resolved', failure_count: 2,
+    started_at: '2027-01-01T00:00:00Z', resolved_at: '2027-01-01T01:00:00Z',
+    events: [], deployments: [],
+  }, 'API', [], null, '', false);
+  assert.doesNotMatch(html, /data-action="acknowledge-incident"/);
+  assert.doesNotMatch(html, /data-action="create-postmortem"/);
+});
+
+test('monitor writers receive incident acknowledgement controls', () => {
+  const html = renderIncidentDetail({
+    id: 'inc-5', service_id: 'svc', status: 'open', failure_count: 2,
+    started_at: '2027-01-01T00:00:00Z', events: [], deployments: [],
+  }, 'API', [], null, '', true);
+  assert.match(html, /data-action="acknowledge-incident"/);
+});
+
 test('incident response rendering escapes untrusted event content and exposes timeline and postmortem actions', () => {
   const html = renderIncidentDetail({
     id: 'inc-3', service_id: 'svc', status: 'resolved', failure_count: 2,

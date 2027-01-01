@@ -1,6 +1,6 @@
 # Frontend acceptance audit
 
-Baseline: `main` at merge commit `ee0c15fab91799b7f9b6063e7e09d2937ebc53a9` (PR #78).
+Baseline: `main` at merge commit `18c9f76fe83f6e263d826c816293141e6f56c35f` (PR #79), following the 33-screen consolidation in PR #78.
 
 The Figma source contains 33 screen routes. The code layer is a visual/prototype reference and includes sample data; it is not a production data source. The application must continue to use the authenticated OGNIVAR API and must not import sample records or demo fallbacks.
 
@@ -48,16 +48,33 @@ The Figma source contains 33 screen routes. The code layer is a visual/prototype
 - Some operations screens are live API inspection views, not full CRUD editors for every backend field. The UI must not imply that an unavailable edit action exists.
 - Existing frontend CI runs Node unit/contract tests and a Vite production build. It does not currently execute the Figma code layer's Playwright browser suite. Do not count prototype-only browser tests as production application coverage.
 
+## Role acceptance matrix
+
+| Capability | Owner | Admin | Member | Viewer |
+|---|---:|---:|---:|---:|
+| Read monitoring, incidents and postmortems | Yes | Yes | Yes | Yes |
+| Create services, run checks and write postmortems | Yes | Yes | Yes | No |
+| Read telemetry and SLOs | Yes | Yes | Yes | Yes |
+| Read on-call schedules and escalation policies | Yes | Yes | Yes | Yes |
+| Manage organisation members, API keys, GitHub integrations, deployments, status pages and notification delivery | Yes | Yes* | No | No |
+| Manage personal notification preferences and MFA | Yes | Yes | Yes | Yes |
+
+`*` Admin invitation choices exclude Owner/Admin roles; only an Owner can invite an Admin. Frontend gating is a usability layer. Backend role and scope checks remain authoritative.
+
 ## Changes in this audit branch
 
 - Added compatibility for the Figma two-factor route `/sign-in/two-factor`.
 - Added support for the short SLO detail route `/slos/:id`, resolving its service from authenticated live SLO data.
 - Added a standalone anonymous public status page using the documented privacy-limited read model, reporting-window selection and escaped API text.
 - Added route-resolution tests for the authenticated screen inventory and SLO route forms.
+- Fixed authenticated navigation so hash changes preserve the mounted workspace instead of recreating it and refetching workspace data.
+- Added role-aware navigation, restricted-route handling and write-control visibility for Owner, Admin, Member and Viewer accounts.
+- Avoided notification-delivery requests in the on-call view for Member/Viewer accounts that have on-call read access but no notification read scope.
+- Restricted Admin invitation choices to Member and Viewer, matching backend policy.
 
 ## Verification still required
 
-- Frontend unit/contract tests and production build on this branch.
+- Frontend unit/contract tests and production build on this branch (Frontend CI passed on the current PR head).
 - Main CI and Release Supply Chain completion for the baseline commit.
 - Browser-level acceptance against a running frontend and real backend for role permissions, empty/error/forbidden states, and the major mutations.
 - Browser-level verification of the anonymous public status page and the intentional server-side setup boundary.

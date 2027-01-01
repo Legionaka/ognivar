@@ -5,6 +5,7 @@ import { fetchPublicStatusPage, renderPublicStatusPage } from './public-status.j
 import { renderWorkspace } from './workspace.js';
 import { auth } from './api/auth.js';
 import { getSession, subscribeSession } from './api/session.js';
+import { resolveApplicationView } from './routing.js';
 
 const root = document.querySelector('#app');
 let challenge = null;
@@ -218,9 +219,13 @@ function renderPublicStatus(slug, params) {
 }
 
 function render() {
-  if (!getSession() && disposeWorkspace) { disposeWorkspace(); disposeWorkspace = null; }
+  const session = getSession();
+  if (!session && disposeWorkspace) { disposeWorkspace(); disposeWorkspace = null; }
   const { path, params } = route();
-  if (path.startsWith('status/')) return renderPublicStatus(path.slice('status/'.length), params);
+  const view = resolveApplicationView({ hasSession: Boolean(session), workspaceMounted: Boolean(disposeWorkspace), path });
+  if (view === 'public-status') return renderPublicStatus(path.startsWith('status/') ? path.slice('status/'.length) : '', params);
+  if (view === 'workspace-mounted') return;
+  if (view === 'workspace') { signedInView(session); return; }
   if (path === 'mfa' || path === 'sign-in/two-factor') return challenge ? mfaView() : (notice = { type: 'error', text: 'Sign in first to complete verification.' }, signInView());
   if (path === 'forgot-password') return forgotView();
   if (path === 'reset-password') return resetView(params);

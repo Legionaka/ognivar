@@ -3,6 +3,7 @@ import { fetchSloOverview, fetchSloDetail, renderSloList, renderSloDetail } from
 import { fetchIncidentDetail, acknowledgeIncident, fetchIncidentUpdates, fetchIncidentPostmortem, renderIncidentDetail } from './incidents.js';
 import { fetchOnCallCentre, retryNotificationDelivery, renderOnCallCentre } from './oncall.js';
 import { isOperationsRoute, loadOperationsPage, renderOperationsPage, submitOperationsForm } from './operations.js';
+import { canAccessWorkspaceRoute, hasRoleScope } from './permissions.js';
 
 const esc = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -103,9 +104,10 @@ export function renderWorkspace(root, session, onSignOut) {
     }
   };
 
+  const activePath = () => location.hash.replace(/^#\/?/, '').split('?')[0] || 'overview';
   const activePage = () => {
-    const raw = location.hash.replace(/^#\/?/, '').split('?')[0] || 'overview';
-    return resolveWorkspacePage(raw);
+    const raw = activePath();
+    return canAccessWorkspaceRoute(raw, identity.role) ? resolveWorkspacePage(raw) : 'forbidden';
   };
   const selectedIncidentId = () => { const hash = location.hash; const raw = (hash.startsWith('#/') ? hash.slice(2) : hash.replace(/^#/, '')).split('?')[0]; return raw.startsWith('incidents/') ? decodeURIComponent(raw.slice(10)) : null; };
   const selectedServiceId = () => { const raw = location.hash.replace(/^#\/?/, '').split('?')[0]; return raw.startsWith('services/') ? decodeURIComponent(raw.slice(9)) : null; };
@@ -144,7 +146,7 @@ export function renderWorkspace(root, session, onSignOut) {
   const loadOnCall = async () => {
     onCallLoading = true; onCallError = ''; draw();
     try {
-      const result = await fetchOnCallCentre(token, services);
+      const result = await fetchOnCallCentre(token, services, { includeDeliveryHealth: ['owner', 'admin'].includes(identity.role) });
       if (disposed || activePage() !== 'on-call') return;
       onCallData = result;
     } catch (err) { if (!disposed) onCallError = err instanceof ApiError ? err.message : 'Could not load on-call operations.'; }
@@ -207,8 +209,8 @@ export function renderWorkspace(root, session, onSignOut) {
     } catch (err) { jobNotice = err instanceof ApiError ? err.message : 'Could not run a manual check.'; }
     finally { busy = false; if (!disposed) draw(); }
   };
-  const nav = () => navItems.map(([key, label, icon]) => `
-    <a class="workspace-nav-link ${(page === key || (page === 'incident-detail' && key === 'incidents') || (page === 'on-call' && key === 'on-call')) ? 'active' : ''}" href="#/${key}" ${page === key ? 'aria-current="page"' : ''}>
+  const nav = () => navItems.filter(([key]) => canAccessWorkspaceRoute(key, identity.role)).map(([key, label, icon]) => `
+    <a class="workspace-nav-link ${(page === key || (page === 'incident-detail' && key === 'incidents')) ? 'active' : ''}" href="#/${key}" ${page === key ? 'aria-current="page"' : ''}>
       <span class="workspace-nav-icon" aria-hidden="true">${icon}</span><span>${label}</span>
       ${key === 'incidents' && overview?.incidents?.active_total ? `<span class="nav-count">${overview.incidents.active_total}</span>` : ''}
     </a>`).join('');
@@ -253,7 +255,7 @@ export function renderWorkspace(root, session, onSignOut) {
 
   const servicesPage = () => `
     <div class="workspace-page-heading"><div><span class="workspace-eyebrow">MONITORING</span><h1>Services</h1><p>Monitor the endpoints your organisation depends on.</p></div>
-      <a class="workspace-button primary" href="#/services/new">＋ Add service</a>
+      ${hasRoleScope(identity.role, 'monitor:write') ? '<a class="workspace-button primary" href="#/services/new">＋ Add service</a>' : ''}
       <button class="workspace-button secondary" data-action="refresh" ${busy ? 'disabled' : ''}>↻ <span>Refresh</span></button></div>
     <section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>All services</h2><p>${services.length} service records returned by OGNIVAR</p></div></div>
       <div class="workspace-table-wrap"><table><thead><tr><th>Service</th><th>Status</th><th>Latency</th><th>Last checked</th><th>Monitoring</th></tr></thead><tbody>${serviceRows()}</tbody></table></div></section>`;
@@ -265,7 +267,7 @@ export function renderWorkspace(root, session, onSignOut) {
     if (!service) return '<div class="workspace-loading">Select a service to view its details.</div>';
     const status = service.current_status || 'unknown';
     const rows = serviceChecks.length ? serviceChecks.map((check) => `<tr><td><span class="status-pill ${esc(check.status)}"><i></i>${esc(titleCase(check.status))}</span></td><td>${check.status_code ?? '—'}</td><td>${check.latency_ms == null ? '—' : `${Math.round(check.latency_ms)} ms`}</td><td>${esc(check.error_message || '—')}</td><td>${esc(dateTime(check.created_at))}</td></tr>`).join('') : '<tr><td colspan="5" class="empty-cell">No check history has been recorded for this service.</td></tr>';
-    return `<div class="workspace-page-heading"><div><span class="workspace-eyebrow">SERVICE DETAILS</span><h1>${esc(service.name)}</h1><p>${esc(service.url)}</p></div><div class="service-actions"><a class="workspace-button secondary" href="#/services">← Services</a><a class="workspace-button secondary" href="#/services/${encodeURIComponent(service.id)}/telemetry">Telemetry</a><a class="workspace-button secondary" href="#/services/${encodeURIComponent(service.id)}/slos">SLOs</a><a class="workspace-button secondary" href="#/services/${encodeURIComponent(service.id)}/escalation">Escalation</a><a class="workspace-button secondary" href="#/services/${encodeURIComponent(service.id)}/settings">Settings</a><button class="workspace-button primary" data-action="run-check" ${busy ? 'disabled' : ''}>↻ Run check</button></div></div>${jobNotice ? `<div class="workspace-alert service-job-notice" role="status">${esc(jobNotice)}</div>` : ''}<section class="workspace-metrics service-detail-metrics">${metric('Current status', `<span class="status-pill ${esc(status)}"><i></i>${esc(titleCase(status))}</span>`, service.monitor_enabled ? 'Monitoring enabled' : 'Monitoring paused')}${metric('Last latency', service.last_latency_ms == null ? '—' : `${Math.round(service.last_latency_ms)} ms`, 'Most recent completed check')}${metric('Consecutive failures', service.consecutive_failure_count, `Failure threshold: ${service.failure_threshold}`, service.consecutive_failure_count ? 'warning' : 'good')}${metric('Check interval', `${service.monitor_interval_seconds}s`, `Timeout: ${service.timeout_seconds}s`)}</section><section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Check history</h2><p>Latest ${serviceChecks.length} recorded checks</p></div><button class="workspace-button secondary" data-action="refresh-detail" ${busy ? 'disabled' : ''}>↻ Refresh</button></div><div class="workspace-table-wrap"><table><thead><tr><th>Result</th><th>HTTP</th><th>Latency</th><th>Details</th><th>Checked at</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+    return `<div class="workspace-page-heading"><div><span class="workspace-eyebrow">SERVICE DETAILS</span><h1>${esc(service.name)}</h1><p>${esc(service.url)}</p></div><div class="service-actions"><a class="workspace-button secondary" href="#/services">← Services</a><a class="workspace-button secondary" href="#/services/${encodeURIComponent(service.id)}/telemetry">Telemetry</a><a class="workspace-button secondary" href="#/services/${encodeURIComponent(service.id)}/slos">SLOs</a><a class="workspace-button secondary" href="#/services/${encodeURIComponent(service.id)}/escalation">Escalation</a><a class="workspace-button secondary" href="#/services/${encodeURIComponent(service.id)}/settings">Settings</a>${hasRoleScope(identity.role, 'monitor:write') ? '<button class="workspace-button primary" data-action="run-check" ' + (busy ? 'disabled' : '') + '>↻ Run check</button>' : ''}</div></div>${jobNotice ? `<div class="workspace-alert service-job-notice" role="status">${esc(jobNotice)}</div>` : ''}<section class="workspace-metrics service-detail-metrics">${metric('Current status', `<span class="status-pill ${esc(status)}"><i></i>${esc(titleCase(status))}</span>`, service.monitor_enabled ? 'Monitoring enabled' : 'Monitoring paused')}${metric('Last latency', service.last_latency_ms == null ? '—' : `${Math.round(service.last_latency_ms)} ms`, 'Most recent completed check')}${metric('Consecutive failures', service.consecutive_failure_count, `Failure threshold: ${service.failure_threshold}`, service.consecutive_failure_count ? 'warning' : 'good')}${metric('Check interval', `${service.monitor_interval_seconds}s`, `Timeout: ${service.timeout_seconds}s`)}</section><section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Check history</h2><p>Latest ${serviceChecks.length} recorded checks</p></div><button class="workspace-button secondary" data-action="refresh-detail" ${busy ? 'disabled' : ''}>↻ Refresh</button></div><div class="workspace-table-wrap"><table><thead><tr><th>Result</th><th>HTTP</th><th>Latency</th><th>Details</th><th>Checked at</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
   };
   const incidentsPage = () => `
     <div class="workspace-page-heading"><div><span class="workspace-eyebrow">RESPONSE</span><h1>Incidents</h1><p>Track service interruptions across your organisation.</p></div>
@@ -278,7 +280,7 @@ export function renderWorkspace(root, session, onSignOut) {
     page = activePage();
     const user = identity.user || {};
     const org = identity.organization || {};
-    const body = isOperationsRoute(page) ? (operationsLoading ? '<div class="workspace-loading" role="status">Loading live operations data…</div>' : renderOperationsPage(operationsData, operationsError)) : page === 'on-call' ? (onCallLoading ? '<div class="workspace-loading" role="status">Loading on-call operations…</div>' : renderOnCallCentre(onCallData, onCallError, busyDeliveryId, ['owner', 'admin'].includes(identity.role))) : page === 'incident-detail' ? (incidentLoading ? '<div class="workspace-loading" role="status">Loading incident response…</div>' : renderIncidentDetail(incidentDetail, services.find((item) => item.id === incidentDetail?.service_id)?.name, incidentUpdates, incidentPostmortem, incidentError)) : page === 'service-detail' ? serviceDetailPage() : page === 'slo-detail' ? (sloLoading ? '<div class=\"workspace-loading\" role=\"status\">Loading SLO performance…</div>' : renderSloDetail(sloDetail, sloError)) : page === 'slos' ? renderSloList(slos, sloError) : page === 'services' ? servicesPage() : page === 'incidents' ? incidentsPage() : overviewPage();
+    const body = page === 'forbidden' ? '<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Access restricted</h2><p>Your organisation role does not have permission to view this page. Contact an Owner or Admin if you need access.</p></div><a class="workspace-button secondary" href="#/overview">Return to overview</a></div></section>' : isOperationsRoute(page) ? (operationsLoading ? '<div class="workspace-loading" role="status">Loading live operations data…</div>' : renderOperationsPage(operationsData, operationsError, identity.role)) : page === 'on-call' ? (onCallLoading ? '<div class="workspace-loading" role="status">Loading on-call operations…</div>' : renderOnCallCentre(onCallData, onCallError, busyDeliveryId, ['owner', 'admin'].includes(identity.role))) : page === 'incident-detail' ? (incidentLoading ? '<div class="workspace-loading" role="status">Loading incident response…</div>' : renderIncidentDetail(incidentDetail, services.find((item) => item.id === incidentDetail?.service_id)?.name, incidentUpdates, incidentPostmortem, incidentError, hasRoleScope(identity.role, 'monitor:write'))) : page === 'service-detail' ? serviceDetailPage() : page === 'slo-detail' ? (sloLoading ? '<div class=\"workspace-loading\" role=\"status\">Loading SLO performance…</div>' : renderSloDetail(sloDetail, sloError)) : page === 'slos' ? renderSloList(slos, sloError) : page === 'services' ? servicesPage() : page === 'incidents' ? incidentsPage() : overviewPage();
     root.innerHTML = `<main class="workspace-shell">
       <aside class="workspace-sidebar">
         <a class="workspace-brand" href="#/overview"><span class="workspace-brand-mark">O</span><span>OGNIVAR<small>MONITOR</small></span></a>

@@ -1,4 +1,5 @@
 import { apiRequest, ApiError } from './api/client.js';
+import { hasRoleScope } from './permissions.js';
 
 const esc = (value = '') => String(value).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 const date = (value) => value ? new Intl.DateTimeFormat(undefined, { dateStyle:'medium', timeStyle:'short' }).format(new Date(value)) : '—';
@@ -7,14 +8,17 @@ const val = (v) => v == null || v === '' ? '—' : typeof v === 'boolean' ? (v ?
 const route = (path) => {
   if (path === 'postmortems') return { title:'Postmortems', description:'Incident reviews and corrective actions.', requests:[['Postmortems','/postmortems?limit=100']] };
   if (path === 'postmortems/new') return { title:'Create postmortem draft', description:'Create a draft for a resolved incident.', create:'postmortem-new', data:[] };
-  if (path.startsWith('postmortems/')) return { title:'Postmortem detail', description:'Review findings and follow-up actions.', requests:[['Postmortem','/postmortems/'+encodeURIComponent(path.split('/')[1])]] };
+  let detail = path.match(/^postmortems\/([^/]+)$/);
+  if (detail) return { title:'Postmortem detail', description:'Review findings and follow-up actions.', requests:[['Postmortem','/postmortems/'+encodeURIComponent(detail[1])]] };
   if (path === 'deployments') return { title:'Deployments', description:'Deployment activity linked to monitored services.', requests:[['Deployments','/deployments']] };
-  if (path.startsWith('deployments/')) return { title:'Deployment detail', description:'Deployment metadata and service correlation.', requests:[['Deployment','/deployments/'+encodeURIComponent(path.split('/')[1])]] };
+  let deployment = path.match(/^deployments\/([^/]+)$/);
+  if (deployment) return { title:'Deployment detail', description:'Deployment metadata and service correlation.', requests:[['Deployment','/deployments/'+encodeURIComponent(deployment[1])]] };
   if (path === 'notifications/webhooks') return { title:'Webhook endpoints', description:'Manage outbound event destinations.', requests:[['Webhook endpoints','/webhook-endpoints']], create:'webhook' };
   if (path === 'notifications/deliveries') return { title:'Notification deliveries', description:'Inspect delivery attempts and retry eligible failures.', requests:[['Delivery summary','/notification-deliveries/summary'],['Recent deliveries','/notification-deliveries?limit=100']] };
   if (path === 'notifications/preferences') return { title:'Notification preferences', description:'Your personal notification routing preferences.', requests:[['Preferences','/notification-preferences/me']], create:'preferences' };
   if (path === 'status-pages') return { title:'Status pages', description:'Manage public status pages for selected services.', requests:[['Status pages','/status-pages']], create:'status-page' };
-  if (path.startsWith('status/')) return { title:'Public status page', description:'Public service health and incident information.', requests:[['Public status','/public/status-pages/'+encodeURIComponent(path.split('/')[1])+'?window=24h']] };
+  let publicStatus = path.match(/^status\/([^/]+)$/);
+  if (publicStatus) return { title:'Public status page', description:'Public service health and incident information.', requests:[['Public status','/public/status-pages/'+encodeURIComponent(publicStatus[1])+'?window=24h']] };
   if (path === 'settings/members') return { title:'Members and invitations', description:'Organisation access and pending invitations.', requests:[['Members','/members'],['Invitations','/invitations']], create:'invitation' };
   if (path === 'settings/api-keys') return { title:'API keys', description:'Scoped credentials for services and automation.', requests:[['API keys','/api-keys']], create:'api-key' };
   if (path === 'settings/github') return { title:'GitHub integrations', description:'Repository connections and deployment events.', requests:[['Integrations','/github-integrations']], create:'github' };
@@ -83,16 +87,29 @@ function createForm(kind, initial = {}) {
   return '';
 }
 
-export function renderOperationsPage(result, error = '') {
+export function renderOperationsPage(result, error = '', role = 'owner') {
   if (error) return '<div class="workspace-alert" role="alert">'+esc(error)+'</div>';
   if (!result) return '<div class="workspace-loading">This page is not available.</div>';
   if (result.path === 'services/new') return '<div class="workspace-page-heading"><div><span class="workspace-eyebrow">MONITORING</span><h1>Add service</h1><p>'+esc(result.description)+'</p></div><a class="workspace-button secondary" href="#/services">← Services</a></div><section class="workspace-panel"><div class="workspace-panel-heading"><h2>Service configuration</h2></div>'+createForm('service')+'</section>';
   const config = route(result.path);
   let body = result.data.map(([label, value])=>'<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>'+esc(label)+'</h2><p>Live data from OGNIVAR API</p></div></div>'+objectView(value, result.path)+'</section>').join('');
-  if (result.path.startsWith('postmortems/') && result.path !== 'postmortems/new' && result.data?.[0]?.[1]) { const pm=result.data[0][1]; body += '<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Edit postmortem</h2><p>Update the review document.</p></div></div>'+createForm('postmortem-edit',pm)+'</section><section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Corrective actions</h2><p>'+esc((pm.actions || []).length)+' recorded actions</p></div></div>'+objectView(pm.actions || [])+createForm('postmortem-action',pm)+'</section>'+(pm.status === 'draft' ? '<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Publication</h2><p>Publish the completed review.</p></div></div>'+createForm('postmortem-publish',pm)+'</section>' : ''); }
-  if (result.create) body += '<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>'+(result.create === 'preferences' ? 'Update preferences' : result.create === 'postmortem-new' ? 'New postmortem' : 'Create')+'</h2><p>Changes are submitted to the authenticated API.</p></div></div>'+createForm(result.create)+'</section>';
+  if (result.path.startsWith('postmortems/') && result.path !== 'postmortems/new' && result.data?.[0]?.[1]) {
+    const pm = result.data[0][1];
+    const canWrite = hasRoleScope(role, 'monitor:write');
+    body += '<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Corrective actions</h2><p>' + esc((pm.actions || []).length) + ' recorded actions</p></div></div>' + objectView(pm.actions || []) + (canWrite && pm.status === 'draft' ? createForm('postmortem-action', pm) : '') + '</section>';
+    if (canWrite && pm.status === 'draft') {
+      body += '<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Edit postmortem</h2><p>Update the review document.</p></div></div>' + createForm('postmortem-edit', pm) + '</section><section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Publication</h2><p>Publish the completed review.</p></div></div>' + createForm('postmortem-publish', pm) + '</section>';
+    }
+  }
+  if (result.create) {
+    let formMarkup = createForm(result.create);
+    if (result.create === 'invitation' && role === 'admin') {
+      formMarkup = formMarkup.replace('<option value="admin">Admin</option>', '');
+    }
+    body += '<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>' + (result.create === 'preferences' ? 'Update preferences' : result.create === 'postmortem-new' ? 'New postmortem' : 'Create') + '</h2><p>Changes are submitted to the authenticated API.</p></div></div>' + formMarkup + '</section>';
+  }
   if (result.path === 'notifications/preferences' && result.data?.[0]?.[1]) { const pref=result.data[0][1]; body=body.replace('name="incident_notifications_enabled" type="checkbox"','name="incident_notifications_enabled" type="checkbox" '+(pref.incident_notifications_enabled?'checked':'' )).replace('name="slo_alert_notifications_enabled" type="checkbox"','name="slo_alert_notifications_enabled" type="checkbox" '+(pref.slo_alert_notifications_enabled?'checked':'')); }
-  const headingAction = result.path === 'postmortems' ? '<a class="workspace-button primary" href="#/postmortems/new">＋ Create draft</a>' : '<button class="workspace-button secondary" data-action="refresh">↻ Refresh</button>';
+  const headingAction = result.path === 'postmortems' && hasRoleScope(role, 'monitor:write') ? '<a class="workspace-button primary" href="#/postmortems/new">＋ Create draft</a>' : '<button class="workspace-button secondary" data-action="refresh">↻ Refresh</button>';
   return '<div class="workspace-page-heading"><div><span class="workspace-eyebrow">ORGANISATION</span><h1>'+esc(result.title)+'</h1><p>'+esc(result.description)+'</p></div>'+headingAction+'</div>'+body;
 }
 
