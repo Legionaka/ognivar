@@ -6,6 +6,7 @@ test('all authenticated Figma screen routes resolve to a deliberate application 
   const routes = new Map([
     ['overview', 'overview'],
     ['services', 'services'],
+    ['services/new', 'services/new'],
     ['services/svc-1/settings', 'services/svc-1/settings'],
     ['services/svc-1', 'service-detail'],
     ['services/svc-1/telemetry', 'services/svc-1/telemetry'],
