@@ -130,7 +130,7 @@ export function renderWorkspace(root, session, onSignOut) {
     finally { busy = false; if (!disposed) draw(); }
   };
   const nav = () => navItems.map(([key, label, icon]) => `
-    <a class="workspace-nav-link ${page === key ? 'active' : ''}" href="#/${key}" ${page === key ? 'aria-current="page"' : ''}>
+    <a class="workspace-nav-link ${(page === key || (page === 'incident-detail' && key === 'incidents')) ? 'active' : ''}" href="#/${key}" ${page === key ? 'aria-current="page"' : ''}>
       <span class="workspace-nav-icon" aria-hidden="true">${icon}</span><span>${label}</span>
       ${key === 'incidents' && overview?.incidents?.active_total ? `<span class="nav-count">${overview.incidents.active_total}</span>` : ''}
     </a>`).join('');
@@ -153,7 +153,7 @@ export function renderWorkspace(root, session, onSignOut) {
     const active = incidents.filter((item) => item.status !== 'resolved');
     const names = new Map(services.map((item) => [item.id, item.name]));
     return active.length ? active.slice(0, 8).map((incident) => `<tr>
-      <td><strong>${esc(names.get(incident.service_id) || 'Service')}</strong><small class="table-subtitle">Incident ${esc(incident.id.slice(0, 8))}</small></td>
+      <td><strong><a class="service-row-link" href="#/incidents/${encodeURIComponent(incident.id)}"><strong>${esc(names.get(incident.service_id) || 'Service')}</strong><small class="table-subtitle">Incident ${esc(incident.id.slice(0, 8))} · View response</small></a></td>
       <td><span class="status-pill ${esc(incident.status)}"><i></i>${esc(titleCase(incident.status))}</span></td>
       <td>${incident.failure_count}</td><td>${esc(dateTime(incident.started_at))}</td></tr>`).join('')
       : '<tr><td colspan="4" class="empty-cell">No active incidents. Your monitored services are clear.</td></tr>';
@@ -207,8 +207,9 @@ export function renderWorkspace(root, session, onSignOut) {
         <nav class="workspace-nav" aria-label="Main navigation">${nav()}</nav>
         <div class="workspace-sidebar-bottom"><span class="workspace-live"><i></i> API CONNECTED</span><button class="workspace-signout" data-action="signout">Sign out</button></div>
       </aside>
-      <section class="workspace-main"><header class="workspace-topbar"><div class="workspace-breadcrumb">Workspace <span>/</span> ${esc(titleCase(page))}</div><div class="workspace-user"><span class="workspace-avatar">${esc((user.display_name || user.email || 'U').slice(0,1).toUpperCase())}</span><span>${esc(user.display_name || user.email || 'Account')}<small>${esc(identity.role || 'Member')}</small></span></div></header>
+      <section class="workspace-main"><header class="workspace-topbar"><div class="workspace-breadcrumb">Workspace <span>/</span> ${esc(page === 'incident-detail' ? 'Incidents' : titleCase(page))}</div><div class="workspace-user"><span class="workspace-avatar">${esc((user.display_name || user.email || 'U').slice(0,1).toUpperCase())}</span><span>${esc(user.display_name || user.email || 'Account')}<small>${esc(identity.role || 'Member')}</small></span></div></header>
         <div class="workspace-content">${error ? `<div class="workspace-alert" role="alert">${esc(error)} <button data-action="refresh">Retry</button></div>` : ''}
+          ${incidentNotice && page === 'incident-detail' ? `<div class="workspace-alert" role="status">${esc(incidentNotice)}</div>` : ''}
           ${loading ? '<div class="workspace-loading" role="status"><span class="workspace-spinner"></span>Loading live organisation data…</div>' : body}
           <footer class="workspace-footer">OGNIVAR MONITOR <span>·</span> Live organisation data</footer>
         </div>
