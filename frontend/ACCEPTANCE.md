@@ -26,7 +26,7 @@ The Figma source contains 33 screen routes. The code layer is a visual/prototype
 | 16 | `/incidents` | Authenticated incidents list |
 | 17 | `/incidents/:id` | Authenticated incident detail and response actions |
 | 18 | `/postmortems` | Authenticated postmortem list |
-| 19 | `/postmortems/:id` | Authenticated postmortem detail/edit/actions |
+| 19 | `/postmortems/new`, `/postmortems/:id` | Authenticated draft creation and postmortem detail/edit/actions |
 | 20 | `/deployments` | Authenticated deployments list |
 | 21 | `/deployments/:id` | Authenticated deployment detail |
 | 22 | `/on-call` | Authenticated on-call centre |
