@@ -188,7 +188,7 @@ async function handleSubmit(event) {
 function render() {
   if (!getSession() && disposeWorkspace) { disposeWorkspace(); disposeWorkspace = null; }
   const { path, params } = route();
-  if (path === 'mfa') return challenge ? mfaView() : (notice = { type: 'error', text: 'Sign in first to complete verification.' }, signInView());
+  if (path === 'mfa' || path === 'sign-in/two-factor') return challenge ? mfaView() : (notice = { type: 'error', text: 'Sign in first to complete verification.' }, signInView());
   if (path === 'forgot-password') return forgotView();
   if (path === 'reset-password') return resetView(params);
   if (path === 'verify-email') return verifyView(params);
