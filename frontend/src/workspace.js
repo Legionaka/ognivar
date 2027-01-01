@@ -1,0 +1,143 @@
+import { apiRequest, ApiError } from './api/client.js';
+
+const esc = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+}[char]));
+const dateTime = (value) => value ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : '—';
+const titleCase = (value = '') => value.charAt(0).toUpperCase() + value.slice(1);
+const navItems = [
+  ['overview', 'Overview', '◫'],
+  ['services', 'Services', '⌁'],
+  ['incidents', 'Incidents', '◉'],
+];
+
+export function renderWorkspace(root, session, onSignOut) {
+  let page = location.hash.replace(/^#\/?/, '').split('?')[0] || 'overview';
+  if (!['overview', 'services', 'incidents'].includes(page)) page = 'overview';
+  let identity = { user: session.user, organization: session.organization, role: session.role };
+  let overview = null;
+  let services = [];
+  let incidents = [];
+  let loading = true;
+  let error = '';
+  let busy = false;
+  let disposed = false;
+
+  const token = session.token;
+  const load = async () => {
+    loading = true; error = ''; draw();
+    try {
+      const [me, health, serviceRows, incidentRows] = await Promise.all([
+        apiRequest('/auth/me', { token }),
+        apiRequest('/reliability/overview', { token }),
+        apiRequest('/services?limit=100', { token }),
+        apiRequest('/incidents?limit=100', { token }),
+      ]);
+      if (disposed) return;
+      identity = me;
+      overview = health;
+      services = Array.isArray(serviceRows) ? serviceRows : [];
+      incidents = Array.isArray(incidentRows) ? incidentRows : [];
+    } catch (err) {
+      if (disposed) return;
+      error = err instanceof ApiError ? err.message : 'Could not load your organisation workspace.';
+      if (err?.status === 401) error = 'Your session has expired. Sign in again.';
+    } finally {
+      if (!disposed) { loading = false; draw(); }
+    }
+  };
+
+  const activePage = () => {
+    const raw = location.hash.replace(/^#\/?/, '').split('?')[0] || 'overview';
+    return ['overview', 'services', 'incidents'].includes(raw) ? raw : 'overview';
+  };
+  const nav = () => navItems.map(([key, label, icon]) => `
+    <a class="workspace-nav-link ${page === key ? 'active' : ''}" href="#/${key}" ${page === key ? 'aria-current="page"' : ''}>
+      <span class="workspace-nav-icon" aria-hidden="true">${icon}</span><span>${label}</span>
+      ${key === 'incidents' && overview?.incidents?.active_total ? `<span class="nav-count">${overview.incidents.active_total}</span>` : ''}
+    </a>`).join('');
+
+  const metric = (label, value, helper, tone = '') => `
+    <article class="workspace-metric"><span class="metric-label">${esc(label)}</span>
+      <strong class="metric-value ${tone}">${value ?? '—'}</strong><span class="metric-helper">${esc(helper)}</span>
+    </article>`;
+
+  const serviceRows = () => services.length ? services.map((service) => {
+    const status = service.current_status || 'unknown';
+    return `<tr><td><strong>${esc(service.name)}</strong><small class="table-subtitle">${esc(service.url)}</small></td>
+      <td><span class="status-pill ${esc(status)}"><i></i>${esc(titleCase(status))}</span></td>
+      <td>${service.last_latency_ms == null ? '—' : `${Math.round(service.last_latency_ms)} ms`}</td>
+      <td>${esc(dateTime(service.last_checked_at))}</td>
+      <td><span class="subtle">${service.monitor_enabled ? 'Monitoring on' : 'Paused'}</span></td></tr>`;
+  }).join('') : '<tr><td colspan="5" class="empty-cell">No monitored services yet. Add your first service through the API to see it here.</td></tr>';
+
+  const incidentRows = () => {
+    const active = incidents.filter((item) => item.status !== 'resolved');
+    const names = new Map(services.map((item) => [item.id, item.name]));
+    return active.length ? active.slice(0, 8).map((incident) => `<tr>
+      <td><strong>${esc(names.get(incident.service_id) || 'Service')}</strong><small class="table-subtitle">Incident ${esc(incident.id.slice(0, 8))}</small></td>
+      <td><span class="status-pill ${esc(incident.status)}"><i></i>${esc(titleCase(incident.status))}</span></td>
+      <td>${incident.failure_count}</td><td>${esc(dateTime(incident.started_at))}</td></tr>`).join('')
+      : '<tr><td colspan="4" class="empty-cell">No active incidents. Your monitored services are clear.</td></tr>';
+  };
+
+  const overviewPage = () => `
+    <div class="workspace-page-heading"><div><span class="workspace-eyebrow">OPERATIONS</span><h1>Overview</h1><p>Your service health, at a glance.</p></div>
+      <button class="workspace-button secondary" data-action="refresh" ${busy ? 'disabled' : ''}>↻ <span>Refresh</span></button></div>
+    <section class="workspace-metrics">
+      ${metric('Total services', overview?.services?.total, `${overview?.services?.enabled ?? 0} monitoring enabled`)}
+      ${metric('Operational', overview?.services?.up, `${overview?.services?.down ?? 0} currently down`, 'good')}
+      ${metric('Active incidents', overview?.incidents?.active_total, `${overview?.incidents?.open ?? 0} open · ${overview?.incidents?.acknowledged ?? 0} acknowledged`, overview?.incidents?.active_total ? 'bad' : 'good')}
+      ${metric('SLOs meeting target', overview?.slos?.meeting_target, `${overview?.slos?.breaching_target ?? 0} below target`, overview?.slos?.breaching_target ? 'warning' : 'good')}
+    </section>
+    <section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Services</h2><p>Latest monitored service state</p></div><a href="#/services">View all <span aria-hidden="true">→</span></a></div>
+      <div class="workspace-table-wrap"><table><thead><tr><th>Service</th><th>Status</th><th>Latency</th><th>Last checked</th><th>Monitoring</th></tr></thead><tbody>${serviceRows()}</tbody></table></div></section>
+    <section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Active incidents</h2><p>Incidents requiring attention</p></div><a href="#/incidents">View incidents <span aria-hidden="true">→</span></a></div>
+      <div class="workspace-table-wrap"><table><thead><tr><th>Service</th><th>Status</th><th>Failures</th><th>Started</th></tr></thead><tbody>${incidentRows()}</tbody></table></div></section>`;
+
+  const servicesPage = () => `
+    <div class="workspace-page-heading"><div><span class="workspace-eyebrow">MONITORING</span><h1>Services</h1><p>Monitor the endpoints your organisation depends on.</p></div>
+      <button class="workspace-button secondary" data-action="refresh" ${busy ? 'disabled' : ''}>↻ <span>Refresh</span></button></div>
+    <section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>All services</h2><p>${services.length} service records returned by OGNIVAR</p></div></div>
+      <div class="workspace-table-wrap"><table><thead><tr><th>Service</th><th>Status</th><th>Latency</th><th>Last checked</th><th>Monitoring</th></tr></thead><tbody>${serviceRows()}</tbody></table></div></section>`;
+
+  const incidentsPage = () => `
+    <div class="workspace-page-heading"><div><span class="workspace-eyebrow">RESPONSE</span><h1>Incidents</h1><p>Track service interruptions across your organisation.</p></div>
+      <button class="workspace-button secondary" data-action="refresh" ${busy ? 'disabled' : ''}>↻ <span>Refresh</span></button></div>
+    <section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Incident history</h2><p>${incidents.length} incident records returned by OGNIVAR</p></div></div>
+      <div class="workspace-table-wrap"><table><thead><tr><th>Service</th><th>Status</th><th>Failures</th><th>Started</th></tr></thead><tbody>${incidentRows()}</tbody></table></div></section>`;
+
+  function draw() {
+    if (disposed) return;
+    page = activePage();
+    const user = identity.user || {};
+    const org = identity.organization || {};
+    const body = page === 'services' ? servicesPage() : page === 'incidents' ? incidentsPage() : overviewPage();
+    root.innerHTML = `<main class="workspace-shell">
+      <aside class="workspace-sidebar">
+        <a class="workspace-brand" href="#/overview"><span class="workspace-brand-mark">O</span><span>OGNIVAR<small>MONITOR</small></span></a>
+        <div class="workspace-org"><span class="workspace-org-label">WORKSPACE</span><strong>${esc(org.name || org.slug || 'Your organisation')}</strong><small>${esc(identity.role || 'Member')}</small></div>
+        <nav class="workspace-nav" aria-label="Main navigation">${nav()}</nav>
+        <div class="workspace-sidebar-bottom"><span class="workspace-live"><i></i> API CONNECTED</span><button class="workspace-signout" data-action="signout">Sign out</button></div>
+      </aside>
+      <section class="workspace-main"><header class="workspace-topbar"><div class="workspace-breadcrumb">Workspace <span>/</span> ${esc(titleCase(page))}</div><div class="workspace-user"><span class="workspace-avatar">${esc((user.display_name || user.email || 'U').slice(0,1).toUpperCase())}</span><span>${esc(user.display_name || user.email || 'Account')}<small>${esc(identity.role || 'Member')}</small></span></div></header>
+        <div class="workspace-content">${error ? `<div class="workspace-alert" role="alert">${esc(error)} <button data-action="refresh">Retry</button></div>` : ''}
+          ${loading ? '<div class="workspace-loading" role="status"><span class="workspace-spinner"></span>Loading live organisation data…</div>' : body}
+          <footer class="workspace-footer">OGNIVAR MONITOR <span>·</span> Live organisation data</footer>
+        </div>
+      </section>
+    </main>`;
+  }
+
+  async function handleClick(event) {
+    const action = event.target.closest('[data-action]')?.dataset.action;
+    if (!action) return;
+    if (action === 'refresh') { if (busy) return; busy = true; await load(); busy = false; draw(); }
+    if (action === 'signout') { if (busy) return; busy = true; draw(); try { await onSignOut(); } finally { busy = false; } }
+  }
+  const onHash = () => { page = activePage(); draw(); };
+  root.addEventListener('click', handleClick);
+  window.addEventListener('hashchange', onHash);
+  load();
+  return () => { disposed = true; root.removeEventListener('click', handleClick); window.removeEventListener('hashchange', onHash); };
+}
