@@ -75,7 +75,7 @@ export function renderWorkspace(root, session, onSignOut) {
     return ['overview', 'services', 'incidents', 'slos'].includes(raw) ? raw : 'overview';
   };
   const selectedServiceId = () => { const raw = location.hash.replace(/^#\/?/, '').split('?')[0]; return raw.startsWith('services/') ? decodeURIComponent(raw.slice(9)) : null; };
-  const selectedSloRoute = () => { const parts = location.hash.replace(/^#\\/?/, '').split('?')[0].split('/'); return parts[0] === 'slos' && parts.length >= 3 ? { serviceId: decodeURIComponent(parts[1]), sloId: decodeURIComponent(parts[2]) } : null; };
+  const selectedSloRoute = () => { const parts = location.hash.replace(/^#\/?/, '').split('?')[0].split('/'); return parts[0] === 'slos' && parts.length >= 3 ? { serviceId: decodeURIComponent(parts[1]), sloId: decodeURIComponent(parts[2]) } : null; };
   const loadSlos = async () => { try { slos = await fetchSloOverview(token, services); sloError = ''; } catch (err) { sloError = err instanceof ApiError ? err.message : 'Could not load service level objectives.'; } if (!disposed) draw(); };
   const loadSloDetail = async () => { const route = selectedSloRoute(); if (!route) return; sloLoading = true; sloError = ''; draw(); try { const detail = await fetchSloDetail(token, route.serviceId, route.sloId); if (!disposed && selectedSloRoute()?.serviceId === route.serviceId && selectedSloRoute()?.sloId === route.sloId) sloDetail = detail; } catch (err) { if (!disposed) sloError = err instanceof ApiError ? err.message : 'Could not load SLO details.'; } finally { if (!disposed && selectedSloRoute()?.sloId === route.sloId) { sloLoading = false; draw(); } } };
 
