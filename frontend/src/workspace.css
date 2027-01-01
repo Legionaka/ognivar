@@ -95,3 +95,27 @@
 .incident-postmortem-body>div{min-width:0}
 .incident-postmortem-body .workspace-eyebrow{margin-bottom:7px}
 @media(max-width:620px){.incident-postmortem-body{grid-template-columns:1fr}.incident-event-heading{align-items:flex-start;flex-direction:column;gap:4px}}
+
+/* On-call and escalation centre */
+.oncall-schedule-grid,.oncall-policy-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:18px}
+.oncall-schedule-card,.oncall-policy-card{min-width:0;padding:17px;border:1px solid #292932;border-radius:7px;background:#141419}
+.oncall-card-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.oncall-card-top h3{margin-top:7px;color:#F1F1F4;font-size:14px;font-weight:650}
+.oncall-current{display:grid;gap:5px;margin-top:20px;padding:13px;border:1px solid #2B2B35;border-radius:6px;background:#19191F}
+.oncall-current strong{color:#F4F4F6;font-size:17px}
+.oncall-current small{color:#92929E;font-size:10px}
+.oncall-next{display:flex;justify-content:space-between;gap:12px;margin-top:14px}
+.oncall-next>div{display:grid;gap:6px}
+.oncall-next strong{color:#C9C9D2;font-size:11px}
+.oncall-member-list{display:flex;flex-wrap:wrap;gap:7px;margin-top:15px;padding-top:13px;border-top:1px solid #292932}
+.oncall-member-list span{padding:5px 8px;border:1px solid #30303A;border-radius:4px;color:#A5A5B0;font-size:10px}
+.oncall-escalation-steps{display:grid;gap:0;margin-top:17px}
+.oncall-step{display:grid;grid-template-columns:26px minmax(0,1fr) auto;align-items:center;gap:10px;padding:12px 0;border-top:1px solid #292932}
+.oncall-step-number{display:grid;place-items:center;width:24px;height:24px;border:1px solid #3B4F6B;border-radius:50%;color:#8EB9FF;font-size:10px}
+.oncall-step>div{display:grid;gap:4px}
+.oncall-step strong{color:#E5E5EA;font-size:11px}
+.oncall-step small,.oncall-step-schedule{color:#8D8D99;font-size:10px}
+.oncall-empty{padding:22px;color:#898995;font-size:12px}
+.oncall-section-error{margin:0 18px;padding:10px 12px;border:1px solid #65413D;border-radius:5px;color:#E8A49B;font-size:11px}
+@media(max-width:760px){.oncall-schedule-grid,.oncall-policy-grid{grid-template-columns:1fr}}
+@media(max-width:480px){.oncall-step{grid-template-columns:26px minmax(0,1fr)}.oncall-step-schedule{grid-column:2}}
