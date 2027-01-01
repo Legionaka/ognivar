@@ -45,7 +45,6 @@ The Figma source contains 33 screen routes. The code layer is a visual/prototype
 ## Known acceptance boundaries
 
 - Screen 3 must not expose the owner-bootstrap secret or call the bootstrap endpoint directly from browser code. First-run owner provisioning remains an operator/server-side task.
-- Screen 28 currently uses the authenticated workspace shell. Anonymous public-status-page presentation needs a separate route/shell acceptance pass.
 - Some operations screens are live API inspection views, not full CRUD editors for every backend field. The UI must not imply that an unavailable edit action exists.
 - Existing frontend CI runs Node unit/contract tests and a Vite production build. It does not currently execute the Figma code layer's Playwright browser suite. Do not count prototype-only browser tests as production application coverage.
 
@@ -53,6 +52,7 @@ The Figma source contains 33 screen routes. The code layer is a visual/prototype
 
 - Added compatibility for the Figma two-factor route `/sign-in/two-factor`.
 - Added support for the short SLO detail route `/slos/:id`, resolving its service from authenticated live SLO data.
+- Added a standalone anonymous public status page using the documented privacy-limited read model, reporting-window selection and escaped API text.
 - Added route-resolution tests for the authenticated screen inventory and SLO route forms.
 
 ## Verification still required
@@ -60,4 +60,4 @@ The Figma source contains 33 screen routes. The code layer is a visual/prototype
 - Frontend unit/contract tests and production build on this branch.
 - Main CI and Release Supply Chain completion for the baseline commit.
 - Browser-level acceptance against a running frontend and real backend for role permissions, empty/error/forbidden states, and the major mutations.
-- Separate verification of anonymous public status pages and the intentional server-side setup boundary.
+- Browser-level verification of the anonymous public status page and the intentional server-side setup boundary.
