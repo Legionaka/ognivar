@@ -16,6 +16,23 @@ export async function fetchServiceDetail(token, serviceId) {
 }
 export async function requestServiceCheck(token, serviceId) { return apiRequest('/services/' + encodeURIComponent(serviceId) + '/checks', { token, method: 'POST' }); }
 export async function fetchCheckJob(token, jobId) { return apiRequest('/jobs/' + encodeURIComponent(jobId), { token }); }
+export function resolveWorkspacePage(raw) {
+  if (isOperationsRoute(raw)) return raw;
+  if (/^services\/[^/]+$/.test(raw)) return 'service-detail';
+  if (/^incidents\/[^/]+$/.test(raw)) return 'incident-detail';
+  const segments = raw.split('/');
+  if (segments[0] === 'slos' && (segments.length === 2 || segments.length === 3) && segments.slice(1).every(Boolean)) return 'slo-detail';
+  return ['overview', 'services', 'incidents', 'slos', 'on-call'].includes(raw) ? raw : 'overview';
+}
+
+export function parseSloRoute(raw) {
+  const parts = raw.split('/');
+  if (parts[0] !== 'slos') return null;
+  if (parts.length === 2 && parts[1]) return { serviceId: null, sloId: decodeURIComponent(parts[1]) };
+  if (parts.length === 3 && parts[1] && parts[2]) return { serviceId: decodeURIComponent(parts[1]), sloId: decodeURIComponent(parts[2]) };
+  return null;
+}
+
 export async function fetchWorkspaceData(token) {
   const [identity, overview, services, incidents] = await Promise.all([
     apiRequest('/auth/me', { token }),
@@ -88,17 +105,33 @@ export function renderWorkspace(root, session, onSignOut) {
 
   const activePage = () => {
     const raw = location.hash.replace(/^#\/?/, '').split('?')[0] || 'overview';
-    if (isOperationsRoute(raw)) return raw;
-    if (raw.startsWith('services/') && raw.length > 8) return 'service-detail';
-    if (raw.startsWith('incidents/') && raw.length > 10) return 'incident-detail';
-    if (raw.startsWith('slos/') && raw.split('/').length >= 3) return 'slo-detail';
-    return ['overview', 'services', 'incidents', 'slos', 'on-call'].includes(raw) ? raw : 'overview';
+    return resolveWorkspacePage(raw);
   };
   const selectedIncidentId = () => { const hash = location.hash; const raw = (hash.startsWith('#/') ? hash.slice(2) : hash.replace(/^#/, '')).split('?')[0]; return raw.startsWith('incidents/') ? decodeURIComponent(raw.slice(10)) : null; };
   const selectedServiceId = () => { const raw = location.hash.replace(/^#\/?/, '').split('?')[0]; return raw.startsWith('services/') ? decodeURIComponent(raw.slice(9)) : null; };
-  const selectedSloRoute = () => { const parts = location.hash.replace(/^#\/?/, '').split('?')[0].split('/'); return parts[0] === 'slos' && parts.length >= 3 ? { serviceId: decodeURIComponent(parts[1]), sloId: decodeURIComponent(parts[2]) } : null; };
+  const selectedSloRoute = () => parseSloRoute(location.hash.replace(/^#\/?/, '').split('?')[0]);
   const loadSlos = async () => { try { slos = await fetchSloOverview(token, services); sloError = ''; } catch (err) { sloError = err instanceof ApiError ? err.message : 'Could not load service level objectives.'; } if (!disposed) draw(); };
-  const loadSloDetail = async () => { const route = selectedSloRoute(); if (!route) return; sloLoading = true; sloError = ''; draw(); try { const detail = await fetchSloDetail(token, route.serviceId, route.sloId); if (!disposed && selectedSloRoute()?.serviceId === route.serviceId && selectedSloRoute()?.sloId === route.sloId) sloDetail = detail; } catch (err) { if (!disposed) sloError = err instanceof ApiError ? err.message : 'Could not load SLO details.'; } finally { if (!disposed && selectedSloRoute()?.sloId === route.sloId) { sloLoading = false; draw(); } } };
+  const loadSloDetail = async () => {
+    const route = selectedSloRoute();
+    if (!route) return;
+    sloLoading = true; sloError = ''; draw();
+    try {
+      let serviceId = route.serviceId;
+      if (!serviceId) {
+        const objectives = await fetchSloOverview(token, services);
+        const match = objectives.find((item) => String(item.id) === route.sloId);
+        if (!match) throw new ApiError('The requested SLO could not be found.', { status: 404 });
+        serviceId = match.service_id;
+      }
+      const detail = await fetchSloDetail(token, serviceId, route.sloId);
+      const current = selectedSloRoute();
+      if (!disposed && current?.sloId === route.sloId && (!current.serviceId || current.serviceId === serviceId)) sloDetail = detail;
+    } catch (err) {
+      if (!disposed) sloError = err instanceof ApiError ? err.message : 'Could not load SLO details.';
+    } finally {
+      if (!disposed && selectedSloRoute()?.sloId === route.sloId) { sloLoading = false; draw(); }
+    }
+  };
 
   const loadOperations = async () => {
     if (!isOperationsRoute(activePage())) return;

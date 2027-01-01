@@ -1,5 +1,7 @@
 import './auth.css';
 import './workspace.css';
+import './public-status.css';
+import { fetchPublicStatusPage, renderPublicStatusPage } from './public-status.js';
 import { renderWorkspace } from './workspace.js';
 import { auth } from './api/auth.js';
 import { getSession, subscribeSession } from './api/session.js';
@@ -9,6 +11,7 @@ let challenge = null;
 let busy = false;
 let notice = null;
 let disposeWorkspace = null;
+let publicStatusRequest = 0;
 
 const esc = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -121,6 +124,13 @@ function verifyView(params) {
   });
 }
 
+function setupView() {
+  shell('Workspace setup', 'First-owner provisioning is handled securely by an OGNIVAR operator.', `
+    <div class="status-panel"><span class="status-icon">i</span><p>This browser application never receives the owner-bootstrap credential. Ask your system operator to provision the first organisation owner. Once your account is ready, sign in with your organisation slug and account credentials.</p></div>
+    <p class="form-foot"><a href="#/sign-in" data-nav="sign-in">Back to sign in</a></p>
+  `);
+}
+
 function invitationView(params) {
   shell('Accept invitation', 'Complete your account setup to join your organisation.', `
     <form data-form="invitation" data-token="${esc(params.get('token') || '')}">
@@ -185,14 +195,38 @@ async function handleSubmit(event) {
   }
 }
 
+function renderPublicStatus(slug, params) {
+  if (disposeWorkspace) { disposeWorkspace(); disposeWorkspace = null; }
+  const requestId = ++publicStatusRequest;
+  let window = ['24h', '7d', '30d'].includes(params.get('window')) ? params.get('window') : '24h';
+  const load = async () => {
+    root.innerHTML = '<main class="public-status-shell"><div class="public-status-loading" role="status">Loading public service status…</div></main>';
+    try {
+      const page = await fetchPublicStatusPage(slug, window);
+      if (requestId !== publicStatusRequest || route().path !== 'status/' + slug) return;
+      root.innerHTML = renderPublicStatusPage(page, window);
+      root.querySelector('#public-status-window')?.addEventListener('change', (event) => {
+        const next = event.currentTarget.value;
+        go('status/' + slug, { window: next });
+      });
+    } catch (error) {
+      if (requestId !== publicStatusRequest || route().path !== 'status/' + slug) return;
+      root.innerHTML = '<main class="public-status-shell"><a class="public-status-brand" href="#/sign-in">OGNIVAR MONITOR</a><section class="public-status-panel"><div class="public-status-panel-heading"><div><h1>Status page unavailable</h1><p>' + esc(error.message || 'This public status page could not be found.') + '</p></div></div></section></main>';
+    }
+  };
+  load();
+}
+
 function render() {
   if (!getSession() && disposeWorkspace) { disposeWorkspace(); disposeWorkspace = null; }
   const { path, params } = route();
-  if (path === 'mfa') return challenge ? mfaView() : (notice = { type: 'error', text: 'Sign in first to complete verification.' }, signInView());
+  if (path.startsWith('status/')) return renderPublicStatus(path.slice('status/'.length), params);
+  if (path === 'mfa' || path === 'sign-in/two-factor') return challenge ? mfaView() : (notice = { type: 'error', text: 'Sign in first to complete verification.' }, signInView());
   if (path === 'forgot-password') return forgotView();
   if (path === 'reset-password') return resetView(params);
   if (path === 'verify-email') return verifyView(params);
   if (path === 'accept-invitation') return invitationView(params);
+  if (path === 'setup') return setupView();
   signInView();
 }
 
