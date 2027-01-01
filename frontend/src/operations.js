@@ -1,4 +1,5 @@
 import { apiRequest, ApiError } from './api/client.js';
+import { hasRoleScope } from './permissions.js';
 
 const esc = (value = '') => String(value).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 const date = (value) => value ? new Intl.DateTimeFormat(undefined, { dateStyle:'medium', timeStyle:'short' }).format(new Date(value)) : '—';
@@ -83,13 +84,20 @@ function createForm(kind, initial = {}) {
   return '';
 }
 
-export function renderOperationsPage(result, error = '') {
+export function renderOperationsPage(result, error = '', role = 'owner') {
   if (error) return '<div class="workspace-alert" role="alert">'+esc(error)+'</div>';
   if (!result) return '<div class="workspace-loading">This page is not available.</div>';
   if (result.path === 'services/new') return '<div class="workspace-page-heading"><div><span class="workspace-eyebrow">MONITORING</span><h1>Add service</h1><p>'+esc(result.description)+'</p></div><a class="workspace-button secondary" href="#/services">← Services</a></div><section class="workspace-panel"><div class="workspace-panel-heading"><h2>Service configuration</h2></div>'+createForm('service')+'</section>';
   const config = route(result.path);
   let body = result.data.map(([label, value])=>'<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>'+esc(label)+'</h2><p>Live data from OGNIVAR API</p></div></div>'+objectView(value, result.path)+'</section>').join('');
-  if (result.path.startsWith('postmortems/') && result.path !== 'postmortems/new' && result.data?.[0]?.[1]) { const pm=result.data[0][1]; body += '<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Edit postmortem</h2><p>Update the review document.</p></div></div>'+createForm('postmortem-edit',pm)+'</section><section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Corrective actions</h2><p>'+esc((pm.actions || []).length)+' recorded actions</p></div></div>'+objectView(pm.actions || [])+createForm('postmortem-action',pm)+'</section>'+(pm.status === 'draft' ? '<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Publication</h2><p>Publish the completed review.</p></div></div>'+createForm('postmortem-publish',pm)+'</section>' : ''); }
+  if (result.path.startsWith('postmortems/') && result.path !== 'postmortems/new' && result.data?.[0]?.[1]) {
+    const pm = result.data[0][1];
+    const canWrite = hasRoleScope(role, 'monitor:write');
+    body += '<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Corrective actions</h2><p>' + esc((pm.actions || []).length) + ' recorded actions</p></div></div>' + objectView(pm.actions || []) + (canWrite && pm.status === 'draft' ? createForm('postmortem-action', pm) : '') + '</section>';
+    if (canWrite && pm.status === 'draft') {
+      body += '<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Edit postmortem</h2><p>Update the review document.</p></div></div>' + createForm('postmortem-edit', pm) + '</section><section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Publication</h2><p>Publish the completed review.</p></div></div>' + createForm('postmortem-publish', pm) + '</section>';
+    }
+  }
   if (result.create) body += '<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>'+(result.create === 'preferences' ? 'Update preferences' : result.create === 'postmortem-new' ? 'New postmortem' : 'Create')+'</h2><p>Changes are submitted to the authenticated API.</p></div></div>'+createForm(result.create)+'</section>';
   if (result.path === 'notifications/preferences' && result.data?.[0]?.[1]) { const pref=result.data[0][1]; body=body.replace('name="incident_notifications_enabled" type="checkbox"','name="incident_notifications_enabled" type="checkbox" '+(pref.incident_notifications_enabled?'checked':'' )).replace('name="slo_alert_notifications_enabled" type="checkbox"','name="slo_alert_notifications_enabled" type="checkbox" '+(pref.slo_alert_notifications_enabled?'checked':'')); }
   const headingAction = result.path === 'postmortems' ? '<a class="workspace-button primary" href="#/postmortems/new">＋ Create draft</a>' : '<button class="workspace-button secondary" data-action="refresh">↻ Refresh</button>';
