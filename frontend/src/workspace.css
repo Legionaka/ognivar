@@ -77,3 +77,21 @@
 .workspace-panel+.workspace-panel{margin-top:22px}
 .workspace-metric .status-pill{vertical-align:middle}
 @media(max-width:760px){.workspace-page-heading{align-items:flex-start;flex-direction:column}.service-actions{width:100%;flex-wrap:wrap}}
+
+/* Incident response centre */
+.incident-timeline{display:grid;gap:0;padding:20px 24px 24px}
+.incident-event{position:relative;display:grid;grid-template-columns:14px minmax(0,1fr);gap:13px;padding:0 0 22px}
+.incident-event:not(:last-child):before{content:"";position:absolute;left:5px;top:12px;bottom:-1px;width:1px;background:#34343E}
+.incident-event-dot{position:relative;z-index:1;width:11px;height:11px;margin-top:3px;border:2px solid #5B9BFF;border-radius:50%;background:#121216}
+.incident-event-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.incident-event-heading strong{color:#F0F0F3;font-size:12px}
+.incident-event-heading time{color:#777783;font-size:10px}
+.incident-event p,.incident-update p,.incident-postmortem-body p{margin-top:7px;color:#A1A1AC;font-size:12px;line-height:1.6;white-space:pre-wrap}
+.incident-updates{display:grid;gap:0;padding:5px 20px}
+.incident-update{padding:15px 0;border-bottom:1px solid #24242B}
+.incident-update:last-child{border-bottom:0}
+.incident-empty{padding:15px 0;color:#858591;font-size:11px}
+.incident-postmortem-body{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;padding:20px}
+.incident-postmortem-body>div{min-width:0}
+.incident-postmortem-body .workspace-eyebrow{margin-bottom:7px}
+@media(max-width:620px){.incident-postmortem-body{grid-template-columns:1fr}.incident-event-heading{align-items:flex-start;flex-direction:column;gap:4px}}
