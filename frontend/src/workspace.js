@@ -5,6 +5,21 @@ const esc = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({
 }[char]));
 const dateTime = (value) => value ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : '—';
 const titleCase = (value = '') => value.charAt(0).toUpperCase() + value.slice(1);
+export async function fetchWorkspaceData(token) {
+  const [identity, overview, services, incidents] = await Promise.all([
+    apiRequest('/auth/me', { token }),
+    apiRequest('/reliability/overview', { token }),
+    apiRequest('/services?limit=100', { token }),
+    apiRequest('/incidents?limit=100', { token }),
+  ]);
+  return {
+    identity,
+    overview,
+    services: Array.isArray(services) ? services : [],
+    incidents: Array.isArray(incidents) ? incidents : [],
+  };
+}
+
 const navItems = [
   ['overview', 'Overview', '◫'],
   ['services', 'Services', '⌁'],
@@ -27,17 +42,12 @@ export function renderWorkspace(root, session, onSignOut) {
   const load = async () => {
     loading = true; error = ''; draw();
     try {
-      const [me, health, serviceRows, incidentRows] = await Promise.all([
-        apiRequest('/auth/me', { token }),
-        apiRequest('/reliability/overview', { token }),
-        apiRequest('/services?limit=100', { token }),
-        apiRequest('/incidents?limit=100', { token }),
-      ]);
+      const data = await fetchWorkspaceData(token);
       if (disposed) return;
-      identity = me;
-      overview = health;
-      services = Array.isArray(serviceRows) ? serviceRows : [];
-      incidents = Array.isArray(incidentRows) ? incidentRows : [];
+      identity = data.identity;
+      overview = data.overview;
+      services = data.services;
+      incidents = data.incidents;
     } catch (err) {
       if (disposed) return;
       error = err instanceof ApiError ? err.message : 'Could not load your organisation workspace.';
