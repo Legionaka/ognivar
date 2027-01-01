@@ -14,6 +14,7 @@ export async function fetchPublicStatusPage(slug, window = '24h') {
 }
 
 function overallStatus(services) {
+  if (!services.length) return { label: 'No service data available', tone: 'unknown' };
   if (services.some((service) => service.status === 'down')) return { label: 'Service disruption', tone: 'down' };
   if (services.some((service) => service.status === 'unknown')) return { label: 'Some services have unknown status', tone: 'unknown' };
   return { label: 'All systems operational', tone: 'up' };
