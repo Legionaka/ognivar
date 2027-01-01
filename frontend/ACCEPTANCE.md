@@ -35,7 +35,7 @@ The Figma source contains 33 screen routes. The code layer is a visual/prototype
 | 25 | `/notifications/deliveries` | Authenticated delivery inspection/retry |
 | 26 | `/notifications/preferences` | Authenticated notification preferences |
 | 27 | `/status-pages` | Authenticated status-page management |
-| 28 | `/status/:slug` | Currently rendered in the authenticated workspace; anonymous standalone presentation remains an acceptance gap |
+| 28 | `/status/:slug` | Standalone anonymous public status page using the privacy-limited public API |
 | 29 | `/settings/members` | Authenticated members/invitations |
 | 30 | `/settings/api-keys` | Authenticated API-key management |
 | 31 | `/settings/github` | Authenticated GitHub integration inspection |
