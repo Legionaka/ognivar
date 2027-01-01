@@ -71,3 +71,9 @@
 .service-detail-metrics .metric-value .status-pill{font-size:11px;vertical-align:middle}
 .service-job-notice{margin-top:-8px}
 @media(max-width:520px){.service-actions{width:100%;justify-content:flex-end}.service-detail-metrics{grid-template-columns:1fr 1fr}}
+
+/* SLO dashboard */
+.workspace-nav-link[href="#/slos"] .workspace-nav-icon{font-size:19px}
+.workspace-panel+.workspace-panel{margin-top:22px}
+.workspace-metric .status-pill{vertical-align:middle}
+@media(max-width:760px){.workspace-page-heading{align-items:flex-start;flex-direction:column}.service-actions{width:100%;flex-wrap:wrap}}
