@@ -98,7 +98,13 @@ export function renderOperationsPage(result, error = '', role = 'owner') {
       body += '<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Edit postmortem</h2><p>Update the review document.</p></div></div>' + createForm('postmortem-edit', pm) + '</section><section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Publication</h2><p>Publish the completed review.</p></div></div>' + createForm('postmortem-publish', pm) + '</section>';
     }
   }
-  if (result.create) body += '<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>'+(result.create === 'preferences' ? 'Update preferences' : result.create === 'postmortem-new' ? 'New postmortem' : 'Create')+'</h2><p>Changes are submitted to the authenticated API.</p></div></div>'+createForm(result.create)+'</section>';
+  if (result.create) {
+    let formMarkup = createForm(result.create);
+    if (result.create === 'invitation' && role === 'admin') {
+      formMarkup = formMarkup.replace('<option value="admin">Admin</option>', '');
+    }
+    body += '<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>' + (result.create === 'preferences' ? 'Update preferences' : result.create === 'postmortem-new' ? 'New postmortem' : 'Create') + '</h2><p>Changes are submitted to the authenticated API.</p></div></div>' + formMarkup + '</section>';
+  }
   if (result.path === 'notifications/preferences' && result.data?.[0]?.[1]) { const pref=result.data[0][1]; body=body.replace('name="incident_notifications_enabled" type="checkbox"','name="incident_notifications_enabled" type="checkbox" '+(pref.incident_notifications_enabled?'checked':'' )).replace('name="slo_alert_notifications_enabled" type="checkbox"','name="slo_alert_notifications_enabled" type="checkbox" '+(pref.slo_alert_notifications_enabled?'checked':'')); }
   const headingAction = result.path === 'postmortems' && hasRoleScope(role, 'monitor:write') ? '<a class="workspace-button primary" href="#/postmortems/new">＋ Create draft</a>' : '<button class="workspace-button secondary" data-action="refresh">↻ Refresh</button>';
   return '<div class="workspace-page-heading"><div><span class="workspace-eyebrow">ORGANISATION</span><h1>'+esc(result.title)+'</h1><p>'+esc(result.description)+'</p></div>'+headingAction+'</div>'+body;
