@@ -5,6 +5,13 @@ const esc = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({
 }[char]));
 const dateTime = (value) => value ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : '—';
 const titleCase = (value = '') => value.charAt(0).toUpperCase() + value.slice(1);
+export async function fetchServiceDetail(token, serviceId) {
+  const encoded = encodeURIComponent(serviceId);
+  const [service, checks] = await Promise.all([apiRequest('/services/' + encoded, { token }), apiRequest('/services/' + encoded + '/checks?limit=100', { token })]);
+  return { service, checks: Array.isArray(checks) ? checks : [] };
+}
+export async function requestServiceCheck(token, serviceId) { return apiRequest('/services/' + encodeURIComponent(serviceId) + '/checks', { token, method: 'POST' }); }
+export async function fetchCheckJob(token, jobId) { return apiRequest('/jobs/' + encodeURIComponent(jobId), { token }); }
 export async function fetchWorkspaceData(token) {
   const [identity, overview, services, incidents] = await Promise.all([
     apiRequest('/auth/me', { token }),
@@ -33,6 +40,7 @@ export function renderWorkspace(root, session, onSignOut) {
   let overview = null;
   let services = [];
   let incidents = [];
+  let selectedService = null, serviceChecks = [], detailLoading = false, detailError = '', jobNotice = '';
   let loading = true;
   let error = '';
   let busy = false;
@@ -59,7 +67,23 @@ export function renderWorkspace(root, session, onSignOut) {
 
   const activePage = () => {
     const raw = location.hash.replace(/^#\/?/, '').split('?')[0] || 'overview';
-    return ['overview', 'services', 'incidents'].includes(raw) ? raw : 'overview';
+    return raw.startsWith('services/') && raw.length > 8 ? 'service-detail' : (['overview', 'services', 'incidents'].includes(raw) ? raw : 'overview');
+  };
+  const selectedServiceId = () => { const raw = location.hash.replace(/^#\/?/, '').split('?')[0]; return raw.startsWith('services/') ? decodeURIComponent(raw.slice(9)) : null; };
+  const loadServiceDetail = async () => {
+    const serviceId = selectedServiceId(); if (!serviceId) return; detailLoading = true; detailError = ''; draw();
+    try { const detail = await fetchServiceDetail(token, serviceId); if (disposed || selectedServiceId() !== serviceId) return; selectedService = detail.service; serviceChecks = detail.checks; }
+    catch (err) { if (!disposed) detailError = err instanceof ApiError ? err.message : 'Could not load service details.'; }
+    finally { if (!disposed && selectedServiceId() === serviceId) { detailLoading = false; draw(); } }
+  };
+  const runCheck = async () => {
+    if (!selectedService || busy) return; busy = true; jobNotice = 'Queueing a manual check…'; draw();
+    try { let job = await requestServiceCheck(token, selectedService.id);
+      for (let attempt = 0; attempt < 20 && ['queued', 'running'].includes(job.status); attempt += 1) { jobNotice = 'Check job ' + job.status + '.'; draw(); await new Promise((resolve) => setTimeout(resolve, 1500)); if (disposed) return; job = await fetchCheckJob(token, job.id); }
+      const detail = await fetchServiceDetail(token, selectedService.id); if (disposed) return; selectedService = detail.service; serviceChecks = detail.checks;
+      jobNotice = job.status === 'completed' ? 'Manual check completed.' : job.status === 'failed' ? (job.last_error || 'Manual check failed.') : 'Check is still processing. Refresh to see its latest result.';
+    } catch (err) { jobNotice = err instanceof ApiError ? err.message : 'Could not run a manual check.'; }
+    finally { busy = false; if (!disposed) draw(); }
   };
   const nav = () => navItems.map(([key, label, icon]) => `
     <a class="workspace-nav-link ${page === key ? 'active' : ''}" href="#/${key}" ${page === key ? 'aria-current="page"' : ''}>
@@ -74,7 +98,7 @@ export function renderWorkspace(root, session, onSignOut) {
 
   const serviceRows = () => services.length ? services.map((service) => {
     const status = service.current_status || 'unknown';
-    return `<tr><td><strong>${esc(service.name)}</strong><small class="table-subtitle">${esc(service.url)}</small></td>
+    return `<tr><td><a class="service-row-link" href="#/services/${encodeURIComponent(service.id)}"><strong>${esc(service.name)}</strong><small class="table-subtitle">${esc(service.url)}</small></a></td>
       <td><span class="status-pill ${esc(status)}"><i></i>${esc(titleCase(status))}</span></td>
       <td>${service.last_latency_ms == null ? '—' : `${Math.round(service.last_latency_ms)} ms`}</td>
       <td>${esc(dateTime(service.last_checked_at))}</td>
@@ -111,6 +135,15 @@ export function renderWorkspace(root, session, onSignOut) {
     <section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>All services</h2><p>${services.length} service records returned by OGNIVAR</p></div></div>
       <div class="workspace-table-wrap"><table><thead><tr><th>Service</th><th>Status</th><th>Latency</th><th>Last checked</th><th>Monitoring</th></tr></thead><tbody>${serviceRows()}</tbody></table></div></section>`;
 
+  const serviceDetailPage = () => {
+    const service = selectedService;
+    if (detailLoading) return '<div class="workspace-loading" role="status"><span class="workspace-spinner"></span>Loading service details…</div>';
+    if (detailError) return `<div class="workspace-alert" role="alert">${esc(detailError)} <a href="#/services">Back to services</a></div>`;
+    if (!service) return '<div class="workspace-loading">Select a service to view its details.</div>';
+    const status = service.current_status || 'unknown';
+    const rows = serviceChecks.length ? serviceChecks.map((check) => `<tr><td><span class="status-pill ${esc(check.status)}"><i></i>${esc(titleCase(check.status))}</span></td><td>${check.status_code ?? '—'}</td><td>${check.latency_ms == null ? '—' : `${Math.round(check.latency_ms)} ms`}</td><td>${esc(check.error_message || '—')}</td><td>${esc(dateTime(check.created_at))}</td></tr>`).join('') : '<tr><td colspan="5" class="empty-cell">No check history has been recorded for this service.</td></tr>';
+    return `<div class="workspace-page-heading"><div><span class="workspace-eyebrow">SERVICE DETAILS</span><h1>${esc(service.name)}</h1><p>${esc(service.url)}</p></div><div class="service-actions"><a class="workspace-button secondary" href="#/services">← Services</a><button class="workspace-button primary" data-action="run-check" ${busy ? 'disabled' : ''}>↻ Run check</button></div></div>${jobNotice ? `<div class="workspace-alert service-job-notice" role="status">${esc(jobNotice)}</div>` : ''}<section class="workspace-metrics service-detail-metrics">${metric('Current status', `<span class="status-pill ${esc(status)}"><i></i>${esc(titleCase(status))}</span>`, service.monitor_enabled ? 'Monitoring enabled' : 'Monitoring paused')}${metric('Last latency', service.last_latency_ms == null ? '—' : `${Math.round(service.last_latency_ms)} ms`, 'Most recent completed check')}${metric('Consecutive failures', service.consecutive_failure_count, `Failure threshold: ${service.failure_threshold}`, service.consecutive_failure_count ? 'warning' : 'good')}${metric('Check interval', `${service.monitor_interval_seconds}s`, `Timeout: ${service.timeout_seconds}s`)}</section><section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Check history</h2><p>Latest ${serviceChecks.length} recorded checks</p></div><button class="workspace-button secondary" data-action="refresh-detail" ${busy ? 'disabled' : ''}>↻ Refresh</button></div><div class="workspace-table-wrap"><table><thead><tr><th>Result</th><th>HTTP</th><th>Latency</th><th>Details</th><th>Checked at</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+  };
   const incidentsPage = () => `
     <div class="workspace-page-heading"><div><span class="workspace-eyebrow">RESPONSE</span><h1>Incidents</h1><p>Track service interruptions across your organisation.</p></div>
       <button class="workspace-button secondary" data-action="refresh" ${busy ? 'disabled' : ''}>↻ <span>Refresh</span></button></div>
@@ -122,7 +155,7 @@ export function renderWorkspace(root, session, onSignOut) {
     page = activePage();
     const user = identity.user || {};
     const org = identity.organization || {};
-    const body = page === 'services' ? servicesPage() : page === 'incidents' ? incidentsPage() : overviewPage();
+    const body = page === 'service-detail' ? serviceDetailPage() : page === 'services' ? servicesPage() : page === 'incidents' ? incidentsPage() : overviewPage();
     root.innerHTML = `<main class="workspace-shell">
       <aside class="workspace-sidebar">
         <a class="workspace-brand" href="#/overview"><span class="workspace-brand-mark">O</span><span>OGNIVAR<small>MONITOR</small></span></a>
@@ -143,11 +176,14 @@ export function renderWorkspace(root, session, onSignOut) {
     const action = event.target.closest('[data-action]')?.dataset.action;
     if (!action) return;
     if (action === 'refresh') { if (busy) return; busy = true; await load(); busy = false; draw(); }
+    if (action === 'run-check') { await runCheck(); return; }
+    if (action === 'refresh-detail') { await loadServiceDetail(); return; }
     if (action === 'signout') { if (busy) return; busy = true; draw(); try { await onSignOut(); } finally { busy = false; } }
   }
-  const onHash = () => { page = activePage(); draw(); };
+  const onHash = () => { page = activePage(); draw(); if (page === 'service-detail') loadServiceDetail(); };
   root.addEventListener('click', handleClick);
   window.addEventListener('hashchange', onHash);
   load();
+  if (activePage() === 'service-detail') loadServiceDetail();
   return () => { disposed = true; root.removeEventListener('click', handleClick); window.removeEventListener('hashchange', onHash); };
 }
