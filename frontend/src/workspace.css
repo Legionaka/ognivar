@@ -119,3 +119,22 @@
 .oncall-section-error{margin:0 18px;padding:10px 12px;border:1px solid #65413D;border-radius:5px;color:#E8A49B;font-size:11px}
 @media(max-width:760px){.oncall-schedule-grid,.oncall-policy-grid{grid-template-columns:1fr}}
 @media(max-width:480px){.oncall-step{grid-template-columns:26px minmax(0,1fr)}.oncall-step-schedule{grid-column:2}}
+
+
+/* Remaining Figma operations and administration surfaces */
+.operations-facts { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:10px; padding:18px; }
+.operations-fact { min-width:0; padding:14px 15px; border:1px solid var(--workspace-border,#252a33); border-radius:12px; background:rgba(255,255,255,.018); }
+.operations-fact span { display:block; margin-bottom:7px; color:var(--workspace-muted,#8c96a5); font-size:11px; text-transform:uppercase; letter-spacing:.08em; }
+.operations-fact strong { display:block; color:var(--workspace-text,#e8edf4); font-size:13px; line-height:1.5; overflow-wrap:anywhere; font-weight:550; }
+.operations-empty { padding:24px; color:var(--workspace-muted,#8c96a5); text-align:center; }
+.operations-value { padding:18px; color:var(--workspace-text,#e8edf4); }
+.operations-form { display:grid; gap:15px; max-width:720px; padding:20px; }
+.operations-form label { display:grid; gap:7px; color:var(--workspace-muted,#a2acba); font-size:12px; }
+.operations-form input { width:100%; min-height:42px; border:1px solid var(--workspace-border,#303744); border-radius:9px; padding:10px 12px; background:#11151c; color:var(--workspace-text,#e8edf4); font:inherit; }
+.operations-form input:focus { outline:2px solid rgba(82,151,220,.35); border-color:#5796cf; }
+.operations-form-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.operations-form .workspace-button { justify-self:start; }
+.operations-note { margin:0; color:var(--workspace-muted,#8c96a5); font-size:12px; line-height:1.6; }
+.operations-check { display:flex !important; align-items:center; gap:10px !important; }
+.operations-check input { width:16px; min-height:16px; accent-color:#5b9cdb; }
+@media (max-width:640px) { .operations-form-grid { grid-template-columns:1fr; } .operations-facts { grid-template-columns:1fr; } }

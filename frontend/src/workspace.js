@@ -2,6 +2,7 @@ import { apiRequest, ApiError } from './api/client.js';
 import { fetchSloOverview, fetchSloDetail, renderSloList, renderSloDetail } from './slos.js';
 import { fetchIncidentDetail, acknowledgeIncident, fetchIncidentUpdates, fetchIncidentPostmortem, renderIncidentDetail } from './incidents.js';
 import { fetchOnCallCentre, retryNotificationDelivery, renderOnCallCentre } from './oncall.js';
+import { isOperationsRoute, loadOperationsPage, renderOperationsPage, submitOperationsForm } from './operations.js';
 
 const esc = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -36,6 +37,17 @@ const navItems = [
   ['incidents', 'Incidents', '◉'],
   ['slos', 'SLOs', '◎'],
   ['on-call', 'On-call', '◷'],
+  ['postmortems', 'Postmortems', '▤'],
+  ['deployments', 'Deployments', '⇧'],
+  ['notifications/webhooks', 'Webhooks', '⌁'],
+  ['notifications/deliveries', 'Deliveries', '↗'],
+  ['notifications/preferences', 'Preferences', '◉'],
+  ['status-pages', 'Status pages', '▣'],
+  ['settings/members', 'Members', '♙'],
+  ['settings/api-keys', 'API keys', '⌘'],
+  ['settings/github', 'GitHub', '⌂'],
+  ['settings/security', 'Security', '◇'],
+  ['settings/audit-log', 'Audit log', '≋'],
 ];
 
 export function renderWorkspace(root, session, onSignOut) {
@@ -49,6 +61,7 @@ export function renderWorkspace(root, session, onSignOut) {
   let slos = [], sloDetail = null, sloLoading = false, sloError = '';
   let incidentDetail = null, incidentUpdates = [], incidentPostmortem = null, incidentLoading = false, incidentError = '', incidentNotice = '';
   let onCallData = null, onCallLoading = false, onCallError = '', onCallNotice = '', busyDeliveryId = '';
+  let operationsData = null, operationsLoading = false, operationsError = '';
   let loading = true;
   let error = '';
   let busy = false;
@@ -75,6 +88,7 @@ export function renderWorkspace(root, session, onSignOut) {
 
   const activePage = () => {
     const raw = location.hash.replace(/^#\/?/, '').split('?')[0] || 'overview';
+    if (isOperationsRoute(raw)) return raw;
     if (raw.startsWith('services/') && raw.length > 8) return 'service-detail';
     if (raw.startsWith('incidents/') && raw.length > 10) return 'incident-detail';
     if (raw.startsWith('slos/') && raw.split('/').length >= 3) return 'slo-detail';
@@ -85,6 +99,14 @@ export function renderWorkspace(root, session, onSignOut) {
   const selectedSloRoute = () => { const parts = location.hash.replace(/^#\/?/, '').split('?')[0].split('/'); return parts[0] === 'slos' && parts.length >= 3 ? { serviceId: decodeURIComponent(parts[1]), sloId: decodeURIComponent(parts[2]) } : null; };
   const loadSlos = async () => { try { slos = await fetchSloOverview(token, services); sloError = ''; } catch (err) { sloError = err instanceof ApiError ? err.message : 'Could not load service level objectives.'; } if (!disposed) draw(); };
   const loadSloDetail = async () => { const route = selectedSloRoute(); if (!route) return; sloLoading = true; sloError = ''; draw(); try { const detail = await fetchSloDetail(token, route.serviceId, route.sloId); if (!disposed && selectedSloRoute()?.serviceId === route.serviceId && selectedSloRoute()?.sloId === route.sloId) sloDetail = detail; } catch (err) { if (!disposed) sloError = err instanceof ApiError ? err.message : 'Could not load SLO details.'; } finally { if (!disposed && selectedSloRoute()?.sloId === route.sloId) { sloLoading = false; draw(); } } };
+
+  const loadOperations = async () => {
+    if (!isOperationsRoute(activePage())) return;
+    operationsLoading = true; operationsError = ''; draw();
+    try { operationsData = await loadOperationsPage(token, activePage()); }
+    catch (err) { operationsError = err instanceof ApiError ? err.message : 'Could not load this operations page.'; }
+    finally { if (!disposed && isOperationsRoute(activePage())) { operationsLoading = false; draw(); } }
+  };
 
   const loadOnCall = async () => {
     onCallLoading = true; onCallError = ''; draw();
@@ -198,6 +220,7 @@ export function renderWorkspace(root, session, onSignOut) {
 
   const servicesPage = () => `
     <div class="workspace-page-heading"><div><span class="workspace-eyebrow">MONITORING</span><h1>Services</h1><p>Monitor the endpoints your organisation depends on.</p></div>
+      <a class="workspace-button primary" href="#/services/new">＋ Add service</a>
       <button class="workspace-button secondary" data-action="refresh" ${busy ? 'disabled' : ''}>↻ <span>Refresh</span></button></div>
     <section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>All services</h2><p>${services.length} service records returned by OGNIVAR</p></div></div>
       <div class="workspace-table-wrap"><table><thead><tr><th>Service</th><th>Status</th><th>Latency</th><th>Last checked</th><th>Monitoring</th></tr></thead><tbody>${serviceRows()}</tbody></table></div></section>`;
@@ -209,7 +232,7 @@ export function renderWorkspace(root, session, onSignOut) {
     if (!service) return '<div class="workspace-loading">Select a service to view its details.</div>';
     const status = service.current_status || 'unknown';
     const rows = serviceChecks.length ? serviceChecks.map((check) => `<tr><td><span class="status-pill ${esc(check.status)}"><i></i>${esc(titleCase(check.status))}</span></td><td>${check.status_code ?? '—'}</td><td>${check.latency_ms == null ? '—' : `${Math.round(check.latency_ms)} ms`}</td><td>${esc(check.error_message || '—')}</td><td>${esc(dateTime(check.created_at))}</td></tr>`).join('') : '<tr><td colspan="5" class="empty-cell">No check history has been recorded for this service.</td></tr>';
-    return `<div class="workspace-page-heading"><div><span class="workspace-eyebrow">SERVICE DETAILS</span><h1>${esc(service.name)}</h1><p>${esc(service.url)}</p></div><div class="service-actions"><a class="workspace-button secondary" href="#/services">← Services</a><button class="workspace-button primary" data-action="run-check" ${busy ? 'disabled' : ''}>↻ Run check</button></div></div>${jobNotice ? `<div class="workspace-alert service-job-notice" role="status">${esc(jobNotice)}</div>` : ''}<section class="workspace-metrics service-detail-metrics">${metric('Current status', `<span class="status-pill ${esc(status)}"><i></i>${esc(titleCase(status))}</span>`, service.monitor_enabled ? 'Monitoring enabled' : 'Monitoring paused')}${metric('Last latency', service.last_latency_ms == null ? '—' : `${Math.round(service.last_latency_ms)} ms`, 'Most recent completed check')}${metric('Consecutive failures', service.consecutive_failure_count, `Failure threshold: ${service.failure_threshold}`, service.consecutive_failure_count ? 'warning' : 'good')}${metric('Check interval', `${service.monitor_interval_seconds}s`, `Timeout: ${service.timeout_seconds}s`)}</section><section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Check history</h2><p>Latest ${serviceChecks.length} recorded checks</p></div><button class="workspace-button secondary" data-action="refresh-detail" ${busy ? 'disabled' : ''}>↻ Refresh</button></div><div class="workspace-table-wrap"><table><thead><tr><th>Result</th><th>HTTP</th><th>Latency</th><th>Details</th><th>Checked at</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+    return `<div class="workspace-page-heading"><div><span class="workspace-eyebrow">SERVICE DETAILS</span><h1>${esc(service.name)}</h1><p>${esc(service.url)}</p></div><div class="service-actions"><a class="workspace-button secondary" href="#/services">← Services</a><a class="workspace-button secondary" href="#/services/${encodeURIComponent(service.id)}/telemetry">Telemetry</a><a class="workspace-button secondary" href="#/services/${encodeURIComponent(service.id)}/slos">SLOs</a><a class="workspace-button secondary" href="#/services/${encodeURIComponent(service.id)}/escalation">Escalation</a><a class="workspace-button secondary" href="#/services/${encodeURIComponent(service.id)}/settings">Settings</a><button class="workspace-button primary" data-action="run-check" ${busy ? 'disabled' : ''}>↻ Run check</button></div></div>${jobNotice ? `<div class="workspace-alert service-job-notice" role="status">${esc(jobNotice)}</div>` : ''}<section class="workspace-metrics service-detail-metrics">${metric('Current status', `<span class="status-pill ${esc(status)}"><i></i>${esc(titleCase(status))}</span>`, service.monitor_enabled ? 'Monitoring enabled' : 'Monitoring paused')}${metric('Last latency', service.last_latency_ms == null ? '—' : `${Math.round(service.last_latency_ms)} ms`, 'Most recent completed check')}${metric('Consecutive failures', service.consecutive_failure_count, `Failure threshold: ${service.failure_threshold}`, service.consecutive_failure_count ? 'warning' : 'good')}${metric('Check interval', `${service.monitor_interval_seconds}s`, `Timeout: ${service.timeout_seconds}s`)}</section><section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Check history</h2><p>Latest ${serviceChecks.length} recorded checks</p></div><button class="workspace-button secondary" data-action="refresh-detail" ${busy ? 'disabled' : ''}>↻ Refresh</button></div><div class="workspace-table-wrap"><table><thead><tr><th>Result</th><th>HTTP</th><th>Latency</th><th>Details</th><th>Checked at</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
   };
   const incidentsPage = () => `
     <div class="workspace-page-heading"><div><span class="workspace-eyebrow">RESPONSE</span><h1>Incidents</h1><p>Track service interruptions across your organisation.</p></div>
@@ -222,7 +245,7 @@ export function renderWorkspace(root, session, onSignOut) {
     page = activePage();
     const user = identity.user || {};
     const org = identity.organization || {};
-    const body = page === 'on-call' ? (onCallLoading ? '<div class="workspace-loading" role="status">Loading on-call operations…</div>' : renderOnCallCentre(onCallData, onCallError, busyDeliveryId, ['owner', 'admin'].includes(identity.role))) : page === 'incident-detail' ? (incidentLoading ? '<div class="workspace-loading" role="status">Loading incident response…</div>' : renderIncidentDetail(incidentDetail, services.find((item) => item.id === incidentDetail?.service_id)?.name, incidentUpdates, incidentPostmortem, incidentError)) : page === 'service-detail' ? serviceDetailPage() : page === 'slo-detail' ? (sloLoading ? '<div class=\"workspace-loading\" role=\"status\">Loading SLO performance…</div>' : renderSloDetail(sloDetail, sloError)) : page === 'slos' ? renderSloList(slos, sloError) : page === 'services' ? servicesPage() : page === 'incidents' ? incidentsPage() : overviewPage();
+    const body = isOperationsRoute(page) ? (operationsLoading ? '<div class="workspace-loading" role="status">Loading live operations data…</div>' : renderOperationsPage(operationsData, operationsError)) : page === 'on-call' ? (onCallLoading ? '<div class="workspace-loading" role="status">Loading on-call operations…</div>' : renderOnCallCentre(onCallData, onCallError, busyDeliveryId, ['owner', 'admin'].includes(identity.role))) : page === 'incident-detail' ? (incidentLoading ? '<div class="workspace-loading" role="status">Loading incident response…</div>' : renderIncidentDetail(incidentDetail, services.find((item) => item.id === incidentDetail?.service_id)?.name, incidentUpdates, incidentPostmortem, incidentError)) : page === 'service-detail' ? serviceDetailPage() : page === 'slo-detail' ? (sloLoading ? '<div class=\"workspace-loading\" role=\"status\">Loading SLO performance…</div>' : renderSloDetail(sloDetail, sloError)) : page === 'slos' ? renderSloList(slos, sloError) : page === 'services' ? servicesPage() : page === 'incidents' ? incidentsPage() : overviewPage();
     root.innerHTML = `<main class="workspace-shell">
       <aside class="workspace-sidebar">
         <a class="workspace-brand" href="#/overview"><span class="workspace-brand-mark">O</span><span>OGNIVAR<small>MONITOR</small></span></a>
@@ -244,7 +267,7 @@ export function renderWorkspace(root, session, onSignOut) {
   async function handleClick(event) {
     const action = event.target.closest('[data-action]')?.dataset.action;
     if (!action) return;
-    if (action === 'refresh') { if (busy) return; busy = true; await load(); busy = false; draw(); }
+    if (action === 'refresh') { if (busy) return; busy = true; await load(); if (isOperationsRoute(page)) await loadOperations(); busy = false; draw(); }
     if (action === 'run-check') { await runCheck(); return; }
     if (action === 'refresh-detail') { await loadServiceDetail(); return; }
     if (action === 'acknowledge-incident') { await acknowledgeSelectedIncident(); return; }
@@ -254,10 +277,14 @@ export function renderWorkspace(root, session, onSignOut) {
     if (action === 'retry-delivery') { await retryDelivery(event.target.closest('[data-delivery-id]')?.dataset.deliveryId); return; }
     if (action === 'signout') { if (busy) return; busy = true; draw(); try { await onSignOut(); } finally { busy = false; } }
   }
-  const onHash = () => { page = activePage(); draw(); if (page === 'incident-detail') loadIncidentDetail(); if (page === 'service-detail') loadServiceDetail(); if (page === 'slos') loadSlos(); if (page === 'slo-detail') loadSloDetail(); if (page === 'on-call') loadOnCall(); };
+  const onHash = () => { page = activePage(); draw(); if (isOperationsRoute(page)) loadOperations(); if (page === 'incident-detail') loadIncidentDetail(); if (page === 'service-detail') loadServiceDetail(); if (page === 'slos') loadSlos(); if (page === 'slo-detail') loadSloDetail(); if (page === 'on-call') loadOnCall(); };
+  const onSubmit = async (event) => { if (await submitOperationsForm(event, token)) await loadOperations(); };
+  const onOperationsUpdated = () => loadOperations();
   root.addEventListener('click', handleClick);
+  root.addEventListener('submit', onSubmit);
   window.addEventListener('hashchange', onHash);
-  load().then(() => { if (activePage() === 'incident-detail') loadIncidentDetail(); if (activePage() === 'slos') loadSlos(); if (activePage() === 'slo-detail') loadSloDetail(); if (activePage() === 'on-call') loadOnCall(); });
+  window.addEventListener('ognivar:operations-updated', onOperationsUpdated);
+  load().then(() => { if (isOperationsRoute(activePage())) loadOperations(); if (activePage() === 'incident-detail') loadIncidentDetail(); if (activePage() === 'slos') loadSlos(); if (activePage() === 'slo-detail') loadSloDetail(); if (activePage() === 'on-call') loadOnCall(); });
   if (activePage() === 'service-detail') loadServiceDetail();
-  return () => { disposed = true; root.removeEventListener('click', handleClick); window.removeEventListener('hashchange', onHash); };
+  return () => { disposed = true; root.removeEventListener('click', handleClick); root.removeEventListener('submit', onSubmit); window.removeEventListener('hashchange', onHash); window.removeEventListener('ognivar:operations-updated', onOperationsUpdated); };
 }
