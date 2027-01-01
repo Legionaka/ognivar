@@ -17,7 +17,7 @@ The Figma source contains 33 screen routes. The code layer is a visual/prototype
 | 7 | `/accept-invitation` | Live invitation acceptance |
 | 8 | `/overview` | Authenticated live reliability overview |
 | 9 | `/services` | Authenticated live services list |
-| 10 | `/services/:id/settings` | Authenticated service inspection |
+| 10 | `/services/new`, `/services/:id/settings` | Live service creation and authenticated service settings inspection |
 | 11 | `/services/:id` | Authenticated service detail and check history |
 | 12 | `/services/:id/telemetry` | Authenticated telemetry inspection |
 | 13 | `/services/:id/slos` | Authenticated service SLO list |
