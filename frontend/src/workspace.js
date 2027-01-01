@@ -3,7 +3,7 @@ import { fetchSloOverview, fetchSloDetail, renderSloList, renderSloDetail } from
 import { fetchIncidentDetail, acknowledgeIncident, fetchIncidentUpdates, fetchIncidentPostmortem, renderIncidentDetail } from './incidents.js';
 import { fetchOnCallCentre, retryNotificationDelivery, renderOnCallCentre } from './oncall.js';
 import { isOperationsRoute, loadOperationsPage, renderOperationsPage, submitOperationsForm } from './operations.js';
-import { canAccessWorkspaceRoute } from './permissions.js';
+import { canAccessWorkspaceRoute, hasRoleScope } from './permissions.js';
 
 const esc = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -255,7 +255,7 @@ export function renderWorkspace(root, session, onSignOut) {
 
   const servicesPage = () => `
     <div class="workspace-page-heading"><div><span class="workspace-eyebrow">MONITORING</span><h1>Services</h1><p>Monitor the endpoints your organisation depends on.</p></div>
-      <a class="workspace-button primary" href="#/services/new">＋ Add service</a>
+      ${hasRoleScope(identity.role, 'monitor:write') ? '<a class="workspace-button primary" href="#/services/new">＋ Add service</a>' : ''}
       <button class="workspace-button secondary" data-action="refresh" ${busy ? 'disabled' : ''}>↻ <span>Refresh</span></button></div>
     <section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>All services</h2><p>${services.length} service records returned by OGNIVAR</p></div></div>
       <div class="workspace-table-wrap"><table><thead><tr><th>Service</th><th>Status</th><th>Latency</th><th>Last checked</th><th>Monitoring</th></tr></thead><tbody>${serviceRows()}</tbody></table></div></section>`;
@@ -280,7 +280,7 @@ export function renderWorkspace(root, session, onSignOut) {
     page = activePage();
     const user = identity.user || {};
     const org = identity.organization || {};
-    const body = page === 'forbidden' ? '<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Access restricted</h2><p>Your organisation role does not have permission to view this page. Contact an Owner or Admin if you need access.</p></div><a class="workspace-button secondary" href="#/overview">Return to overview</a></div></section>' : isOperationsRoute(page) ? (operationsLoading ? '<div class="workspace-loading" role="status">Loading live operations data…</div>' : renderOperationsPage(operationsData, operationsError, identity.role)) : page === 'on-call' ? (onCallLoading ? '<div class="workspace-loading" role="status">Loading on-call operations…</div>' : renderOnCallCentre(onCallData, onCallError, busyDeliveryId, ['owner', 'admin'].includes(identity.role))) : page === 'incident-detail' ? (incidentLoading ? '<div class="workspace-loading" role="status">Loading incident response…</div>' : renderIncidentDetail(incidentDetail, services.find((item) => item.id === incidentDetail?.service_id)?.name, incidentUpdates, incidentPostmortem, incidentError)) : page === 'service-detail' ? serviceDetailPage() : page === 'slo-detail' ? (sloLoading ? '<div class=\"workspace-loading\" role=\"status\">Loading SLO performance…</div>' : renderSloDetail(sloDetail, sloError)) : page === 'slos' ? renderSloList(slos, sloError) : page === 'services' ? servicesPage() : page === 'incidents' ? incidentsPage() : overviewPage();
+    const body = page === 'forbidden' ? '<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Access restricted</h2><p>Your organisation role does not have permission to view this page. Contact an Owner or Admin if you need access.</p></div><a class="workspace-button secondary" href="#/overview">Return to overview</a></div></section>' : isOperationsRoute(page) ? (operationsLoading ? '<div class="workspace-loading" role="status">Loading live operations data…</div>' : renderOperationsPage(operationsData, operationsError, identity.role)) : page === 'on-call' ? (onCallLoading ? '<div class="workspace-loading" role="status">Loading on-call operations…</div>' : renderOnCallCentre(onCallData, onCallError, busyDeliveryId, ['owner', 'admin'].includes(identity.role))) : page === 'incident-detail' ? (incidentLoading ? '<div class="workspace-loading" role="status">Loading incident response…</div>' : renderIncidentDetail(incidentDetail, services.find((item) => item.id === incidentDetail?.service_id)?.name, incidentUpdates, incidentPostmortem, incidentError, hasRoleScope(identity.role, 'monitor:write'))) : page === 'service-detail' ? serviceDetailPage() : page === 'slo-detail' ? (sloLoading ? '<div class=\"workspace-loading\" role=\"status\">Loading SLO performance…</div>' : renderSloDetail(sloDetail, sloError)) : page === 'slos' ? renderSloList(slos, sloError) : page === 'services' ? servicesPage() : page === 'incidents' ? incidentsPage() : overviewPage();
     root.innerHTML = `<main class="workspace-shell">
       <aside class="workspace-sidebar">
         <a class="workspace-brand" href="#/overview"><span class="workspace-brand-mark">O</span><span>OGNIVAR<small>MONITOR</small></span></a>
