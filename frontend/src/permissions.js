@@ -22,14 +22,13 @@ export function canAccessWorkspaceRoute(path, role) {
     return role === 'owner' || role === 'admin';
   }
   if (normalized === 'notifications/preferences' || normalized === 'settings/security') return true;
+  if (normalized === 'services/new') return hasRoleScope(role, 'monitor:write');
+  if (normalized === 'postmortems/new') return hasRoleScope(role, 'monitor:write');
   if (normalized === 'overview') return hasRoleScope(role, 'monitor:read') && hasRoleScope(role, 'slos:read');
   if (normalized === 'services' || normalized === 'incidents' || normalized.startsWith('incidents/') || normalized.startsWith('postmortems/')) {
-    if (normalized === 'postmortems/new') return hasRoleScope(role, 'monitor:write');
     return hasRoleScope(role, 'monitor:read');
   }
   if (normalized === 'postmortems') return hasRoleScope(role, 'monitor:read');
-  if (normalized === 'services/new') return hasRoleScope(role, 'monitor:write');
-
   let match = normalized.match(/^services\/[^/]+\/(telemetry|escalation|slos)$/);
   if (match) {
     return hasRoleScope(role, match[1] === 'telemetry' ? 'telemetry:read' : match[1] === 'escalation' ? 'oncall:read' : 'slos:read');
