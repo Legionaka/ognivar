@@ -28,7 +28,7 @@ test('add-service page is available without fabricated API data', async () => {
 });
 
 test('admins cannot select an Owner/Admin invitation role', async () => {
-  const page = await loadOperationsPage('token', 'settings/members');
+  const page = { path: 'settings/members', title: 'Members', description: 'Access', data: [], create: 'invitation' };
   const html = renderOperationsPage(page, '', 'admin');
   assert.match(html, /<option value="member">Member<\/option>/);
   assert.match(html, /<option value="viewer">Viewer<\/option>/);
@@ -36,7 +36,7 @@ test('admins cannot select an Owner/Admin invitation role', async () => {
 });
 
 test('owners can invite admins but cannot create another owner through the UI', async () => {
-  const page = await loadOperationsPage('token', 'settings/members');
+  const page = { path: 'settings/members', title: 'Members', description: 'Access', data: [], create: 'invitation' };
   const html = renderOperationsPage(page, '', 'owner');
   assert.match(html, /<option value="admin">Admin<\/option>/);
   assert.doesNotMatch(html, /<option value="owner">Owner<\/option>/);
