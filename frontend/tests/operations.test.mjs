@@ -27,6 +27,29 @@ test('add-service page is available without fabricated API data', async () => {
   assert.match(renderOperationsPage(page), /Create service/);
 });
 
+test('viewer can inspect a postmortem but does not receive write controls', () => {
+  const page = {
+    path: 'postmortems/pm-1', title: 'Postmortem detail', description: 'Review',
+    data: [['Postmortem', { id: 'pm-1', status: 'draft', title: 'Incident review', actions: [] }]],
+  };
+  const html = renderOperationsPage(page, '', 'viewer');
+  assert.match(html, /Incident review/);
+  assert.doesNotMatch(html, /data-operation-form="postmortem-edit"/);
+  assert.doesNotMatch(html, /data-operation-form="postmortem-action"/);
+  assert.doesNotMatch(html, /data-operation-form="postmortem-publish"/);
+});
+
+test('member can edit a draft postmortem within monitor write permissions', () => {
+  const page = {
+    path: 'postmortems/pm-1', title: 'Postmortem detail', description: 'Review',
+    data: [['Postmortem', { id: 'pm-1', status: 'draft', title: 'Incident review', actions: [] }]],
+  };
+  const html = renderOperationsPage(page, '', 'member');
+  assert.match(html, /data-operation-form="postmortem-edit"/);
+  assert.match(html, /data-operation-form="postmortem-action"/);
+  assert.match(html, /data-operation-form="postmortem-publish"/);
+});
+
 test('operations renderer escapes API values before inserting them into the page', () => {
   const page = {
     path: 'postmortems',
