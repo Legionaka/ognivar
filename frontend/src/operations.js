@@ -14,7 +14,7 @@ const route = (path) => {
   if (path === 'notifications/preferences') return { title:'Notification preferences', description:'Your personal notification routing preferences.', requests:[['Preferences','/notification-preferences/me']], create:'preferences' };
   if (path === 'status-pages') return { title:'Status pages', description:'Manage public status pages for selected services.', requests:[['Status pages','/status-pages']], create:'status-page' };
   if (path.startsWith('status/')) return { title:'Public status page', description:'Public service health and incident information.', requests:[['Public status','/public/status-pages/'+encodeURIComponent(path.split('/')[1])+'?window=24h']] };
-  if (path === 'settings/members') return { title:'Members and invitations', description:'Organisation access and pending invitations.', requests:[['Members','/members'],['Invitations','/invitations']] };
+  if (path === 'settings/members') return { title:'Members and invitations', description:'Organisation access and pending invitations.', requests:[['Members','/members'],['Invitations','/invitations']], create:'invitation' };
   if (path === 'settings/api-keys') return { title:'API keys', description:'Scoped credentials for services and automation.', requests:[['API keys','/api-keys']], create:'api-key' };
   if (path === 'settings/github') return { title:'GitHub integrations', description:'Repository connections and deployment events.', requests:[['Integrations','/github-integrations']], create:'github' };
   if (path === 'settings/security') return { title:'Account security', description:'Two-factor authentication and recovery options.', requests:[['MFA status','/auth/mfa/status']] };
@@ -50,17 +50,17 @@ export async function loadOperationsPage(token, path) {
   return { path, title:config.title, description:config.description, create:config.create || null, data:results };
 }
 
-function scalarTable(items) {
+function scalarTable(items, path = '') {
   if (!Array.isArray(items)) return null;
   if (!items.length) return '<div class="operations-empty">No records returned by the API.</div>';
   const rows = items.map((item) => item && typeof item === 'object' ? item : { value:item });
   const preferred = ['name','title','slug','status','enabled','current_status','service_name','repository','key_prefix','scopes','created_at','updated_at','last_used_at','started_at','completed_at','published_at','url','id'];
   const keys = [...new Set([...preferred.filter((k)=>rows.some((r)=>k in r)), ...rows.flatMap((r)=>Object.keys(r))])].slice(0,7);
-  return '<div class="workspace-table-wrap"><table><thead><tr>'+keys.map((k)=>'<th>'+esc(title(k))+'</th>').join('')+'</tr></thead><tbody>'+rows.map((r)=>'<tr>'+keys.map((k)=>'<td>'+esc(k.endsWith('_at') ? date(r[k]) : val(r[k]))+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+  return '<div class="workspace-table-wrap"><table><thead><tr>'+keys.map((k)=>'<th>'+esc(title(k))+'</th>').join('')+'</tr></thead><tbody>'+rows.map((r)=>'<tr>'+keys.map((k)=>{ const raw=esc(k.endsWith('_at') ? date(r[k]) : val(r[k])); if(k==='slug' && path==='status-pages') return '<td><a href="#/status/'+encodeURIComponent(r[k])+'">'+raw+' ↗</a></td>'; if(k==='id' && path==='postmortems') return '<td><a href="#/postmortems/'+encodeURIComponent(r[k])+'">'+raw+'</a></td>'; if(k==='id' && path==='deployments') return '<td><a href="#/deployments/'+encodeURIComponent(r[k])+'">'+raw+'</a></td>'; return '<td>'+raw+'</td>'; }).join('')+'</tr>').join('')+'</tbody></table></div>';
 }
 
-function objectView(value) {
-  if (Array.isArray(value)) return scalarTable(value);
+function objectView(value, resultPath = '') {
+  if (Array.isArray(value)) return scalarTable(value, resultPath);
   if (!value || typeof value !== 'object') return '<p class="operations-value">'+esc(val(value))+'</p>';
   const entries = Object.entries(value);
   return '<div class="operations-facts">'+entries.map(([k,v])=>'<div class="operations-fact"><span>'+esc(title(k))+'</span><strong>'+esc(k.endsWith('_at') ? date(v) : val(v))+'</strong></div>').join('')+'</div>';
@@ -72,6 +72,7 @@ function createForm(kind) {
   if (kind === 'api-key') return '<form class="operations-form" data-operation-form="api-key"><label>Key name<input name="name" required minlength="2" maxlength="120"></label><p class="operations-note">The API issues the key using only scopes your current credential is permitted to grant. The full key is shown once.</p><button class="workspace-button primary" type="submit">Create API key</button></form>';
   if (kind === 'webhook') return '<form class="operations-form" data-operation-form="webhook"><label>Endpoint name<input name="name" required minlength="2" maxlength="120"></label><label>HTTPS destination URL<input name="url" type="url" required placeholder="https://example.com/ognivar-events"></label><label>Event types (comma separated)<input name="event_types" value="incident.opened,incident.acknowledged,incident.resolved"></label><button class="workspace-button primary" type="submit">Create webhook</button></form>';
   if (kind === 'github') return '<form class="operations-form" data-operation-form="github"><label>Service ID<input name="service_id" required></label><label>Repository (owner/name)<input name="repository" required pattern="[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"></label><button class="workspace-button primary" type="submit">Connect repository</button></form>';
+  if (kind === 'invitation') return '<form class="operations-form" data-operation-form="invitation"><label>Email address<input name="email" type="email" required></label><label>Role<select name="role"><option value="member">Member</option><option value="admin">Admin</option><option value="viewer">Viewer</option></select></label><button class="workspace-button primary" type="submit">Create invitation</button></form>';
   if (kind === 'preferences') return '<form class="operations-form" data-operation-form="preferences"><label class="operations-check"><input name="incident_notifications_enabled" type="checkbox"> Email incident notifications</label><label class="operations-check"><input name="slo_alert_notifications_enabled" type="checkbox"> Email SLO alert notifications</label><p class="operations-note">Email delivery must be configured by the operator before enabling either option.</p><button class="workspace-button primary" type="submit">Save preferences</button></form>';
   return '';
 }
@@ -81,7 +82,7 @@ export function renderOperationsPage(result, error = '') {
   if (!result) return '<div class="workspace-loading">This page is not available.</div>';
   if (result.path === 'services/new') return '<div class="workspace-page-heading"><div><span class="workspace-eyebrow">MONITORING</span><h1>Add service</h1><p>'+esc(result.description)+'</p></div><a class="workspace-button secondary" href="#/services">← Services</a></div><section class="workspace-panel"><div class="workspace-panel-heading"><h2>Service configuration</h2></div>'+createForm('service')+'</section>';
   const config = route(result.path);
-  let body = result.data.map(([label, value])=>'<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>'+esc(label)+'</h2><p>Live data from OGNIVAR API</p></div></div>'+objectView(value)+'</section>').join('');
+  let body = result.data.map(([label, value])=>'<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>'+esc(label)+'</h2><p>Live data from OGNIVAR API</p></div></div>'+objectView(value, result.path)+'</section>').join('');
   if (result.create) body += '<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>'+(result.create === 'preferences' ? 'Update preferences' : 'Create')+'</h2><p>Changes are submitted to the authenticated API.</p></div></div>'+createForm(result.create)+'</section>';
   if (result.path === 'notifications/preferences' && result.data?.[0]?.[1]) { const pref=result.data[0][1]; body=body.replace('name="incident_notifications_enabled" type="checkbox"','name="incident_notifications_enabled" type="checkbox" '+(pref.incident_notifications_enabled?'checked':'' )).replace('name="slo_alert_notifications_enabled" type="checkbox"','name="slo_alert_notifications_enabled" type="checkbox" '+(pref.slo_alert_notifications_enabled?'checked':'')); }\n  if (result.path === 'notifications/preferences' && result.data?.[0]?.[1]) { const pref=result.data[0][1]; body=body.replace('name="incident_notifications_enabled" type="checkbox"','name="incident_notifications_enabled" type="checkbox" '+(pref.incident_notifications_enabled?'checked':'' )).replace('name="slo_alert_notifications_enabled" type="checkbox"','name="slo_alert_notifications_enabled" type="checkbox" '+(pref.slo_alert_notifications_enabled?'checked':'')); }
   return '<div class="workspace-page-heading"><div><span class="workspace-eyebrow">ORGANISATION</span><h1>'+esc(result.title)+'</h1><p>'+esc(result.description)+'</p></div><button class="workspace-button secondary" data-action="refresh">↻ Refresh</button></div>'+body;
@@ -111,7 +112,7 @@ export async function submitOperationsForm(event, token) {
   } else return false;
   try {
     const result = await apiRequest(path, { token, method, body });
-    if (kind === 'api-key') {
+    if (kind === 'invitation' && result?.token) window.alert('Copy this invitation token and send it securely:\\n\\n'+result.token);\n    if (kind === 'api-key') {
       const key = result?.key || '';
       window.alert(key ? 'Copy this API key now. It will not be shown again:\n\n'+key : 'API key created. The full key is only returned once.');
     } else if (kind === 'webhook') {
