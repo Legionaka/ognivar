@@ -29,6 +29,27 @@ test('on-call centre reads schedules, service escalation policies and delivery h
   for (const call of calls) assert.equal(call.options.headers.get('Authorization'), 'Bearer token');
 });
 
+test('member and viewer on-call reads skip notification endpoints they are not authorised to access', async () => {
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push(url);
+    if (url.includes('/notification-deliveries')) return new Response(JSON.stringify({ detail: 'Forbidden' }), { status: 403, headers: { 'content-type': 'application/json' } });
+    if (url.includes('/on-call/schedules')) return new Response('[]', { status: 200 });
+    if (url.includes('/escalation-policy')) return new Response(JSON.stringify({ detail: 'Not found' }), { status: 404, headers: { 'content-type': 'application/json' } });
+    return new Response('[]', { status: 200 });
+  };
+  const result = await fetchOnCallCentre('token', [{ id: 'svc-1', name: 'API' }], { includeDeliveryHealth: false });
+  assert.deepEqual(result.schedules, []);
+  assert.equal(result.deliverySummary, null);
+  assert.equal(result.deliveries.length, 0);
+  assert.equal(calls.some((url) => url.includes('/notification-deliveries')), false);
+  const html = renderOnCallCentre(result);
+  assert.match(html, /On-call rotations/);
+  assert.match(html, /Escalation policies/);
+  assert.doesNotMatch(html, /Notification delivery/);
+  assert.doesNotMatch(html, /Dead deliveries/);
+});
+
 test('dead notification delivery retry uses the existing management endpoint', async () => {
   let captured;
   globalThis.fetch = async (url, options) => {
