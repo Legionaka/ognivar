@@ -124,6 +124,13 @@ function verifyView(params) {
   });
 }
 
+function setupView() {
+  shell('Workspace setup', 'First-owner provisioning is handled securely by an OGNIVAR operator.', `
+    <div class="status-panel"><span class="status-icon">i</span><p>This browser application never receives the owner-bootstrap credential. Ask your system operator to provision the first organisation owner. Once your account is ready, sign in with your organisation slug and account credentials.</p></div>
+    <p class="form-foot"><a href="#/sign-in" data-nav="sign-in">Back to sign in</a></p>
+  `);
+}
+
 function invitationView(params) {
   shell('Accept invitation', 'Complete your account setup to join your organisation.', `
     <form data-form="invitation" data-token="${esc(params.get('token') || '')}">
@@ -219,6 +226,7 @@ function render() {
   if (path === 'reset-password') return resetView(params);
   if (path === 'verify-email') return verifyView(params);
   if (path === 'accept-invitation') return invitationView(params);
+  if (path === 'setup') return setupView();
   signInView();
 }
 
