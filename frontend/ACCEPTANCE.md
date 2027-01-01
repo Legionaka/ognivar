@@ -10,7 +10,7 @@ The Figma source contains 33 screen routes. The code layer is a visual/prototype
 |---:|---|---|
 | 1 | `/sign-in` | Live authentication form |
 | 2 | `/sign-in/two-factor` | Alias to the in-memory MFA challenge view |
-| 3 | `/setup` | Intentionally unavailable in the browser: owner bootstrap requires a server-side bootstrap secret |
+| 3 | `/setup` | Safe setup information page; directs first-owner provisioning to the operator without exposing bootstrap credentials |
 | 4 | `/forgot-password` | Live password-reset request |
 | 5 | `/reset-password` | Live password-reset confirmation |
 | 6 | `/verify-email` | Live email verification |
@@ -44,7 +44,7 @@ The Figma source contains 33 screen routes. The code layer is a visual/prototype
 
 ## Known acceptance boundaries
 
-- Screen 3 must not expose the owner-bootstrap secret or call the bootstrap endpoint directly from browser code. First-run owner provisioning remains an operator/server-side task.
+- Screen 3 deliberately provides operator guidance only. It must not expose the owner-bootstrap secret or call the bootstrap endpoint directly from browser code.
 - Some operations screens are live API inspection views, not full CRUD editors for every backend field. The UI must not imply that an unavailable edit action exists.
 - Existing frontend CI runs Node unit/contract tests and a Vite production build. It does not currently execute the Figma code layer's Playwright browser suite. Do not count prototype-only browser tests as production application coverage.
 
