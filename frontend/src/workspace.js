@@ -77,7 +77,7 @@ export function renderWorkspace(root, session, onSignOut) {
     if (raw.startsWith('slos/') && raw.split('/').length >= 3) return 'slo-detail';
     return ['overview', 'services', 'incidents', 'slos'].includes(raw) ? raw : 'overview';
   };
-  const selectedIncidentId = () => { const raw = location.hash.replace(/^#\\/?/, '').split('?')[0]; return raw.startsWith('incidents/') ? decodeURIComponent(raw.slice(10)) : null; };
+  const selectedIncidentId = () => { const hash = location.hash; const raw = (hash.startsWith('#/') ? hash.slice(2) : hash.replace(/^#/, '')).split('?')[0]; return raw.startsWith('incidents/') ? decodeURIComponent(raw.slice(10)) : null; };
   const selectedServiceId = () => { const raw = location.hash.replace(/^#\/?/, '').split('?')[0]; return raw.startsWith('services/') ? decodeURIComponent(raw.slice(9)) : null; };
   const selectedSloRoute = () => { const parts = location.hash.replace(/^#\/?/, '').split('?')[0].split('/'); return parts[0] === 'slos' && parts.length >= 3 ? { serviceId: decodeURIComponent(parts[1]), sloId: decodeURIComponent(parts[2]) } : null; };
   const loadSlos = async () => { try { slos = await fetchSloOverview(token, services); sloError = ''; } catch (err) { sloError = err instanceof ApiError ? err.message : 'Could not load service level objectives.'; } if (!disposed) draw(); };
