@@ -3,6 +3,7 @@ import { fetchSloOverview, fetchSloDetail, renderSloList, renderSloDetail } from
 import { fetchIncidentDetail, acknowledgeIncident, fetchIncidentUpdates, fetchIncidentPostmortem, renderIncidentDetail } from './incidents.js';
 import { fetchOnCallCentre, retryNotificationDelivery, renderOnCallCentre } from './oncall.js';
 import { isOperationsRoute, loadOperationsPage, renderOperationsPage, submitOperationsForm } from './operations.js';
+import { canAccessWorkspaceRoute } from './permissions.js';
 
 const esc = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -103,9 +104,10 @@ export function renderWorkspace(root, session, onSignOut) {
     }
   };
 
+  const activePath = () => location.hash.replace(/^#\/?/, '').split('?')[0] || 'overview';
   const activePage = () => {
-    const raw = location.hash.replace(/^#\/?/, '').split('?')[0] || 'overview';
-    return resolveWorkspacePage(raw);
+    const raw = activePath();
+    return canAccessWorkspaceRoute(raw, identity.role) ? resolveWorkspacePage(raw) : 'forbidden';
   };
   const selectedIncidentId = () => { const hash = location.hash; const raw = (hash.startsWith('#/') ? hash.slice(2) : hash.replace(/^#/, '')).split('?')[0]; return raw.startsWith('incidents/') ? decodeURIComponent(raw.slice(10)) : null; };
   const selectedServiceId = () => { const raw = location.hash.replace(/^#\/?/, '').split('?')[0]; return raw.startsWith('services/') ? decodeURIComponent(raw.slice(9)) : null; };
@@ -207,8 +209,8 @@ export function renderWorkspace(root, session, onSignOut) {
     } catch (err) { jobNotice = err instanceof ApiError ? err.message : 'Could not run a manual check.'; }
     finally { busy = false; if (!disposed) draw(); }
   };
-  const nav = () => navItems.map(([key, label, icon]) => `
-    <a class="workspace-nav-link ${(page === key || (page === 'incident-detail' && key === 'incidents') || (page === 'on-call' && key === 'on-call')) ? 'active' : ''}" href="#/${key}" ${page === key ? 'aria-current="page"' : ''}>
+  const nav = () => navItems.filter(([key]) => canAccessWorkspaceRoute(key, identity.role)).map(([key, label, icon]) => `
+    <a class="workspace-nav-link ${(page === key || (page === 'incident-detail' && key === 'incidents')) ? 'active' : ''}" href="#/${key}" ${page === key ? 'aria-current="page"' : ''}>
       <span class="workspace-nav-icon" aria-hidden="true">${icon}</span><span>${label}</span>
       ${key === 'incidents' && overview?.incidents?.active_total ? `<span class="nav-count">${overview.incidents.active_total}</span>` : ''}
     </a>`).join('');
@@ -278,7 +280,7 @@ export function renderWorkspace(root, session, onSignOut) {
     page = activePage();
     const user = identity.user || {};
     const org = identity.organization || {};
-    const body = isOperationsRoute(page) ? (operationsLoading ? '<div class="workspace-loading" role="status">Loading live operations data…</div>' : renderOperationsPage(operationsData, operationsError)) : page === 'on-call' ? (onCallLoading ? '<div class="workspace-loading" role="status">Loading on-call operations…</div>' : renderOnCallCentre(onCallData, onCallError, busyDeliveryId, ['owner', 'admin'].includes(identity.role))) : page === 'incident-detail' ? (incidentLoading ? '<div class="workspace-loading" role="status">Loading incident response…</div>' : renderIncidentDetail(incidentDetail, services.find((item) => item.id === incidentDetail?.service_id)?.name, incidentUpdates, incidentPostmortem, incidentError)) : page === 'service-detail' ? serviceDetailPage() : page === 'slo-detail' ? (sloLoading ? '<div class=\"workspace-loading\" role=\"status\">Loading SLO performance…</div>' : renderSloDetail(sloDetail, sloError)) : page === 'slos' ? renderSloList(slos, sloError) : page === 'services' ? servicesPage() : page === 'incidents' ? incidentsPage() : overviewPage();
+    const body = page === 'forbidden' ? '<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Access restricted</h2><p>Your organisation role does not have permission to view this page. Contact an Owner or Admin if you need access.</p></div><a class="workspace-button secondary" href="#/overview">Return to overview</a></div></section>' : isOperationsRoute(page) ? (operationsLoading ? '<div class="workspace-loading" role="status">Loading live operations data…</div>' : renderOperationsPage(operationsData, operationsError, identity.role)) : page === 'on-call' ? (onCallLoading ? '<div class="workspace-loading" role="status">Loading on-call operations…</div>' : renderOnCallCentre(onCallData, onCallError, busyDeliveryId, ['owner', 'admin'].includes(identity.role))) : page === 'incident-detail' ? (incidentLoading ? '<div class="workspace-loading" role="status">Loading incident response…</div>' : renderIncidentDetail(incidentDetail, services.find((item) => item.id === incidentDetail?.service_id)?.name, incidentUpdates, incidentPostmortem, incidentError)) : page === 'service-detail' ? serviceDetailPage() : page === 'slo-detail' ? (sloLoading ? '<div class=\"workspace-loading\" role=\"status\">Loading SLO performance…</div>' : renderSloDetail(sloDetail, sloError)) : page === 'slos' ? renderSloList(slos, sloError) : page === 'services' ? servicesPage() : page === 'incidents' ? incidentsPage() : overviewPage();
     root.innerHTML = `<main class="workspace-shell">
       <aside class="workspace-sidebar">
         <a class="workspace-brand" href="#/overview"><span class="workspace-brand-mark">O</span><span>OGNIVAR<small>MONITOR</small></span></a>
