@@ -30,3 +30,4 @@
 .public-status-update>div{display:flex;align-items:center;gap:10px}.public-status-update p{color:#b7c1ca;line-height:1.6;margin:9px 0}.public-status-update time{color:#83909c;font-size:11px}
 .public-status-footer{max-width:1120px;margin:30px auto 0;text-align:center}.public-status-footer span{padding:0 6px;color:#52606d}
 @media(max-width:600px){.public-status-shell{padding:18px 14px 28px}.public-status-header{margin-bottom:34px}.public-status-generated{font-size:10px}.public-status-panel-heading{align-items:flex-start;flex-direction:column}.public-status-panel-heading label{width:100%;justify-content:space-between}.public-status-intro{align-items:flex-start}}
+.public-status-loading{max-width:1120px;margin:18vh auto;text-align:center;color:#a8b2bd;font-size:14px}
