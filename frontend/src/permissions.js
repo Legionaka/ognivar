@@ -18,14 +18,14 @@ export function canAccessWorkspaceRoute(path, role) {
     'status-pages', 'notifications/webhooks', 'notifications/deliveries'].includes(normalized)) {
     return role === 'owner' || role === 'admin';
   }
-  if (normalized === 'deployments' || normalized.startsWith('deployments/')) {
+  if (normalized === 'deployments' || /^deployments\/[^/]+$/.test(normalized)) {
     return role === 'owner' || role === 'admin';
   }
   if (normalized === 'notifications/preferences' || normalized === 'settings/security') return true;
   if (normalized === 'services/new') return hasRoleScope(role, 'monitor:write');
   if (normalized === 'postmortems/new') return hasRoleScope(role, 'monitor:write');
   if (normalized === 'overview') return hasRoleScope(role, 'monitor:read') && hasRoleScope(role, 'slos:read');
-  if (normalized === 'services' || normalized === 'incidents' || normalized.startsWith('incidents/') || normalized.startsWith('postmortems/')) {
+  if (normalized === 'services' || normalized === 'incidents' || /^incidents\/[^/]+$/.test(normalized) || /^postmortems\/[^/]+$/.test(normalized)) {
     return hasRoleScope(role, 'monitor:read');
   }
   if (normalized === 'postmortems') return hasRoleScope(role, 'monitor:read');
