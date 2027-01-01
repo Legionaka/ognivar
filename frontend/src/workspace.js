@@ -146,7 +146,7 @@ export function renderWorkspace(root, session, onSignOut) {
   const loadOnCall = async () => {
     onCallLoading = true; onCallError = ''; draw();
     try {
-      const result = await fetchOnCallCentre(token, services);
+      const result = await fetchOnCallCentre(token, services, { includeDeliveryHealth: ['owner', 'admin'].includes(identity.role) });
       if (disposed || activePage() !== 'on-call') return;
       onCallData = result;
     } catch (err) { if (!disposed) onCallError = err instanceof ApiError ? err.message : 'Could not load on-call operations.'; }
