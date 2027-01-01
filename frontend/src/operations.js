@@ -27,8 +27,8 @@ const route = (path) => {
   if (m) return { title:'Service settings', description:'Current monitoring configuration.', requests:[['Service','/services/'+encodeURIComponent(m[1])]] };
   m = path.match(/^services\/([^/]+)\/slos$/);
   if (m) return { title:'Service objectives', description:'SLOs configured for this service.', requests:[['SLOs','/services/'+encodeURIComponent(m[1])+'/slos?limit=100']] };
-  m = path.match(/^slos\/([^/]+)\/([^/]+)\/alert-policies$/);
-  if (m) return { title:'SLO alert policies', description:'Alert policies and evaluation state for this objective.', requests:[['Alert policies','/services/'+encodeURIComponent(m[1])+'/slos/'+encodeURIComponent(m[2])+'/alert-policies']] };
+  m = path.match(/^slos\/([^/]+)\/alert-policies$/);
+  if (m) return { title:'SLO alert policies', description:'Alert policies and evaluation state for this objective.', sloId:m[1] };
   return null;
 };
 
@@ -38,6 +38,14 @@ export async function loadOperationsPage(token, path) {
   if (path === 'services/new') return { path, data:[], title:'Add service', description:'Register a real endpoint for monitoring.' };
   const config = route(path);
   if (!config) return null;
+  if (config.sloId) {
+    const services = await apiRequest('/services?limit=200', { token });
+    const objectives = await Promise.all((Array.isArray(services) ? services : []).map(async (service) => ({ service, slos: await apiRequest('/services/'+encodeURIComponent(service.id)+'/slos?limit=200', { token }).catch(() => []) })));
+    const match = objectives.find((entry) => entry.slos.some((slo) => slo.id === config.sloId));
+    if (!match) throw new ApiError('The requested SLO could not be found.', { status:404 });
+    const policies = await apiRequest('/services/'+encodeURIComponent(match.service.id)+'/slos/'+encodeURIComponent(config.sloId)+'/alert-policies', { token });
+    return { path, title:config.title, description:config.description, data:[['Alert policies',policies]] };
+  }
   const results = await Promise.all(config.requests.map(async ([label, endpoint]) => [label, await apiRequest(endpoint, { token })]));
   return { path, title:config.title, description:config.description, create:config.create || null, data:results };
 }
@@ -97,6 +105,8 @@ export async function submitOperationsForm(event, token) {
     path = '/webhook-endpoints'; body = { name:data.name.trim(), url:data.url.trim(), event_types:data.event_types.split(',').map(x=>x.trim()).filter(Boolean) };
   } else if (kind === 'github') {
     path = '/github-integrations'; body = { service_id:data.service_id.trim(), repository:data.repository.trim() };
+  } else if (kind === 'preferences') {
+    path = '/notification-preferences/me'; method = 'PUT'; body = { incident_notifications_enabled:form.elements.incident_notifications_enabled.checked, slo_alert_notifications_enabled:form.elements.slo_alert_notifications_enabled.checked };
   } else return false;
   try {
     const result = await apiRequest(path, { token, method, body });
