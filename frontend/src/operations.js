@@ -109,6 +109,8 @@ export async function submitOperationsForm(event, token) {
     path = '/github-integrations'; body = { service_id:data.service_id.trim(), repository:data.repository.trim() };
   } else if (kind === 'preferences') {
     path = '/notification-preferences/me'; method = 'PUT'; body = { incident_notifications_enabled:form.elements.incident_notifications_enabled.checked, slo_alert_notifications_enabled:form.elements.slo_alert_notifications_enabled.checked };
+  } else if (kind === 'invitation') {
+    path = '/invitations'; body = { email:data.email.trim(), role:data.role };
   } else return false;
   try {
     const result = await apiRequest(path, { token, method, body });
