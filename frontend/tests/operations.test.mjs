@@ -27,6 +27,14 @@ test('add-service page is available without fabricated API data', async () => {
   assert.match(renderOperationsPage(page), /Create service/);
 });
 
+test('viewer can read the postmortem list without a create-draft action', () => {
+  const html = renderOperationsPage({
+    path: 'postmortems', title: 'Postmortems', description: 'Reviews',
+    data: [['Postmortems', [{ id: 'pm-1', title: 'Incident review', status: 'draft' }]]],
+  }, '', 'viewer');
+  assert.doesNotMatch(html, /href="#\/postmortems\/new"/);
+});
+
 test('viewer can inspect a postmortem but does not receive write controls', () => {
   const page = {
     path: 'postmortems/pm-1', title: 'Postmortem detail', description: 'Review',
