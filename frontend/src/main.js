@@ -179,6 +179,7 @@ async function handleSubmit(event) {
     render();
   } finally {
     busy = false;
+    render();
   }
 }
 
