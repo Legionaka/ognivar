@@ -16,6 +16,7 @@ test('all authenticated Figma screen routes resolve to a deliberate application 
     ['incidents', 'incidents'],
     ['incidents/inc-1', 'incident-detail'],
     ['postmortems', 'postmortems'],
+    ['postmortems/new', 'postmortems/new'],
     ['postmortems/pm-1', 'postmortems/pm-1'],
     ['deployments', 'deployments'],
     ['deployments/dep-1', 'deployments/dep-1'],
