@@ -56,3 +56,12 @@ test('on-call dashboard renders live responders, escalation steps and retry for 
   assert.match(html, /Retry/);
   assert.match(html, /503/);
 });
+
+test('notification retry control is hidden when the user cannot manage notifications', () => {
+  const html = renderOnCallCentre({
+    schedules: [], policies: [], deliverySummary: {}, deliveries: [
+      { id: 'delivery-1', event_type: 'incident.triggered', status: 'dead', attempt_count: 4, updated_at: '2027-01-01T00:00:00Z' },
+    ],
+  });
+  assert.doesNotMatch(html, /data-action="retry-delivery"/);
+});
