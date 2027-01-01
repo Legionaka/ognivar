@@ -46,5 +46,6 @@ test('SLO detail route supports both Figma short form and service-qualified link
 
 test('unknown routes fall back to overview instead of being misclassified', () => {
   assert.equal(resolveWorkspacePage('settings/not-a-page'), 'overview');
-  assert.equal(resolveWorkspacePage('services/svc-1/not-a-page'), 'service-detail');
+  assert.equal(resolveWorkspacePage('services/svc-1/not-a-page'), 'overview');
+  assert.equal(resolveWorkspacePage('incidents/inc-1/unknown'), 'overview');
 });
