@@ -42,6 +42,15 @@ test('public status renderer escapes API-provided text and displays service, inc
   assert.match(html, /&lt;script&gt;/);
 });
 
+test('an empty service list is not presented as healthy', () => {
+  const html = renderPublicStatusPage({
+    name: 'Empty status page', generated_at: '2027-01-01T00:00:00Z',
+    window: '24h', services: [], incidents: [], updates: [],
+  });
+  assert.match(html, /No service data available/);
+  assert.doesNotMatch(html, /All systems operational/);
+});
+
 test('public status slug and reporting window are validated before network access', async () => {
   let calls = 0;
   globalThis.fetch = async () => { calls += 1; return new Response('{}'); };
