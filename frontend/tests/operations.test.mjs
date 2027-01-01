@@ -27,6 +27,21 @@ test('add-service page is available without fabricated API data', async () => {
   assert.match(renderOperationsPage(page), /Create service/);
 });
 
+test('admins cannot select an Owner/Admin invitation role', async () => {
+  const page = await loadOperationsPage('token', 'settings/members');
+  const html = renderOperationsPage(page, '', 'admin');
+  assert.match(html, /<option value="member">Member<\/option>/);
+  assert.match(html, /<option value="viewer">Viewer<\/option>/);
+  assert.doesNotMatch(html, /<option value="admin">Admin<\/option>/);
+});
+
+test('owners can invite admins but cannot create another owner through the UI', async () => {
+  const page = await loadOperationsPage('token', 'settings/members');
+  const html = renderOperationsPage(page, '', 'owner');
+  assert.match(html, /<option value="admin">Admin<\/option>/);
+  assert.doesNotMatch(html, /<option value="owner">Owner<\/option>/);
+});
+
 test('viewer can read the postmortem list without a create-draft action', () => {
   const html = renderOperationsPage({
     path: 'postmortems', title: 'Postmortems', description: 'Reviews',
