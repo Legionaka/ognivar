@@ -1,0 +1,117 @@
+import { apiRequest, ApiError } from './api/client.js';
+
+const esc = (value = '') => String(value).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+const date = (value) => value ? new Intl.DateTimeFormat(undefined, { dateStyle:'medium', timeStyle:'short' }).format(new Date(value)) : '—';
+const title = (s) => s.replace(/[-_/]/g,' ').replace(/\b\w/g,(c)=>c.toUpperCase());
+const val = (v) => v == null || v === '' ? '—' : typeof v === 'boolean' ? (v ? 'Yes' : 'No') : typeof v === 'object' ? JSON.stringify(v) : String(v);
+const route = (path) => {
+  if (path === 'postmortems') return { title:'Postmortems', description:'Incident reviews and corrective actions.', requests:[['Postmortems','/postmortems?limit=100']] };
+  if (path.startsWith('postmortems/')) return { title:'Postmortem detail', description:'Review findings and follow-up actions.', requests:[['Postmortem','/postmortems/'+encodeURIComponent(path.split('/')[1])]] };
+  if (path === 'deployments') return { title:'Deployments', description:'Deployment activity linked to monitored services.', requests:[['Deployments','/deployments']] };
+  if (path.startsWith('deployments/')) return { title:'Deployment detail', description:'Deployment metadata and service correlation.', requests:[['Deployment','/deployments/'+encodeURIComponent(path.split('/')[1])]] };
+  if (path === 'notifications/webhooks') return { title:'Webhook endpoints', description:'Manage outbound event destinations.', requests:[['Webhook endpoints','/webhook-endpoints']], create:'webhook' };
+  if (path === 'notifications/deliveries') return { title:'Notification deliveries', description:'Inspect delivery attempts and retry eligible failures.', requests:[['Delivery summary','/notification-deliveries/summary'],['Recent deliveries','/notification-deliveries?limit=100']] };
+  if (path === 'notifications/preferences') return { title:'Notification preferences', description:'Your personal notification routing preferences.', requests:[['Preferences','/notification-preferences/me']] };
+  if (path === 'status-pages') return { title:'Status pages', description:'Manage public status pages for selected services.', requests:[['Status pages','/status-pages']], create:'status-page' };
+  if (path.startsWith('status/')) return { title:'Public status page', description:'Public service health and incident information.', requests:[['Public status','/public/status-pages/'+encodeURIComponent(path.split('/')[1])+'?window=24h']] };
+  if (path === 'settings/members') return { title:'Members and invitations', description:'Organisation access and pending invitations.', requests:[['Members','/members'],['Invitations','/invitations']] };
+  if (path === 'settings/api-keys') return { title:'API keys', description:'Scoped credentials for services and automation.', requests:[['API keys','/api-keys']], create:'api-key' };
+  if (path === 'settings/github') return { title:'GitHub integrations', description:'Repository connections and deployment events.', requests:[['Integrations','/github-integrations']], create:'github' };
+  if (path === 'settings/security') return { title:'Account security', description:'Two-factor authentication and recovery options.', requests:[['MFA status','/auth/mfa/status']] };
+  if (path === 'settings/audit-log') return { title:'Audit log', description:'Recorded organisation and credential activity.', requests:[['Audit events','/audit-events?limit=100']] };
+  let m = path.match(/^services\/([^/]+)\/telemetry$/);
+  if (m) return { title:'Service telemetry', description:'Metrics ingested for this monitored service.', requests:[['Telemetry metrics','/services/'+encodeURIComponent(m[1])+'/telemetry/metrics']] };
+  m = path.match(/^services\/([^/]+)\/escalation$/);
+  if (m) return { title:'Escalation policy', description:'Escalation configuration for this service.', requests:[['Escalation policy','/services/'+encodeURIComponent(m[1])+'/escalation-policy']] };
+  m = path.match(/^services\/([^/]+)\/settings$/);
+  if (m) return { title:'Service settings', description:'Current monitoring configuration.', requests:[['Service','/services/'+encodeURIComponent(m[1])]] };
+  m = path.match(/^services\/([^/]+)\/slos$/);
+  if (m) return { title:'Service objectives', description:'SLOs configured for this service.', requests:[['SLOs','/services/'+encodeURIComponent(m[1])+'/slos?limit=100']] };
+  m = path.match(/^slos\/([^/]+)\/([^/]+)\/alert-policies$/);
+  if (m) return { title:'SLO alert policies', description:'Alert policies and evaluation state for this objective.', requests:[['Alert policies','/services/'+encodeURIComponent(m[1])+'/slos/'+encodeURIComponent(m[2])+'/alert-policies']] };
+  return null;
+};
+
+export function isOperationsRoute(path) { return Boolean(route(path) || path === 'services/new'); }
+
+export async function loadOperationsPage(token, path) {
+  if (path === 'services/new') return { path, data:[], title:'Add service', description:'Register a real endpoint for monitoring.' };
+  const config = route(path);
+  if (!config) return null;
+  const results = await Promise.all(config.requests.map(async ([label, endpoint]) => [label, await apiRequest(endpoint, { token })]));
+  return { path, title:config.title, description:config.description, create:config.create || null, data:results };
+}
+
+function scalarTable(items) {
+  if (!Array.isArray(items)) return null;
+  if (!items.length) return '<div class="operations-empty">No records returned by the API.</div>';
+  const rows = items.map((item) => item && typeof item === 'object' ? item : { value:item });
+  const preferred = ['name','title','slug','status','enabled','current_status','service_name','repository','key_prefix','scopes','created_at','updated_at','last_used_at','started_at','completed_at','published_at','url','id'];
+  const keys = [...new Set([...preferred.filter((k)=>rows.some((r)=>k in r)), ...rows.flatMap((r)=>Object.keys(r))])].slice(0,7);
+  return '<div class="workspace-table-wrap"><table><thead><tr>'+keys.map((k)=>'<th>'+esc(title(k))+'</th>').join('')+'</tr></thead><tbody>'+rows.map((r)=>'<tr>'+keys.map((k)=>'<td>'+esc(k.endsWith('_at') ? date(r[k]) : val(r[k]))+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+}
+
+function objectView(value) {
+  if (Array.isArray(value)) return scalarTable(value);
+  if (!value || typeof value !== 'object') return '<p class="operations-value">'+esc(val(value))+'</p>';
+  const entries = Object.entries(value);
+  return '<div class="operations-facts">'+entries.map(([k,v])=>'<div class="operations-fact"><span>'+esc(title(k))+'</span><strong>'+esc(k.endsWith('_at') ? date(v) : val(v))+'</strong></div>').join('')+'</div>';
+}
+
+function createForm(kind) {
+  if (kind === 'service') return '<form class="operations-form" data-operation-form="service"><label>Service name<input name="name" required minlength="2" maxlength="120"></label><label>HTTPS endpoint URL<input name="url" type="url" required placeholder="https://example.com/health"></label><label>Description<input name="description" maxlength="500"></label><div class="operations-form-grid"><label>Check interval (seconds)<input name="monitor_interval_seconds" type="number" min="30" max="3600" value="60"></label><label>Timeout (seconds)<input name="timeout_seconds" type="number" min="1" max="30" step="0.5" value="8"></label><label>Failure threshold<input name="failure_threshold" type="number" min="1" max="10" value="2"></label><label>Recovery threshold<input name="recovery_threshold" type="number" min="1" max="10" value="2"></label></div><button class="workspace-button primary" type="submit">Create service</button></form>';
+  if (kind === 'status-page') return '<form class="operations-form" data-operation-form="status-page"><label>Page name<input name="name" required minlength="2" maxlength="120"></label><label>Public slug<input name="slug" required minlength="2" maxlength="63" pattern="[a-z0-9][a-z0-9-]*[a-z0-9]" placeholder="system-status"></label><label>Description<input name="description" maxlength="500"></label><label>Service IDs (comma separated)<input name="service_ids" placeholder="Paste service IDs"></label><button class="workspace-button primary" type="submit">Create status page</button></form>';
+  if (kind === 'api-key') return '<form class="operations-form" data-operation-form="api-key"><label>Key name<input name="name" required minlength="2" maxlength="120"></label><p class="operations-note">The API issues the key using only scopes your current credential is permitted to grant. The full key is shown once.</p><button class="workspace-button primary" type="submit">Create API key</button></form>';
+  if (kind === 'webhook') return '<form class="operations-form" data-operation-form="webhook"><label>Endpoint name<input name="name" required minlength="2" maxlength="120"></label><label>HTTPS destination URL<input name="url" type="url" required placeholder="https://example.com/ognivar-events"></label><label>Event types (comma separated)<input name="event_types" value="incident.opened,incident.acknowledged,incident.resolved"></label><button class="workspace-button primary" type="submit">Create webhook</button></form>';
+  if (kind === 'github') return '<form class="operations-form" data-operation-form="github"><label>Service ID<input name="service_id" required></label><label>Repository (owner/name)<input name="repository" required pattern="[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"></label><button class="workspace-button primary" type="submit">Connect repository</button></form>';
+  return '';
+}
+
+export function renderOperationsPage(result, error = '') {
+  if (error) return '<div class="workspace-alert" role="alert">'+esc(error)+'</div>';
+  if (!result) return '<div class="workspace-loading">This page is not available.</div>';
+  if (result.path === 'services/new') return '<div class="workspace-page-heading"><div><span class="workspace-eyebrow">MONITORING</span><h1>Add service</h1><p>'+esc(result.description)+'</p></div><a class="workspace-button secondary" href="#/services">← Services</a></div><section class="workspace-panel"><div class="workspace-panel-heading"><h2>Service configuration</h2></div>'+createForm('service')+'</section>';
+  const config = route(result.path);
+  let body = result.data.map(([label, value])=>'<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>'+esc(label)+'</h2><p>Live data from OGNIVAR API</p></div></div>'+objectView(value)+'</section>').join('');
+  if (result.create) body += '<section class="workspace-panel"><div class="workspace-panel-heading"><div><h2>Create</h2><p>Changes are submitted to the authenticated API.</p></div></div>'+createForm(result.create)+'</section>';
+  return '<div class="workspace-page-heading"><div><span class="workspace-eyebrow">ORGANISATION</span><h1>'+esc(result.title)+'</h1><p>'+esc(result.description)+'</p></div><button class="workspace-button secondary" data-action="refresh">↻ Refresh</button></div>'+body;
+}
+
+export async function submitOperationsForm(event, token) {
+  const form = event.target.closest('form[data-operation-form]');
+  if (!form) return false;
+  event.preventDefault();
+  const data = Object.fromEntries(new FormData(form).entries());
+  const kind = form.dataset.operationForm;
+  let path = '', body = {}, method = 'POST';
+  if (kind === 'service') {
+    path = '/services';
+    body = { name:data.name.trim(), url:data.url.trim(), description:data.description.trim() || null, monitor_interval_seconds:Number(data.monitor_interval_seconds), timeout_seconds:Number(data.timeout_seconds), failure_threshold:Number(data.failure_threshold), recovery_threshold:Number(data.recovery_threshold), flapping_detection_enabled:true, flapping_window_seconds:600, flapping_transition_threshold:4 };
+  } else if (kind === 'status-page') {
+    path = '/status-pages';
+    body = { name:data.name.trim(), slug:data.slug.trim(), description:data.description.trim() || null, service_ids:data.service_ids.split(',').map(x=>x.trim()).filter(Boolean), enabled:true };
+  } else if (kind === 'api-key') {
+    path = '/api-keys'; body = { name:data.name.trim() };
+  } else if (kind === 'webhook') {
+    path = '/webhook-endpoints'; body = { name:data.name.trim(), url:data.url.trim(), event_types:data.event_types.split(',').map(x=>x.trim()).filter(Boolean) };
+  } else if (kind === 'github') {
+    path = '/github-integrations'; body = { service_id:data.service_id.trim(), repository:data.repository.trim() };
+  } else return false;
+  try {
+    const result = await apiRequest(path, { token, method, body });
+    if (kind === 'api-key') {
+      const key = result?.key || '';
+      window.alert(key ? 'Copy this API key now. It will not be shown again:\n\n'+key : 'API key created. The full key is only returned once.');
+    } else if (kind === 'webhook') {
+      const secret = result?.secret || result?.signing_secret || '';
+      if (secret) window.alert('Copy this webhook secret now. It will not be shown again:\n\n'+secret);
+    }
+    form.reset();
+    window.dispatchEvent(new CustomEvent('ognivar:operations-updated'));
+  } catch (error) {
+    const notice = form.querySelector('[data-form-error]') || document.createElement('p');
+    notice.dataset.formError = 'true'; notice.className = 'workspace-alert'; notice.textContent = error instanceof ApiError ? error.message : 'The request could not be completed.';
+    if (!notice.parentNode) form.append(notice);
+  }
+  return true;
+}
