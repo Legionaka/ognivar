@@ -1,11 +1,14 @@
 import './auth.css';
+import './workspace.css';
+import { renderWorkspace } from './workspace.js';
 import { auth } from './api/auth.js';
-import { clearSession, getSession, subscribeSession } from './api/session.js';
+import { getSession, subscribeSession } from './api/session.js';
 
 const root = document.querySelector('#app');
 let challenge = null;
 let busy = false;
 let notice = null;
+let disposeWorkspace = null;
 
 const esc = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -131,17 +134,16 @@ function invitationView(params) {
 }
 
 function signedInView(session) {
-  const identity = session.user?.display_name || session.user?.email || 'your account';
-  const org = session.organization?.name || 'your organisation';
-  shell('You’re signed in', `Welcome, ${identity}. Your session is active.`, `
-    <div class="status-panel"><span class="status-icon">✓</span><h2>Authentication complete</h2><p>${esc(org)} · ${esc(session.role || 'member')}</p><p class="muted">Your secure session is active. The full monitoring workspace is being connected in the next frontend phase.</p>
-    <button class="secondary-button" id="sign-out" type="button">Sign out</button></div>
-  `);
-  root.querySelector('#sign-out').addEventListener('click', async () => {
-    busy = true; render();
-    try { await auth.signOut(); notice = { type: 'success', text: 'You have been signed out.' }; }
-    catch (error) { notice = { type: 'error', text: error.message }; clearSession(); }
-    finally { busy = false; go('sign-in'); }
+  disposeWorkspace?.();
+  disposeWorkspace = renderWorkspace(root, session, async () => {
+    try {
+      await auth.signOut();
+      notice = { type: 'success', text: 'You have been signed out.' };
+      go('sign-in');
+    } catch (error) {
+      notice = { type: 'error', text: error.message || 'Sign out failed.' };
+      go('sign-in');
+    }
   });
 }
 
@@ -184,6 +186,7 @@ async function handleSubmit(event) {
 }
 
 function render() {
+  if (!getSession() && disposeWorkspace) { disposeWorkspace(); disposeWorkspace = null; }
   const { path, params } = route();
   if (path === 'mfa') return challenge ? mfaView() : (notice = { type: 'error', text: 'Sign in first to complete verification.' }, signInView());
   if (path === 'forgot-password') return forgotView();
