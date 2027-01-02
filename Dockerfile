@@ -1,3 +1,10 @@
+FROM node:22-alpine AS frontend-builder
+
+WORKDIR /app/frontend
+COPY frontend/ ./
+RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi \
+    && npm run build
+
 FROM python:3.12.16-alpine3.25 AS builder
 
 
@@ -27,7 +34,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     OGNIVAR_APP_VERSION=${APP_VERSION} \
     OGNIVAR_APP_REVISION=${APP_REVISION} \
     OGNIVAR_BUILD_TIMESTAMP=${BUILD_TIMESTAMP} \
-    OGNIVAR_RELEASE_ID=${RELEASE_ID}
+    OGNIVAR_RELEASE_ID=${RELEASE_ID} \
+    OGNIVAR_FRONTEND_DIST_DIR=/app/frontend/dist
 
 LABEL org.opencontainers.image.title="ognivar-monitor" \
       org.opencontainers.image.version="${APP_VERSION}" \
@@ -45,6 +53,7 @@ COPY --from=builder /app/.venv /app/.venv
 COPY app ./app
 COPY alembic ./alembic
 COPY alembic.ini ./
+COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
 RUN /usr/local/bin/python -m pip uninstall -y pip setuptools wheel \
     && addgroup -S -g 10001 appuser \

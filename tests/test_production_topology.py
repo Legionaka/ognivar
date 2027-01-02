@@ -133,7 +133,7 @@ def test_production_topology_and_migration_contract_documented():
         "backup",
         "backward-compatible",
         "forward-fix",
-        "no new migration",
+        "0023_browser_onboarding",
         "0022_mfa_lifecycle_maintenance",
     ):
         assert phrase.lower() in database.lower()

@@ -59,7 +59,7 @@ def _preflight(
 
 def test_repository_has_a_single_sorted_head():
     heads = repository_heads()
-    assert heads == ("0022_mfa_lifecycle_maintenance",)
+    assert heads == ("0023_browser_onboarding",)
 
 
 def test_classify_migration_states_and_exit_codes():

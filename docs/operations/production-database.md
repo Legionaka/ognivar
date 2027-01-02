@@ -46,7 +46,7 @@ CI unit tests never require Docker/network/secrets/PostgreSQL: connectivity fail
 6. **Rollout:** deploy API first, verify `/health`, `/ready` and `/status` schema compatibility, then deploy worker and verify readiness/metrics. Run smoke and release verification (see [controlled launch](controlled-launch.md)).
 7. **Failure handling:** do not start workloads or retry blindly on failure. Use [production rollback](production-rollback.md): default to forward-fix; avoid destructive downgrade; restore only to an isolated target via the guarded recovery procedure.
 
-Milestone 8.0 adds **no new migration**; the single Alembic head remains `0022_mfa_lifecycle_maintenance`. If a future release adds a migration, its contract must document expected current/target revisions, backward-compatible window and forward-fix/rollback implications before apply.
+The current repository head is `0023_browser_onboarding`, chained from `0022_mfa_lifecycle_maintenance`; it adds nullable avatar data and a non-null demo-user marker. Treat this as a schema upgrade: capture the backup decision, run read-only preflight, apply under the migration job's advisory lock, and verify the resulting single head before rollout. Older release-evidence sections that name revision 0022 describe the historical M8.0 snapshot.
 
 ## Migration control behavior
 
