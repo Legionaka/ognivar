@@ -8,7 +8,7 @@ These documents define repository-backed production provisioning, deployment, co
 - [Production verification workflow](production-verification-workflow.md): manual, read-only GitHub Actions smoke verification for an already-running staging or production API.
 - [Production configuration](production-configuration.md): role-aware validation, redacted summaries, runtime/release settings.
 - [Production secrets](production-secrets.md): provider-neutral env injection, role-specific secret contract, MFA/backup key rotation, backup decryption and ownership.
-- [Production database](production-database.md): TLS/pooling/connection budgets, read-only connectivity preflight and controlled advisory-locked migrations (no new migration in M8.0).
+- [Production database](production-database.md): TLS/pooling/connection budgets, read-only connectivity preflight and controlled advisory-locked migrations (current head `0023_browser_onboarding`).
 - [Production networking](production-networking.md): forwarded-header/trusted-proxy boundaries, metrics auth/allowlists, TLS ingress and external network validation.
 - [Production monitoring](production-monitoring.md): metrics label hygiene, Prometheus config/rules/tests, alert coverage and emission→collection→evaluation→routing→delivery→acknowledgement limits.
 - [Production backups](production-backups.md): backup readiness classification, M7.7/M7.8 tooling, encryption key ring, S3/local completeness and logical backup vs provider PITR.

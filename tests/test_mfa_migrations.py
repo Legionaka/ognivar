@@ -83,6 +83,9 @@ def test_mfa_migration_preserves_existing_data_and_rolls_back_cleanly(tmp_path, 
         assert inspector.has_table("mfa_credentials")
         assert inspector.has_table("mfa_recovery_codes")
         assert inspector.has_table("mfa_login_challenges")
+        assert {"avatar_data_url", "is_demo"} <= {
+            column["name"] for column in inspector.get_columns("users")
+        }
 
         assert {column["name"] for column in inspector.get_columns("mfa_credentials")} == {
             "id",
@@ -462,7 +465,7 @@ def test_mfa_migration_applies_to_fresh_database(tmp_path, monkeypatch):
             revision = connection.execute(
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
-        assert revision == "0022_mfa_lifecycle_maintenance"
+        assert revision == "0023_browser_onboarding"
 
         command.downgrade(config, "0020_identity_lifecycle_security")
         inspector = inspect(engine)
@@ -608,7 +611,7 @@ def test_mfa_lifecycle_maintenance_migration_upgrades_downgrades_and_realigns(
         with engine.connect() as connection:
             assert (
                 connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-                == "0022_mfa_lifecycle_maintenance"
+                == "0023_browser_onboarding"
             )
             assert (
                 connection.execute(

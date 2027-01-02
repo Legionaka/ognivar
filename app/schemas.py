@@ -113,6 +113,8 @@ class UserOut(BaseModel):
     id: str
     email: EmailStr
     display_name: str
+    avatar_data_url: str | None = None
+    is_demo: bool = False
     email_verified: bool
     email_verified_at: datetime | None
     created_at: datetime

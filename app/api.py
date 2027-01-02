@@ -1,19 +1,23 @@
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
-from fastapi.responses import JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST
 from prometheus_client.exposition import generate_latest
 from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 from starlette.concurrency import run_in_threadpool
+from starlette.staticfiles import StaticFiles
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.auth import API_KEY_SCOPES, Principal, issue_api_key, require_bootstrap_key, require_scope
@@ -67,6 +71,7 @@ from app.models import (
 )
 from app.notifications import derive_signing_secret, enqueue_incident_event
 from app.observability import configure_logging, normalize_request_id, request_id_var
+from app.onboarding import router as onboarding_router
 from app.oncall_api import router as oncall_router
 from app.rate_limiting import consume_rate_limit, get_rate_limit_policy
 from app.release import APP_VERSION
@@ -174,6 +179,61 @@ def _tenant_slo(
     if objective is None:
         raise HTTPException(status_code=404, detail="SLO not found")
     return objective
+
+
+def _enriched_slo(db: Session, objective: ServiceLevelObjective, service_name: str) -> dict:
+    result = ServiceLevelObjectiveOut.model_validate(objective).model_dump()
+    result["service_name"] = service_name
+    if not objective.is_enabled:
+        result.update(
+            status="disabled",
+            sli_percentage=None,
+            meets_target=None,
+            total_checks=None,
+            good_checks=None,
+            consumed_bad_checks=None,
+            remaining_bad_checks=None,
+            allowed_bad_checks=None,
+            budget_remaining_percentage=None,
+            burn_rates=[],
+        )
+        return result
+
+    sli = calculate_sli(db, objective)
+    budget = calculate_error_budget(db, objective)
+    burn_rate = calculate_burn_rate(db, objective)
+    window_names = {
+        timedelta(hours=1): "1h",
+        timedelta(hours=6): "6h",
+        timedelta(hours=24): "24h",
+        timedelta(days=3): "3d",
+    }
+    result.update(
+        status=sli.status,
+        sli_percentage=sli.sli_percentage,
+        meets_target=sli.meets_target,
+        total_checks=sli.total_checks,
+        good_checks=sli.good_checks,
+        consumed_bad_checks=budget.consumed_bad_checks,
+        remaining_bad_checks=budget.remaining_bad_checks,
+        allowed_bad_checks=budget.allowed_bad_checks,
+        budget_remaining_percentage=budget.budget_remaining_percentage,
+        burn_rates=[
+            {
+                "window": window_names[item.window],
+                "window_seconds": int(item.window.total_seconds()),
+                "total_checks": item.total_checks,
+                "good_checks": item.good_checks,
+                "bad_checks": item.bad_checks,
+                "error_rate": item.error_rate_percentage,
+                "allowed_error_rate": item.allowed_error_rate_percentage,
+                "burn_rate": item.burn_rate,
+                "status": item.status,
+            }
+            for item in burn_rate.windows
+        ],
+    )
+    return result
 
 
 def _tenant_slo_alert_policy(
@@ -464,6 +524,7 @@ def create_app(
     application.state.lifecycle = lifecycle
     application.state.settings = settings
     application.state.startup_probe = startup_probe
+    active_settings = settings or get_settings()
 
     @application.middleware("http")
     async def sensitive_route_rate_limit(request: Request, call_next):
@@ -603,8 +664,29 @@ def create_app(
         ProxyHeadersMiddleware,
         trusted_hosts=trusted_proxy_hosts,
     )
+    cors_origins = [
+        origin.strip()
+        for origin in active_settings.ognivar_cors_allow_origins.split(",")
+        if origin.strip()
+    ]
+    if "*" in cors_origins:
+        raise ValueError("OGNIVAR_CORS_ALLOW_ORIGINS must contain explicit origins, not '*'")
+    if cors_origins:
+        application.add_middleware(
+            CORSMiddleware,
+            allow_origins=cors_origins,
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+            allow_headers=[
+                "Authorization",
+                "Content-Type",
+                "X-API-Key",
+                "X-OGNIVAR-Bootstrap-Key",
+            ],
+        )
 
     application.include_router(identity_router)
+    application.include_router(onboarding_router)
     application.include_router(mfa_router)
     application.include_router(telemetry_router)
     application.include_router(status_pages_router)
@@ -1122,6 +1204,90 @@ def create_app(
         db.commit()
         db.refresh(objective)
         return objective
+
+    @application.get("/api/v1/slos", tags=["slos"])
+    def list_organization_slos(
+        limit: int = Query(default=50, ge=1, le=200),
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("slos:read")),
+    ) -> list[dict]:
+        rows = db.execute(
+            select(ServiceLevelObjective, Service.name)
+            .join(Service, Service.id == ServiceLevelObjective.service_id)
+            .where(ServiceLevelObjective.organization_id == principal.organization_id)
+            .order_by(ServiceLevelObjective.created_at.desc(), ServiceLevelObjective.id)
+            .limit(limit)
+        )
+        return [_enriched_slo(db, objective, service_name) for objective, service_name in rows]
+
+    @application.get("/api/v1/slos/{slo_id}", tags=["slos"])
+    def get_organization_slo(
+        slo_id: str,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("slos:read")),
+    ) -> dict[str, object]:
+        objective = db.scalar(
+            select(ServiceLevelObjective).where(
+                ServiceLevelObjective.id == slo_id,
+                ServiceLevelObjective.organization_id == principal.organization_id,
+            )
+        )
+        if objective is None:
+            raise HTTPException(status_code=404, detail="SLO not found")
+        service = _tenant_service(db, objective.service_id, principal.organization_id)
+        return {
+            "slo": _enriched_slo(db, objective, service.name),
+            "service": ServiceOut.model_validate(service),
+        }
+
+    @application.get("/api/v1/slos/{slo_id}/alert-policies", tags=["slos"])
+    def get_organization_slo_alert_policies(
+        slo_id: str,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("slos:read")),
+    ) -> dict[str, object]:
+        objective = db.scalar(
+            select(ServiceLevelObjective).where(
+                ServiceLevelObjective.id == slo_id,
+                ServiceLevelObjective.organization_id == principal.organization_id,
+            )
+        )
+        if objective is None:
+            raise HTTPException(status_code=404, detail="SLO not found")
+        service = _tenant_service(db, objective.service_id, principal.organization_id)
+        policies = db.scalars(
+            select(SLOAlertPolicy)
+            .where(
+                SLOAlertPolicy.organization_id == principal.organization_id,
+                SLOAlertPolicy.service_id == objective.service_id,
+                SLOAlertPolicy.slo_id == objective.id,
+            )
+            .order_by(SLOAlertPolicy.created_at, SLOAlertPolicy.id)
+        )
+        serialized_policies = []
+        for policy in policies:
+            state = db.scalar(select(SLOAlertState).where(SLOAlertState.policy_id == policy.id))
+            serialized_policies.append(
+                {
+                    **SLOAlertPolicyOut.model_validate(policy).model_dump(),
+                    "state": (
+                        "inactive"
+                        if not policy.is_enabled
+                        else state.status
+                        if state is not None
+                        else "normal"
+                    ),
+                    "short_burn_rate": state.short_burn_rate if state else None,
+                    "long_burn_rate": state.long_burn_rate if state else None,
+                    "last_evaluated_at": state.last_evaluated_at if state else None,
+                    "fired_at": state.fired_at if state else None,
+                    "resolved_at": state.resolved_at if state else None,
+                }
+            )
+        return {
+            "slo": _enriched_slo(db, objective, service.name),
+            "policies": serialized_policies,
+        }
 
     @application.get(
         "/api/v1/services/{service_id}/slos",
@@ -1799,6 +1965,71 @@ def create_app(
             )
             db.commit()
             db.refresh(incident)
+        return incident
+
+    @application.post(
+        "/api/v1/incidents/{incident_id}/resolve",
+        response_model=IncidentOut,
+        tags=["incidents"],
+    )
+    def resolve_incident(
+        incident_id: str,
+        db: Session = Depends(get_session),
+        principal: Principal = Depends(require_scope("monitor:write")),
+    ) -> Incident:
+        incident = db.scalar(
+            select(Incident)
+            .where(
+                Incident.id == incident_id,
+                Incident.organization_id == principal.organization_id,
+            )
+            .with_for_update()
+        )
+        if incident is None:
+            raise HTTPException(status_code=404, detail="Incident not found")
+        if incident.status == "resolved":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Incident is already resolved",
+            )
+
+        now = datetime.now(UTC)
+        incident.status = "resolved"
+        incident.resolved_at = now
+        incident.updated_at = now
+        actor_user_id = principal.user.id if principal.user is not None else None
+        db.add(
+            IncidentEvent(
+                organization_id=incident.organization_id,
+                incident_id=incident.id,
+                actor_user_id=actor_user_id,
+                event_type="resolved",
+                message="Incident resolved manually.",
+                details={},
+                created_at=now,
+            )
+        )
+        cancel_incident_escalation(db, incident, now, "incident_resolved")
+        service = db.get(Service, incident.service_id)
+        if service is not None:
+            enqueue_incident_event(
+                db,
+                incident,
+                service.name,
+                "incident.resolved",
+                now,
+            )
+        record_audit_event(
+            db,
+            incident.organization_id,
+            "incident.resolved",
+            "incident",
+            incident.id,
+            principal=principal,
+            details={"service_id": incident.service_id, "resolution": "manual"},
+        )
+        db.commit()
+        db.refresh(incident)
         return incident
 
     @application.post(
@@ -2975,6 +3206,61 @@ def create_app(
         if deployment is None:
             raise HTTPException(status_code=404, detail="GitHub deployment not found")
         return deployment
+
+    frontend_dist = Path(active_settings.ognivar_frontend_dist_dir).resolve()
+    frontend_index = frontend_dist / "index.html"
+    if frontend_index.is_file():
+        for static_directory in ("assets", "icons", "images", "fonts", "static", "media"):
+            directory = frontend_dist / static_directory
+            if directory.is_dir():
+                application.mount(
+                    f"/{static_directory}",
+                    StaticFiles(directory=directory),
+                    name=f"frontend-{static_directory}",
+                )
+
+        for static_file in frontend_dist.iterdir():
+            if (
+                not static_file.is_file()
+                or static_file.is_symlink()
+                or static_file.name == "index.html"
+                or not re.fullmatch(r"[A-Za-z0-9._-]+", static_file.name)
+                or static_file.name.startswith(".")
+            ):
+                continue
+            route_path = f"/{static_file.name}"
+            if route_path.startswith("/api") or any(
+                getattr(route, "path", None) == route_path for route in application.routes
+            ):
+                continue
+
+            def serve_static_file(file_path: Path = static_file) -> FileResponse:
+                response = FileResponse(file_path)
+                response.headers["Cache-Control"] = (
+                    "public, max-age=31536000, immutable"
+                    if re.search(r"(?:^|[-.])[A-Za-z0-9_-]{8,}(?:[.-]|$)", file_path.name)
+                    else "no-cache"
+                )
+                return response
+
+            application.api_route(
+                route_path,
+                methods=["GET", "HEAD"],
+                include_in_schema=False,
+            )(serve_static_file)
+
+        @application.api_route(
+            "/{path:path}",
+            methods=["GET", "HEAD"],
+            include_in_schema=False,
+        )
+        def serve_frontend(path: str, request: Request):
+            if request.url.path.startswith("/api"):
+                return JSONResponse(status_code=404, content={"detail": "Not Found"})
+
+            response = FileResponse(frontend_index)
+            response.headers["Cache-Control"] = "no-cache"
+            return response
 
     return application
 

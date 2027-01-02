@@ -44,7 +44,7 @@
    ```bash
    uv run python -m app.migrations preflight --json
    ```
-   Review current revision, single repository head (`0022_mfa_lifecycle_maintenance` for Milestone 8.0; no new migration added), classification and exit code (`0` current, `10` upgrade required, `11` multiple heads, `12` unknown, `13` connection failure, `14` invalid config). Stop on `11`/`12`/`13`/`14` or unexpected revisions.
+   Review current revision, single repository head (`0023_browser_onboarding`; `0022_mfa_lifecycle_maintenance` was the M8.0 head), classification and exit code (`0` current, `10` upgrade required, `11` multiple heads, `12` unknown, `13` connection failure, `14` invalid config). Stop on `11`/`12`/`13`/`14` or unexpected revisions.
 
 5. **Controlled migration execution (authorized operator only):** when upgrade required, run once from the dedicated migration job with approval:
    ```bash

@@ -4,6 +4,7 @@ import os
 import ssl
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from sqlalchemy.engine import make_url
@@ -64,6 +65,10 @@ class Settings:
     database_connect_timeout_seconds: int = 10
     ognivar_bootstrap_key: str = ""
     bootstrap_enabled: bool = True
+    ognivar_demo_enabled: bool = False
+    ognivar_browser_setup_enabled: bool = False
+    ognivar_cors_allow_origins: str = ""
+    ognivar_frontend_dist_dir: str = "/app/frontend/dist"
     ognivar_rate_limit_hash_key: str = ""
     check_timeout_seconds: float = 8.0
     worker_poll_seconds: float = 2.0
@@ -244,6 +249,12 @@ def get_settings() -> Settings:
         raise ValueError("OGNIVAR_LOG_LEVEL must be DEBUG, INFO, WARNING, ERROR, or CRITICAL")
     release = load_release_metadata()
     schema_check_default = app_env.lower() in {"production", "prod"}
+    frontend_dist_dir = os.getenv("OGNIVAR_FRONTEND_DIST_DIR")
+    if not frontend_dist_dir:
+        frontend_dist_dir = "/app/frontend/dist"
+        repository_dist_dir = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+        if not Path(frontend_dist_dir).is_dir() and repository_dist_dir.is_dir():
+            frontend_dist_dir = str(repository_dist_dir)
     return Settings(
         app_name=os.getenv("APP_NAME", "OGNIVAR Monitor API"),
         app_env=app_env,
@@ -268,6 +279,10 @@ def get_settings() -> Settings:
         bootstrap_enabled=_env_bool(
             "OGNIVAR_BOOTSTRAP_ENABLED", app_env.lower() not in {"production", "prod"}
         ),
+        ognivar_demo_enabled=_env_bool("OGNIVAR_DEMO_ENABLED", False),
+        ognivar_browser_setup_enabled=_env_bool("OGNIVAR_BROWSER_SETUP_ENABLED", False),
+        ognivar_cors_allow_origins=os.getenv("OGNIVAR_CORS_ALLOW_ORIGINS", ""),
+        ognivar_frontend_dist_dir=frontend_dist_dir,
         ognivar_rate_limit_hash_key=(
             os.getenv("OGNIVAR_RATE_LIMIT_HASH_KEY") or os.getenv("OGNIVAR_BOOTSTRAP_KEY", "")
         ),

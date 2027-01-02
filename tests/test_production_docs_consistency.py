@@ -91,7 +91,7 @@ def test_docs_cover_required_controls_without_overclaiming():
 
     database = _read("production-database.md")
     for phrase in (
-        "no new migration",
+        "0023_browser_onboarding",
         "0022_mfa_lifecycle_maintenance",
         "TLS",
         "pool_pre_ping",
