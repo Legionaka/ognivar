@@ -13,3 +13,6 @@ htmlcov/
 .DS_Store
 *.egg-info/
 monitoring/secrets/metrics_token
+.qoder
+.kilo
+frontend/node_modules/
