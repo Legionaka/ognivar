@@ -3219,6 +3219,36 @@ def create_app(
                     name=f"frontend-{static_directory}",
                 )
 
+        for static_file in frontend_dist.iterdir():
+            if (
+                not static_file.is_file()
+                or static_file.is_symlink()
+                or static_file.name == "index.html"
+                or not re.fullmatch(r"[A-Za-z0-9._-]+", static_file.name)
+                or static_file.name.startswith(".")
+            ):
+                continue
+            route_path = f"/{static_file.name}"
+            if route_path.startswith("/api") or any(
+                getattr(route, "path", None) == route_path for route in application.routes
+            ):
+                continue
+
+            def serve_static_file(file_path: Path = static_file) -> FileResponse:
+                response = FileResponse(file_path)
+                response.headers["Cache-Control"] = (
+                    "public, max-age=31536000, immutable"
+                    if re.search(r"(?:^|[-.])[A-Za-z0-9_-]{8,}(?:[.-]|$)", file_path.name)
+                    else "no-cache"
+                )
+                return response
+
+            application.api_route(
+                route_path,
+                methods=["GET", "HEAD"],
+                include_in_schema=False,
+            )(serve_static_file)
+
         @application.api_route(
             "/{path:path}",
             methods=["GET", "HEAD"],
@@ -3227,20 +3257,6 @@ def create_app(
         def serve_frontend(path: str, request: Request):
             if request.url.path.startswith("/api"):
                 return JSONResponse(status_code=404, content={"detail": "Not Found"})
-
-            candidate = (frontend_dist / path).resolve()
-            try:
-                candidate.relative_to(frontend_dist)
-            except ValueError:
-                candidate = frontend_index
-            if candidate.is_file():
-                response = FileResponse(candidate)
-                response.headers["Cache-Control"] = (
-                    "public, max-age=31536000, immutable"
-                    if re.search(r"(?:^|[-.])[A-Za-z0-9_-]{8,}(?:[.-]|$)", candidate.name)
-                    else "no-cache"
-                )
-                return response
 
             response = FileResponse(frontend_index)
             response.headers["Cache-Control"] = "no-cache"

@@ -260,6 +260,7 @@ def test_spa_fallback_and_cors_are_conditional(tmp_path, session_factory):
     assets = dist / "assets"
     assets.mkdir(parents=True)
     (dist / "index.html").write_text("<html>frontend</html>", encoding="utf-8")
+    (dist / "favicon.svg").write_text("<svg></svg>", encoding="utf-8")
     (assets / "app-12345678.js").write_text("console.log('ok')", encoding="utf-8")
     settings = replace(
         get_settings(),
@@ -279,6 +280,9 @@ def test_spa_fallback_and_cors_are_conditional(tmp_path, session_factory):
         assert page.status_code == 200
         assert page.text == "<html>frontend</html>"
         assert page.headers["cache-control"] == "no-cache"
+        favicon = test_client.get("/favicon.svg")
+        assert favicon.status_code == 200
+        assert favicon.text == "<svg></svg>"
         assert test_client.get("/health").json()["status"] == "ok"
         assert test_client.get("/api/no-such-route").json() == {"detail": "Not Found"}
         asset = test_client.get("/assets/app-12345678.js")
